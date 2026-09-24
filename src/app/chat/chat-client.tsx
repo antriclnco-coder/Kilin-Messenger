@@ -222,7 +222,6 @@ export default function ChatClient({ me }: { me: Me }) {
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dmInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -503,28 +502,76 @@ export default function ChatClient({ me }: { me: Me }) {
       window.removeEventListener("keydown", prime);
     };
   }, []);
+  // Прокрутка только внутри ленты. scrollIntoView двигает и все родительские
+  // контейнеры, включая саму страницу, — при открытой клавиатуре iOS это
+  // сдвигало весь экран.
+  function scrollToBottom() {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  // Опрос каждые 2с присылает новый массив даже без изменений, поэтому
+  // докручиваем только когда в конце действительно появилось новое сообщение.
+  const lastMessageKeyRef = useRef("");
   useEffect(() => {
-    if (atBottomRef.current) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
+    const last = currentMessages[currentMessages.length - 1];
+    const key = `${currentMessages.length}:${last?.id ?? ""}`;
+    if (key === lastMessageKeyRef.current) return;
+    lastMessageKeyRef.current = key;
+    if (atBottomRef.current) scrollToBottom();
   }, [currentMessages]);
 
-  // Мобильная клавиатура: 100dvh на iOS не уменьшается при её открытии, и
-  // поле ввода остаётся под клавиатурой. Пишем реальную видимую высоту
-  // (visualViewport) в CSS-переменную — раскладка сжимается вслед за ней.
+  // Лента меняет высоту (открылась клавиатура, выросло поле ввода,
+  // догрузилась картинка) — если были внизу, остаёмся внизу.
+  useEffect(() => {
+    const el = scrollRef.current;
+    const content = el?.firstElementChild;
+    if (!el || !content || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (atBottomRef.current) scrollToBottom();
+    });
+    observer.observe(el);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  // Мобильная клавиатура. iOS не уменьшает 100dvh при её открытии, а сдвигает
+  // видимую область вниз по странице (offsetTop). Корневой контейнер
+  // зафиксирован и повторяет видимую область: высота — vv.height,
+  // верх — vv.offsetTop. При зуме щипком vv тоже сжимается, но это не
+  // клавиатура — такие изменения пропускаем, иначе раскладка схлопывается.
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
+    const root = document.documentElement;
+    let frame = 0;
     const apply = () => {
-      document.documentElement.style.setProperty("--app-height", `${vv.height}px`);
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (vv.scale > 1.01) return;
+        root.style.setProperty("--app-height", `${vv.height}px`);
+        root.style.setProperty("--app-top", `${vv.offsetTop}px`);
+        const keyboardOpen = window.innerHeight - vv.height > 120;
+        if (keyboardOpen) {
+          root.dataset.keyboard = "open";
+        } else {
+          delete root.dataset.keyboard;
+          // После закрытия клавиатуры iOS иногда оставляет страницу
+          // прокрученной — возвращаем на место.
+          if (window.scrollY !== 0) window.scrollTo(0, 0);
+        }
+      });
     };
     apply();
     vv.addEventListener("resize", apply);
     vv.addEventListener("scroll", apply);
     return () => {
+      cancelAnimationFrame(frame);
       vv.removeEventListener("resize", apply);
       vv.removeEventListener("scroll", apply);
-      document.documentElement.style.removeProperty("--app-height");
+      root.style.removeProperty("--app-height");
+      root.style.removeProperty("--app-top");
+      delete root.dataset.keyboard;
     };
   }, []);
 
@@ -545,10 +592,16 @@ export default function ChatClient({ me }: { me: Me }) {
     setAtBottom(bottom);
   }
 
+  // Сообщение — в центр ленты. Считаем вручную, без scrollIntoView (см. scrollToBottom).
   function scrollToMessage(id: string) {
-    document
-      .getElementById(`msg-${id}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const el = scrollRef.current;
+    const target = document.getElementById(`msg-${id}`);
+    if (!el || !target) return;
+    const offset = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTo({
+      top: el.scrollTop + offset - (el.clientHeight - target.offsetHeight) / 2,
+      behavior: "smooth",
+    });
   }
 
   const visibleChats = chats.filter((chat) => {
@@ -1211,8 +1264,8 @@ export default function ChatClient({ me }: { me: Me }) {
 
   return (
     <div
-      className="flex overflow-hidden bg-card"
-      style={{ height: "var(--app-height, 100dvh)" }}
+      className="fixed inset-x-0 flex overflow-hidden bg-card"
+      style={{ top: "var(--app-top, 0px)", height: "var(--app-height, 100dvh)" }}
     >
       <IOSNotifications
         items={notifs}
@@ -1638,15 +1691,18 @@ export default function ChatClient({ me }: { me: Me }) {
           transform: swipeX > 0 ? `translateX(${swipeX}px)` : "translateX(0)",
           transition:
             swipeX > 0 ? "none" : "transform 240ms cubic-bezier(0.3, 1.1, 0.4, 1)",
-          boxShadow: swipeX > 0 ? "-12px 0 32px rgba(16,20,24,0.12)" : undefined,
         }}
         className={`${
           selectedChat ? "flex" : "hidden md:flex"
         } relative flex-1 flex-col bg-page`}
       >
-        {/* Chat header — floating with blur fade */}
+        {/* Шапка чата: плоская полупрозрачная панель, лента скроллится под ней */}
         <header className="pointer-events-none absolute inset-x-0 top-0 z-10">
-          <div className="bg-gradient-to-b from-card via-card/85 to-transparent px-6 pb-8 pt-[max(1rem,env(safe-area-inset-top))] backdrop-blur-[2px] [mask-image:linear-gradient(to_bottom,black_55%,transparent)]">
+          <div
+            className={`px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 ${
+              currentChat ? "pointer-events-auto border-b border-line bg-card/90 backdrop-blur-md" : ""
+            }`}
+          >
             <div className="pointer-events-auto flex items-center gap-3">
               {currentChat && (
                 <>
@@ -1756,7 +1812,7 @@ export default function ChatClient({ me }: { me: Me }) {
 
         {/* Поле поиска по сообщениям открытого чата */}
         {currentChat && chatSearchOpen && (
-          <div className="absolute inset-x-0 top-[4.25rem] z-10 px-6">
+          <div className="absolute inset-x-0 top-[calc(var(--chat-head)_+_0.5rem)] z-10 px-4 md:px-6">
             <input
               autoFocus
               type="search"
@@ -1769,7 +1825,8 @@ export default function ChatClient({ me }: { me: Me }) {
                 }
               }}
               placeholder="Поиск по сообщениям"
-              className="w-full rounded-full bg-card px-4 py-2 text-[0.85rem] shadow-[0_4px_16px_rgba(16,20,24,0.12)] ring-1 ring-ink/10 outline-none"
+              // 16px: шрифт меньше заставляет iOS приближать страницу при фокусе.
+              className="w-full rounded-full bg-card px-4 py-2 text-base ring-1 ring-line outline-none focus:ring-ink/30"
             />
           </div>
         )}
@@ -1778,7 +1835,9 @@ export default function ChatClient({ me }: { me: Me }) {
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 pt-24 md:px-6"
+          className={`flex-1 overflow-y-auto overscroll-contain px-3 pb-3 md:px-6 ${
+            chatSearchOpen ? "pt-[calc(var(--chat-head)_+_3.75rem)]" : "pt-[calc(var(--chat-head)_+_1rem)]"
+          }`}
         >
           <div className="mx-auto max-w-[45rem]">
             {!currentChat ? (
@@ -1816,50 +1875,55 @@ export default function ChatClient({ me }: { me: Me }) {
             ) : (
               <div className="space-y-4">
                 {groupedMessages.map((group, groupIdx) => (
-                  <div key={groupIdx} className="space-y-2">
+                  <div key={groupIdx} className="space-y-1">
                     {/* Messages */}
-                    {group.messages.map((msg) => (
+                    {group.messages.map((msg) => {
+                      const hasText = msg.text.trim().length > 0;
+                      const metaText = `${msg.edited ? "изменено · " : ""}${formatMessageTime(msg.timestamp)}`;
+                      return (
                       <div
                         key={msg.id}
                         id={`msg-${msg.id}`}
-                        className={`group flex items-center gap-1.5 ${
+                        className={`group flex items-end gap-1.5 ${
                           msg.isOwn ? "justify-end" : "justify-start"
                         }`}
                       >
-                        {/* Мини-аватар отправителя у входящих сообщений */}
-                        {!msg.isOwn && (
+                        {/* Аватар автора — только в группах, в личке и так ясно, кто пишет */}
+                        {!msg.isOwn && currentChat?.kind === "group" && (
                           <Avatar
                             username={msg.sender}
                             avatar={msg.senderAvatar}
                             emoji={msg.senderEmoji}
                             color={msg.senderColor}
                             gradient={msg.senderGradient}
-                            size={24}
-                            className="mb-5"
+                            size={28}
                           />
                         )}
                         {/* Пузырь с реакциями */}
                         <div
-                          className={`flex max-w-[min(75%,30rem)] flex-col ${
+                          className={`flex max-w-[min(75%,27rem)] flex-col ${
                             msg.isOwn ? "items-end" : "items-start"
                           }`}
                         >
                           <div
-                            className={`w-fit max-w-full px-4 py-2.5 [overflow-wrap:anywhere] ${
+                            className={`bubble relative w-fit max-w-full rounded-[18px] px-3 py-1.5 ${
                               msg.isOwn
-                                ? "rounded-[20px] rounded-br-[6px] bg-blue text-white"
-                                : "rounded-[20px] rounded-bl-[6px] bg-ink/5 text-ink"
+                                ? "bubble-own rounded-br-[6px] bg-blue text-white"
+                                : "rounded-bl-[6px] bg-bubble-in text-ink"
                             } ${searchHighlight === msg.id ? "ring-2 ring-blue ring-offset-2 ring-offset-page" : ""}`}
+                            // Невидимая копия времени в конце последней строки
+                            // резервирует под него место (globals.css, .bubble).
+                            style={hasText ? ({ "--meta": JSON.stringify(metaText) } as React.CSSProperties) : undefined}
                           >
                             {/* В группах подписываем автора у чужих пузырей */}
                             {!msg.isOwn && currentChat?.kind === "group" && (
-                              <span className="mb-0.5 block text-[0.75rem] font-semibold text-blue-deep">
+                              <span className="block text-[0.8125rem] font-semibold leading-snug text-blue-deep">
                                 {displayName(msg.sender)}
                               </span>
                             )}
                             {msg.forwardedFrom && (
                               <span
-                                className={`mb-0.5 block text-[0.72rem] italic ${
+                                className={`block text-[0.8125rem] leading-snug ${
                                   msg.isOwn ? "text-white/75" : "text-ink-muted"
                                 }`}
                               >
@@ -1872,13 +1936,15 @@ export default function ChatClient({ me }: { me: Me }) {
                                   const target = msg.reply;
                                   if (target) scrollToMessage(target.id);
                                 }}
-                                className={`mb-1.5 block w-full max-w-full rounded-[10px] border-l-[3px] px-2 py-1 text-left text-[0.8rem] leading-snug ${
+                                className={`my-1 block w-full max-w-full rounded-[6px] border-l-[3px] px-2 py-0.5 text-left text-[0.8125rem] leading-snug ${
                                   msg.isOwn
-                                    ? "border-white/60 bg-white/15 text-white"
-                                    : "border-ink/30 bg-ink/8 text-ink"
+                                    ? "border-white/70 bg-white/15 text-white"
+                                    : "border-blue bg-blue/8 text-ink"
                                 }`}
                               >
-                                <span className="block font-medium">{displayName(msg.reply.sender)}</span>
+                                <span className={`block font-medium ${msg.isOwn ? "" : "text-blue-deep"}`}>
+                                  {displayName(msg.reply.sender)}
+                                </span>
                                 <span className="block truncate opacity-90">{msg.reply.text}</span>
                               </button>
                             )}
@@ -1891,27 +1957,28 @@ export default function ChatClient({ me }: { me: Me }) {
                                   const src = msg.attachment?.dataUrl;
                                   if (src) setLightbox(src);
                                 }}
-                                className="mb-1.5 max-h-64 w-auto cursor-zoom-in rounded-[12px] object-cover"
+                                className="my-1 max-h-64 w-auto cursor-zoom-in rounded-[12px] object-cover"
                               />
                             )}
                             {msg.attachment?.kind === "video" && (
                               <video
                                 src={msg.attachment.dataUrl}
                                 controls
-                                className="mb-1.5 max-h-64 w-auto rounded-[12px]"
+                                className="my-1 max-h-64 w-auto rounded-[12px]"
                               />
                             )}
                             {msg.attachment?.kind === "audio" && (
                               <VoiceMessage src={msg.attachment.dataUrl} own={msg.isOwn} />
                             )}
-                            <Markdown text={msg.text} own={msg.isOwn} />
+                            {hasText && <Markdown text={msg.text} own={msg.isOwn} />}
+                            {/* Время и галочки: при тексте — в углу последней строки,
+                                как в Telegram; у голого вложения — отдельной строкой. */}
                             <span
-                              className={`mt-1 flex items-center justify-end gap-1 text-[0.7rem] ${
-                                msg.isOwn ? "text-white/70" : "text-ink-muted"
-                              }`}
+                              className={`flex items-center gap-1 text-[0.6875rem] leading-none tabular-nums ${
+                                hasText ? "absolute bottom-1.5 right-3" : "mt-1 justify-end"
+                              } ${msg.isOwn ? "text-white/70" : "text-ink-muted"}`}
                             >
-                              {msg.edited && <span>изменено · </span>}
-                              {formatMessageTime(msg.timestamp)}
+                              {metaText}
                               {msg.isOwn && (
                                 <svg
                                   width="15"
@@ -1922,6 +1989,7 @@ export default function ChatClient({ me }: { me: Me }) {
                                   strokeWidth="1.8"
                                   strokeLinecap="round"
                                   strokeLinejoin="round"
+                                  className="-my-1"
                                   aria-label={msg.read ? "Прочитано" : "Отправлено"}
                                 >
                                   {msg.read ? (
@@ -1945,14 +2013,12 @@ export default function ChatClient({ me }: { me: Me }) {
                                   key={r.emoji}
                                   onClick={() => toggleReaction(msg.id, r.emoji)}
                                   title={r.mine ? "Убрать реакцию" : "Поставить такую же"}
-                                  className={`press flex items-center gap-0.5 rounded-full bg-card px-2 py-0.5 text-[0.75rem] ring-1 ${
-                                    r.mine ? "ring-blue" : "ring-ink/10"
+                                  className={`press flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.75rem] ${
+                                    r.mine ? "bg-blue/15 text-blue-deep" : "bg-ink/6 text-ink"
                                   }`}
                                 >
                                   <span>{r.emoji}</span>
-                                  {r.count > 1 && (
-                                    <span className="font-medium text-ink">{r.count}</span>
-                                  )}
+                                  {r.count > 1 && <span className="font-medium">{r.count}</span>}
                                 </button>
                               ))}
                             </div>
@@ -1980,7 +2046,7 @@ export default function ChatClient({ me }: { me: Me }) {
                               у первых сообщений обрезается контейнером скролла. */}
                           {menuFor === msg.id && (
                             <div
-                              className={`max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(env(safe-area-inset-bottom)+5rem)] max-md:z-30 max-md:rounded-[16px] w-max max-md:w-auto rounded-[14px] bg-card p-1.5 shadow-[0_8px_30px_rgba(16,20,24,0.12)] ring-1 ring-ink/8 ${
+                              className={`max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(env(safe-area-inset-bottom)+5rem)] max-md:z-30 max-md:rounded-[16px] w-max max-md:w-auto rounded-[14px] bg-card p-1.5 ring-1 ring-line ${
                                 msg.isOwn ? "md:right-0" : "md:left-0"
                               } md:absolute md:bottom-full md:z-20 md:mb-1`}
                             >
@@ -2066,12 +2132,12 @@ export default function ChatClient({ me }: { me: Me }) {
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
               </div>
             )}
-            <div ref={messagesEndRef} />
           </div>
 
           {/* Кнопка «вниз» — появляется, когда ушли от конца переписки */}
@@ -2082,9 +2148,9 @@ export default function ChatClient({ me }: { me: Me }) {
               onClick={() => {
                 atBottomRef.current = true;
                 setAtBottom(true);
-                messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+                scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
               }}
-              className="press sticky bottom-2 left-full mr-1 flex size-10 items-center justify-center rounded-full bg-card text-ink shadow-[0_4px_16px_rgba(16,20,24,0.15)] ring-1 ring-ink/8"
+              className="press sticky bottom-2 left-full mr-1 flex size-10 items-center justify-center rounded-full bg-card text-ink ring-1 ring-line"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 5v14M19 12l-7 7-7-7" />
@@ -2116,8 +2182,8 @@ export default function ChatClient({ me }: { me: Me }) {
           />
         )}
 
-        {/* Input area — снизу учитываем «домашнюю полоску» iPhone */}
-        <div className="px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4 md:px-6">
+        {/* Input area — отступ снизу под «домашнюю полоску» iPhone (composer-bar в globals.css) */}
+        <div className="composer-bar px-4 pt-3 md:px-6">
           <form onSubmit={handleSend} className="mx-auto max-w-[45rem]">
             {editing && (
               <div className="mb-2 rounded-[12px] bg-ink/5 px-3 py-2">
@@ -2270,12 +2336,16 @@ export default function ChatClient({ me }: { me: Me }) {
                 placeholder={currentChat ? "Сообщение..." : "Выберите чат"}
                 disabled={!currentChat}
                 maxLength={MAX_MESSAGE_LENGTH}
-                className="composer-textarea max-h-32 w-full resize-none rounded-[24px] border-none bg-field py-3 pl-5 pr-14 text-base leading-[1.4] outline-none transition-all focus:bg-card focus:shadow-[0_0_0_1px_rgba(16,20,24,0.1)] disabled:opacity-60"
+                className="composer-textarea max-h-32 w-full resize-none rounded-[24px] border-none bg-field py-3 pl-5 pr-14 text-base leading-[1.4] outline-none transition-colors focus:bg-card focus:ring-1 focus:ring-line disabled:opacity-60"
               />
               {message.trim() || attachment ? (
                 <button
                   type="submit"
+                  aria-label="Отправить"
                   disabled={!currentChat}
+                  // Нажатие не забирает фокус у поля — клавиатура не закрывается
+                  // после каждого сообщения и экран не прыгает.
+                  onMouseDown={(e) => e.preventDefault()}
                   className="press absolute bottom-[3px] right-[3px] flex size-10 items-center justify-center rounded-full bg-btn text-white disabled:opacity-40"
                 >
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">

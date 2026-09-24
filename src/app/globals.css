@@ -21,6 +21,11 @@
   /* Сплошная заливка кнопок — в тёмной теме остаётся тёмной, чтобы
      белый текст на ней не терял контраст. */
   --btn: #101418;
+  /* Входящий пузырь: плотнее ink/5, чтобы читался на светлом фоне ленты. */
+  --bubble-in: #eaecef;
+
+  --font-chat: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
 
   /* Radius scale: pill format for modern look */
   --r-field: 24px;
@@ -48,6 +53,7 @@
   --card: #161a1f;
   --field: #20252b;
   --btn: #2b323a;
+  --bubble-in: #232930;
 
   color-scheme: dark;
 }
@@ -64,6 +70,7 @@
   --color-card: var(--card);
   --color-field: var(--field);
   --color-btn: var(--btn);
+  --color-bubble-in: var(--bubble-in);
   --font-display: var(--font-display);
   --font-body: var(--font-body);
   --radius-field: var(--r-field);
@@ -80,6 +87,8 @@ body {
   /* Отступы под вырезы и «домашнюю полоску» iPhone */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* Высота шапки чата: вырез сверху + строка с аватаром 40px + отступ 0.75rem */
+  --chat-head: calc(max(0.75rem, var(--safe-top)) + 3.25rem);
   /* На тач-экранах серая вспышка при тапе выглядит грязно */
   -webkit-tap-highlight-color: transparent;
 }
@@ -90,12 +99,26 @@ body {
   и жестами, но без индикатора.
 */
 .composer-textarea {
+  font-family: var(--font-chat);
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
 
 .composer-textarea::-webkit-scrollbar {
   display: none;
+}
+
+/*
+  Панель ввода. Снизу — отступ под «домашнюю полоску» iPhone, но когда
+  открыта клавиатура, полоска под ней и отступ только оставлял дыру
+  между полем и клавиатурой. data-keyboard ставит chat-client.
+*/
+.composer-bar {
+  padding-bottom: max(0.75rem, var(--safe-bottom));
+}
+
+[data-keyboard="open"] .composer-bar {
+  padding-bottom: 0.25rem;
 }
 
 /* Пульсация аватара во время звонка (гудки) */
@@ -118,7 +141,8 @@ body {
   padding: 0.85rem 1.2rem;
   color: var(--ink);
   font-family: var(--font-display), system-ui, sans-serif;
-  font-size: 0.95rem;
+  /* Не меньше 16px: иначе iOS приближает страницу при фокусе на поле. */
+  font-size: 1rem;
   line-height: 1.35;
   transition: box-shadow 150ms ease;
   box-shadow: 0 0 0 1px rgb(16 20 24 / 0.1);
@@ -276,9 +300,39 @@ body {
   Стили раскладки общие, а цвета берутся из currentColor самого пузыря,
   поэтому один набор работает и для синих «своих», и для серых «входящих».
 */
+/*
+  Пузырь сообщения. Шрифт системный — SF Pro на iPhone и Mac, Roboto на
+  Android, Segoe на Windows: он уже Golos и привычен по нативным
+  мессенджерам.
+*/
+.bubble {
+  font-family: var(--font-chat);
+  overflow-wrap: anywhere;
+}
+
+/*
+  Время в углу последней строки, как в Telegram. Сам штамп лежит
+  absolute в правом нижнем углу, а здесь в конец текста дописана его
+  невидимая копия (--meta ставит chat-client): она держит место, и если
+  строка заполнена, копия — а за ней штамп — уходит на новую строку.
+*/
+.bubble .md > :last-child::after {
+  content: var(--meta, "");
+  display: inline-block;
+  visibility: hidden;
+  padding-left: 0.5rem;
+  font-size: 0.6875rem;
+  line-height: 1;
+}
+
+/* Место под галочки прочтения у своих */
+.bubble-own .md > :last-child::after {
+  padding-right: 1.2rem;
+}
+
 .md {
-  font-size: 0.95rem;
-  line-height: 1.45;
+  font-size: 0.9375rem;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
