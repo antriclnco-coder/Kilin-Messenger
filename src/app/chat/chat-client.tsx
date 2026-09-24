@@ -16,6 +16,7 @@ import {
   ArrowLeftIcon,
   BellIcon,
   BellOffIcon,
+  BookmarkIcon,
   CloseIcon,
   ComposeIcon,
   CopyIcon,
@@ -77,7 +78,7 @@ export type Me = {
 
 type ChatSummary = {
   id: string;
-  kind: "dm" | "group";
+  kind: "dm" | "group" | "saved";
   name: string;
   online: boolean;
   lastSeenAt: number | null;
@@ -537,7 +538,12 @@ export default function ChatClient({ me }: { me: Me }) {
       if (loaded.length > 0 && !selectedChatRef.current) {
         const isDesktop =
           typeof window !== "undefined" && window.innerWidth >= 768;
-        if (isDesktop) openChat(loaded[0].id);
+        // Сверху закреплены «Избранное» и поддержка — открываем самый
+        // свежий разговор, а не то, что просто висит первым.
+        const latest = [...loaded].sort(
+          (a, b) => (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0),
+        )[0];
+        if (isDesktop) openChat((latest ?? loaded[0]).id);
       }
     })();
   // openChat трогает только refs и сеттеры — старое замыкание работает верно.
@@ -986,7 +992,8 @@ export default function ChatClient({ me }: { me: Me }) {
   // Метка «печатаю»: продлеваем не чаще TYPING_PING_MS, только при вводе текста.
   const lastTypingSentRef = useRef(0);
   function notifyTyping() {
-    if (!selectedChat) return;
+    // В «Избранном» «печатает» некому показывать.
+    if (!selectedChat || currentChat?.kind === "saved") return;
     const now = Date.now();
     if (now - lastTypingSentRef.current < TYPING_PING_MS) return;
     lastTypingSentRef.current = now;
@@ -1001,6 +1008,41 @@ export default function ChatClient({ me }: { me: Me }) {
       body: JSON.stringify({ action: currentChat.muted ? "unmute" : "mute" }),
     });
     await refreshChats();
+  }
+
+  const savedChat = chats.find((c) => c.kind === "saved");
+  // Короткая подтверждающая подпись под полем ввода («Сохранено…»).
+  const [flash, setFlash] = useState<string | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  function showFlash(text: string) {
+    setFlash(text);
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlash(null), 2500);
+  }
+
+  // «В избранное» из меню сообщения: копия уходит в «Избранное»,
+  // а мы остаёмся в текущем чате.
+  async function saveToFavorites(msg: ChatMessage) {
+    showMenu(null);
+    const sourceChatId = selectedChat;
+    if (!sourceChatId || !savedChat) return;
+    try {
+      const response = await fetch(`/api/chats/${sourceChatId}/messages/${msg.id}/forward`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: savedChat.id }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        setMediaError(data.error ?? "Не удалось сохранить");
+        return;
+      }
+    } catch {
+      setMediaError("Нет связи — сообщение не сохранено");
+      return;
+    }
+    showFlash("Сохранено в Избранное");
+    void refreshChats();
   }
 
   async function handleSendForward(targetChatId: string) {
@@ -2289,7 +2331,7 @@ export default function ChatClient({ me }: { me: Me }) {
                         <span className="truncate">{typingLabel(chat.typing)}</span>
                       ) : chat.lastMessage ? (
                         <>
-                          {chat.lastMessage.isOwn && (
+                          {chat.lastMessage.isOwn && chat.kind !== "saved" && (
                             <MessageStatusIcon
                               status={chat.lastMessage.read ? "read" : "sent"}
                               className={chat.lastMessage.read ? "text-blue" : ""}
@@ -2338,8 +2380,8 @@ export default function ChatClient({ me }: { me: Me }) {
               )}
             </div>
           )}
-          {/* Своих чатов ещё нет — поддержка есть у всех, поэтому считаем без неё */}
-          {!query.trim() && visibleChats.every((c) => c.kind !== "group" && isSupportUsername(c.name)) && (
+          {/* Своих чатов ещё нет — «Избранное» и поддержка есть у всех, их не считаем */}
+          {!query.trim() && visibleChats.every((c) => c.kind === "saved" || (c.kind === "dm" && isSupportUsername(c.name))) && (
             <div className="flex flex-col items-center px-6 pb-10 pt-8 text-center">
               <EmptyChatsIllustration />
               <p className="mt-4 text-[0.95rem] font-medium">Пока нет чатов</p>
@@ -2454,13 +2496,24 @@ export default function ChatClient({ me }: { me: Me }) {
                   >
                     <ArrowLeftIcon size={22} />
                   </button>
-                  {/* Аватар и имя: у группы — карточка группы, у личного — профиль */}
+                  {/* Аватар и имя: у группы — карточка группы, у личного — профиль,
+                      у «Избранного» открывать нечего */}
                   <button
-                    onClick={() =>
-                      currentChat.kind === "group" ? setGroupInfoOpen(true) : openProfile(currentChat.name)
+                    onClick={() => {
+                      if (currentChat.kind === "group") setGroupInfoOpen(true);
+                      else if (currentChat.kind === "dm") openProfile(currentChat.name);
+                    }}
+                    disabled={currentChat.kind === "saved"}
+                    className={`group/head flex min-w-0 flex-1 items-center gap-3 rounded-full p-1 -m-1 transition-colors ${
+                      currentChat.kind === "saved" ? "cursor-default" : "hover:bg-ink/5"
+                    }`}
+                    title={
+                      currentChat.kind === "group"
+                        ? "О группе"
+                        : currentChat.kind === "dm"
+                          ? "Открыть профиль"
+                          : undefined
                     }
-                    className="flex min-w-0 flex-1 items-center gap-3 rounded-full p-1 -m-1 transition-colors hover:bg-ink/5"
-                    title={currentChat.kind === "group" ? "О группе" : "Открыть профиль"}
                   >
                 <Avatar
                   username={currentChat.name}
@@ -2471,7 +2524,7 @@ export default function ChatClient({ me }: { me: Me }) {
                   size={40}
                 />
                 <div className="min-w-0 text-left">
-                  <h2 className="flex items-center gap-1.5 truncate font-display text-[1.05rem] font-semibold leading-tight hover:underline">
+                  <h2 className="flex items-center gap-1.5 truncate font-display text-[1.05rem] font-semibold leading-tight group-enabled/head:hover:underline">
                     <span className="truncate">{displayName(currentChat.name)}</span>
                     {currentChat.kind !== "group" && isSupportUsername(currentChat.name) && (
                       <VerifiedBadge size={15} />
@@ -2482,7 +2535,9 @@ export default function ChatClient({ me }: { me: Me }) {
                       ? typingLabel(typingUsers)
                       : currentChat.kind === "group"
                         ? participantsLabel(currentChat.membersCount)
-                        : currentChat.online
+                        : currentChat.kind === "saved"
+                          ? "заметки для себя"
+                          : currentChat.online
                           ? "в сети"
                           : formatLastSeen(currentChat.lastSeenAt)}
                   </p>
@@ -2503,7 +2558,8 @@ export default function ChatClient({ me }: { me: Me }) {
                   >
                     <SearchIcon size={20} />
                   </button>
-                  {/* Мьют уведомлений чата */}
+                  {/* Мьют уведомлений чата. «Избранное» и так молчит. */}
+                  {currentChat.kind !== "saved" && (
                   <button
                     type="button"
                     aria-label={currentChat.muted ? "Включить уведомления" : "Отключить уведомления"}
@@ -2519,8 +2575,9 @@ export default function ChatClient({ me }: { me: Me }) {
                       <BellIcon size={20} />
                     )}
                   </button>
+                  )}
                   {/* Позвонить — только в личных чатах */}
-                  {currentChat.kind !== "group" && (
+                  {currentChat.kind === "dm" && (
                     <button
                       type="button"
                       aria-label="Позвонить"
@@ -2604,6 +2661,15 @@ export default function ChatClient({ me }: { me: Me }) {
                     </button>
                   ))
                 )}
+              </div>
+            ) : groupedMessages.length === 0 && currentChat.kind === "saved" ? (
+              <div className="flex flex-col items-center pt-[14vh] text-center">
+                <SayHelloIllustration />
+                <p className="mt-4 text-[0.95rem] font-medium">Ваше избранное</p>
+                <p className="mt-1 max-w-[20rem] text-[0.85rem] leading-relaxed text-ink-muted">
+                  Пишите сюда заметки и сохраняйте нужные сообщения из других чатов —
+                  в меню сообщения есть «В избранное». Это видите только вы.
+                </p>
               </div>
             ) : groupedMessages.length === 0 ? (
               <div className="flex flex-col items-center pt-[14vh] text-center">
@@ -2746,7 +2812,8 @@ export default function ChatClient({ me }: { me: Me }) {
                               } ${msg.isOwn ? "text-white/70" : "text-ink-muted"}`}
                             >
                               {metaText}
-                              {msg.isOwn && (
+                              {/* В «Избранном» галочки не нужны — только часики, пока летит */}
+                              {msg.isOwn && (currentChat?.kind !== "saved" || msg.pending) && (
                                 <MessageStatusIcon status={msg.pending ? "sending" : msg.read ? "read" : "sent"} className="-my-0.5" />
                               )}
                             </span>
@@ -2829,6 +2896,15 @@ export default function ChatClient({ me }: { me: Me }) {
                                   <ForwardIcon size={17} className="text-ink-muted" />
                                   Переслать
                                 </button>
+                                {savedChat && currentChat?.kind !== "saved" && (
+                                  <button
+                                    onClick={() => void saveToFavorites(msg)}
+                                    className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                  >
+                                    <BookmarkIcon size={17} className="text-ink-muted" />
+                                    В избранное
+                                  </button>
+                                )}
                                 {msg.text.trim() && (
                                   <button
                                     onClick={() => copyMessage(msg.text)}
@@ -3182,6 +3258,11 @@ export default function ChatClient({ me }: { me: Me }) {
                 </span>
               ) : sendingCount > 0 ? (
                 <span className="text-[0.75rem] text-ink-muted">Отправка…</span>
+              ) : flash ? (
+                <span role="status" className="flex items-center gap-1 text-[0.75rem] text-ink-muted">
+                  <BookmarkIcon size={14} className="shrink-0" />
+                  {flash}
+                </span>
               ) : null}
               <span className="flex-1" />
               {message.length > COUNTER_THRESHOLD && (
