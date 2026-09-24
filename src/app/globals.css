@@ -544,3 +544,59 @@ body {
   top: var(--app-top, 0px);
   height: var(--app-height, 100dvh);
 }
+
+/* ----- Иконки и иллюстрации ----- */
+
+/* Акцентные штрихи иллюстраций пустых состояний — фирменный синий. */
+.illustration .illo-accent {
+  stroke: var(--blue);
+}
+
+/* Рука в «поздоровайтесь» машет один раз при появлении. */
+.illo-wave {
+  transform-box: fill-box;
+  transform-origin: 30% 100%;
+  animation: illo-wave 900ms ease-in-out 200ms 1;
+}
+@keyframes illo-wave {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-10deg); }
+  60% { transform: rotate(8deg); }
+}
+
+/* Статус сообщения: у отправляемого крутится стрелка часов,
+   вторая галочка «прочитано» дорисовывается, когда приходит отметка. */
+.msg-status {
+  flex-shrink: 0;
+  display: block;
+}
+.msg-status-hand {
+  transform-box: view-box;
+  transform-origin: 8px 8px;
+  animation: msg-status-spin 1.6s linear infinite;
+}
+@keyframes msg-status-spin {
+  to { transform: rotate(360deg); }
+}
+.msg-status-check2 {
+  stroke-dasharray: 12;
+  stroke-dashoffset: 0;
+  animation: msg-status-draw 260ms ease-out;
+}
+@keyframes msg-status-draw {
+  from { stroke-dashoffset: 12; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .illo-wave,
+  .msg-status-hand,
+  .msg-status-check2 {
+    animation: none;
+  }
+}
+
+/* У поиска свой крестик (CloseIcon) — системный скрываем, чтобы не было двух. */
+.search-field::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}

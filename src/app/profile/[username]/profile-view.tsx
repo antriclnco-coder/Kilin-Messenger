@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Avatar } from "@/components/avatar";
 import { AvatarEditor } from "@/components/avatar-editor";
+import { ArrowLeftIcon, CheckIcon } from "@/components/icons";
 import { VerifiedBadge } from "@/components/verified";
 import { displayName, isSupportUsername } from "@/lib/support";
 import { subscribeToPush, unsubscribeFromPush, isPushSupported } from "@/lib/push-client";
@@ -144,18 +145,7 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
           title="Назад к чатам"
           className="press -ml-2 mb-6 flex size-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-ink/8 hover:text-ink"
         >
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M19 12H5M12 19l-7-7 7-7" />
-          </svg>
+          <ArrowLeftIcon size={21} />
         </button>
 
         {editing ? (
@@ -258,11 +248,12 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
                 <button
                   onClick={handleSave}
                   disabled={busy}
-                  className={`press w-full rounded-control bg-btn px-6 py-3 text-[0.95rem] font-medium text-white ${
+                  className={`press flex w-full items-center justify-center gap-1.5 rounded-control bg-btn px-6 py-3 text-[0.95rem] font-medium text-white ${
                     busy ? "cursor-wait opacity-80" : "hover:opacity-90"
                   }`}
                 >
-                  {busy ? "Сохраняем…" : saved ? "Сохранено ✓" : "Сохранить"}
+                  {saved && !busy && <CheckIcon size={18} strokeWidth={2.2} />}
+                  {busy ? "Сохраняем…" : saved ? "Сохранено" : "Сохранить"}
                 </button>
                 <button
                   onClick={() => {

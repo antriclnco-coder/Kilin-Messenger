@@ -1,4 +1,3 @@
-import { cookies } from "next/headers";
 import { getUserFromRequest } from "@/lib/auth";
 import { forwardMessage } from "@/lib/chat-store";
 import { pushToUser } from "@/lib/push";
@@ -7,7 +6,6 @@ type Ctx = { params: Promise<{ id: string; messageId: string }> };
 
 // Пересылка сообщения из этого чата в другой: body { chatId: целевой чат }.
 export async function POST(request: Request, ctx: Ctx) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { AvatarEditor } from "@/components/avatar-editor";
+import { ArrowLeftIcon } from "@/components/icons";
 import type { AvatarValue } from "@/lib/palette";
 import { UsernameForm } from "./username-form";
 
@@ -62,9 +63,10 @@ export function OnboardingFlow() {
       <button
         type="button"
         onClick={() => setStep("username")}
-        className="link mb-6 inline-block text-[0.85rem]"
+        className="link mb-6 inline-flex items-center gap-1 text-[0.85rem]"
       >
-        ← Назад
+        <ArrowLeftIcon size={16} />
+        Назад
       </button>
 
       <h1 className="font-display text-[1.5rem] font-semibold tracking-[-0.02em]">

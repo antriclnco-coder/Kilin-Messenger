@@ -1,4 +1,3 @@
-import { cookies } from "next/headers";
 import { getUserFromRequest } from "@/lib/auth";
 import { saveSubscription, removeSubscription } from "@/lib/push";
 
@@ -8,7 +7,6 @@ type Body = {
 };
 
 export async function POST(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) return Response.json({ error: "Требуется вход" }, { status: 401 });
 
@@ -30,7 +28,6 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) return Response.json({ error: "Требуется вход" }, { status: 401 });
 

@@ -10,6 +10,16 @@
 
 import type { ReactNode } from "react";
 import { Avatar } from "@/components/avatar";
+import {
+  ChevronDownIcon,
+  CloseIcon,
+  LockIcon,
+  MicIcon,
+  MicOffIcon,
+  PhoneEndIcon,
+  PhoneIcon,
+  SignalIcon,
+} from "@/components/icons";
 import type { AvatarValue } from "@/lib/palette";
 import type { CallPhase, CallQuality } from "@/lib/call-client";
 
@@ -34,57 +44,6 @@ type Props = {
   onMinimize: () => void;
   onExpand: () => void;
 };
-
-const HANDSET =
-  "M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.36 11.36 0 0 0 3.57.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z";
-
-function Handset({ down = false, size = 26 }: { down?: boolean; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={down ? { transform: "rotate(135deg)" } : undefined}>
-      <path d={HANDSET} />
-    </svg>
-  );
-}
-
-function MicIcon({ off }: { off: boolean }) {
-  return (
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      {off ? (
-        <>
-          <line x1="2" y1="2" x2="22" y2="22" />
-          <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6" />
-          <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
-        </>
-      ) : (
-        <>
-          <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-          <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
-        </>
-      )}
-      <line x1="12" y1="19" x2="12" y2="22" />
-    </svg>
-  );
-}
-
-// Три столбика «сети»: заполненные — сколько связи есть.
-function SignalBars({ level }: { level: 1 | 2 | 3 }) {
-  return (
-    <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true">
-      {[0, 1, 2].map((i) => (
-        <rect
-          key={i}
-          x={i * 5}
-          y={8 - i * 4}
-          width="3.5"
-          height={4 + i * 4}
-          rx="1"
-          fill="currentColor"
-          opacity={i < level ? 1 : 0.3}
-        />
-      ))}
-    </svg>
-  );
-}
 
 function RoundButton({
   label,
@@ -164,7 +123,7 @@ export function CallOverlay({
           aria-label="Завершить звонок"
           className="press flex size-8 items-center justify-center rounded-full bg-danger text-white"
         >
-          <Handset down size={16} />
+          <PhoneEndIcon size={17} strokeWidth={2} />
         </button>
       </div>
     );
@@ -181,18 +140,13 @@ export function CallOverlay({
             aria-label="Свернуть звонок"
             className="press flex size-10 items-center justify-center rounded-full bg-white/10 text-white"
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
+            <ChevronDownIcon size={22} />
           </button>
         ) : (
           <span className="size-10" />
         )}
         <span className="flex items-center gap-1.5 text-[0.8rem] text-white/60">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="4" y="11" width="16" height="10" rx="2" />
-            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-          </svg>
+          <LockIcon size={13} strokeWidth={2} />
           Аудиозвонок Kilin
         </span>
         <span className="size-10" />
@@ -229,7 +183,7 @@ export function CallOverlay({
               {quality === "lost" ? (
                 <span className="size-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
               ) : (
-                <SignalBars level={1} />
+                <SignalIcon level={1} size={14} />
               )}
               {quality === "lost" ? "Восстанавливаем связь…" : "Слабая связь"}
             </span>
@@ -245,17 +199,17 @@ export function CallOverlay({
         {phase === "incoming" && (
           <>
             <RoundButton label="Отклонить" onClick={onDecline} className="bg-danger text-white">
-              <Handset down />
+              <PhoneEndIcon size={28} />
             </RoundButton>
             <RoundButton label="Принять" onClick={onAccept} className="call-pulse bg-emerald-500 text-white">
-              <Handset />
+              <PhoneIcon size={28} />
             </RoundButton>
           </>
         )}
 
         {(phase === "calling" || phase === "connecting") && (
           <RoundButton label="Отменить" onClick={onEnd} className="bg-danger text-white">
-            <Handset down />
+            <PhoneEndIcon size={28} />
           </RoundButton>
         )}
 
@@ -266,19 +220,17 @@ export function CallOverlay({
               onClick={onToggleMute}
               className={muted ? "bg-white text-[#101418]" : "bg-white/15 text-white"}
             >
-              <MicIcon off={muted} />
+              {muted ? <MicOffIcon size={28} /> : <MicIcon size={28} />}
             </RoundButton>
             <RoundButton label="Завершить" onClick={onEnd} className="bg-danger text-white">
-              <Handset down />
+              <PhoneEndIcon size={28} />
             </RoundButton>
           </>
         )}
 
         {phase === "ended" && (
           <RoundButton label="Закрыть" onClick={onEnd} className="bg-white/15 text-white">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
+            <CloseIcon size={26} />
           </RoundButton>
         )}
       </div>

@@ -5,6 +5,7 @@ import {
   SESSION_TTL_MS,
   verifyUser,
 } from "@/lib/auth";
+import { clientIp, hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
   let body: { email?: string; password?: string };
@@ -16,6 +17,16 @@ export async function POST(request: Request) {
 
   const email = (body.email ?? "").trim();
   const password = body.password ?? "";
+
+  // Перебор паролей: 10 попыток на почту и 30 на адрес за 15 минут.
+  const window = 15 * 60;
+  for (const [key, limit] of [
+    [`signin:email:${email.toLowerCase()}`, 10],
+    [`signin:ip:${clientIp(request)}`, 30],
+  ] as const) {
+    const verdict = await hitRateLimit(key, limit, window);
+    if (!verdict.ok) return tooManyAttempts(verdict.retryAfter);
+  }
 
   const user = await verifyUser(email, password);
   if (!user) {

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { getUserByUsername } from "@/lib/auth";
 import { sendMessage } from "@/lib/chat-store";
 import { SUPPORT_USER_ID } from "@/lib/support";
@@ -21,7 +22,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
 
-  if (body.secret !== secret) {
+  if (typeof body.secret !== "string" || !sameSecret(body.secret, secret)) {
     return Response.json({ error: "Доступ запрещён" }, { status: 403 });
   }
 
@@ -47,4 +48,12 @@ export async function POST(request: Request) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
   return Response.json({ ok: true });
+}
+
+// Сравнение за постоянное время: по скорости ответа секрет не подобрать.
+// Хэши выравнивают длину — timingSafeEqual требует буферы одного размера.
+function sameSecret(given: string, expected: string): boolean {
+  const a = createHash("sha256").update(given).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }

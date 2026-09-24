@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { loadDb, saveDb, type Attachment, type Chat, type Db, type Message, type User } from "./db";
+import { loadDb, markTyping, saveDb, transaction, type Attachment, type Chat, type Db, type Message, type User } from "./db";
 import {
   AVATAR_COLORS,
   isAvatarColor,
@@ -74,7 +74,15 @@ export type ChatSummary = {
   membersCount: number;
   muted: boolean; // уведомления этого чата выключены для текущего пользователя
   typing: string[]; // usernames тех, кто печатает прямо сейчас
-  lastMessage: { text: string; timestamp: number; isOwn: boolean } | null;
+  // attachment — вид вложения, чтобы клиент нарисовал иконку в превью;
+  // read — для своего последнего сообщения: его уже прочитали.
+  lastMessage: {
+    text: string;
+    timestamp: number;
+    isOwn: boolean;
+    read: boolean;
+    attachment: Attachment["kind"] | null;
+  } | null;
   unread: number;
 };
 
@@ -90,7 +98,7 @@ export type ChatMessageView = {
   isOwn: boolean;
   read: boolean;
   reactions: ReactionSummary[];
-  reply: { id: string; sender: string; text: string } | null;
+  reply: { id: string; sender: string; text: string; attachment: Attachment["kind"] | null } | null;
   // Без самих данных: файл отдаётся по url и кэшируется браузером, а опрос
   // ленты раз в 2 секунды больше не тащит мегабайты base64.
   attachment: AttachmentView | null;
@@ -110,11 +118,12 @@ function attachmentView(chatId: string, message: Message): AttachmentView | null
 }
 
 // Подпись вложения там, где нужен текст: превью, цитаты ответа.
+// Иконку вида вложения рисует клиент по полю attachment.
 function attachmentLabel(attachment: Attachment | null | undefined): string {
   if (!attachment) return "";
-  if (attachment.kind === "video") return "🎥 Видео";
-  if (attachment.kind === "audio") return "🎤 Голосовое сообщение";
-  return "📷 Фото";
+  if (attachment.kind === "video") return "Видео";
+  if (attachment.kind === "audio") return "Голосовое сообщение";
+  return "Фото";
 }
 
 function dmChatId(a: string, b: string): string {
@@ -157,7 +166,7 @@ function ensureSupport(db: Db, userId: string): boolean {
   return changed;
 }
 
-export async function listChats(userId: string): Promise<ChatSummary[]> {
+export const listChats = transaction(async function listChats(userId: string): Promise<ChatSummary[]> {
   const db = await loadDb();
   const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
   const userById = new Map(db.users.map((u) => [u.id, u]));
@@ -206,6 +215,8 @@ export async function listChats(userId: string): Promise<ChatSummary[]> {
             text: last.text || attachmentLabel(last.attachment),
             timestamp: last.timestamp,
             isOwn: last.senderId === userId,
+            read: last.senderId === userId && others.some((id) => last.readBy.includes(id)),
+            attachment: last.attachment?.kind ?? null,
           }
         : null,
       unread: chatMessages.filter(
@@ -221,12 +232,12 @@ export async function listChats(userId: string): Promise<ChatSummary[]> {
     if (aSupport !== bSupport) return bSupport - aSupport;
     return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
   });
-}
+});
 
 // Возвращает сообщения чата плюс кто сейчас печатает. Прочитанными помечает
 // только по markRead: клиент просит об этом, когда чат реально на экране,
 // а не при фоновом опросе из свёрнутой вкладки.
-export async function getChatMessages(
+export const getChatMessages = transaction(async function getChatMessages(
   chatId: string,
   userId: string,
   markRead: boolean,
@@ -277,7 +288,7 @@ export async function getChatMessages(
 
   if (changed) await saveDb(db);
   return { messages: result, typing };
-}
+});
 
 function summarizeReactions(
   reactions: { emoji: string; userId: string }[],
@@ -308,6 +319,7 @@ function resolveReply(
       source.text.length > REPLY_SNIPPET_LENGTH
         ? source.text.slice(0, REPLY_SNIPPET_LENGTH) + "…"
         : source.text || attachmentLabel(source.attachment),
+    attachment: source.attachment?.kind ?? null,
   };
 }
 
@@ -324,7 +336,7 @@ export async function getMessageMedia(
   return message?.attachment ?? null;
 }
 
-export async function sendMessage(
+export const sendMessage = transaction(async function sendMessage(
   chatId: string,
   senderId: string,
   text: string,
@@ -387,10 +399,10 @@ export async function sendMessage(
         muted: (chat.mutedBy ?? []).includes(memberId),
       })),
   };
-}
+});
 
 // Редактирование своего сообщения (текст/подпись).
-export async function editMessage(
+export const editMessage = transaction(async function editMessage(
   chatId: string,
   messageId: string,
   userId: string,
@@ -415,10 +427,10 @@ export async function editMessage(
   message.edited = true;
   await saveDb(db);
   return { ok: true };
-}
+});
 
 // Удаление своего сообщения — вместе с вложением и реакциями.
-export async function deleteMessage(
+export const deleteMessage = transaction(async function deleteMessage(
   chatId: string,
   messageId: string,
   userId: string,
@@ -441,10 +453,10 @@ export async function deleteMessage(
   }
   await saveDb(db);
   return { ok: true };
-}
+});
 
 // Переключение реакции: поставил — снял. Один человек — одна реакция одного вида.
-export async function toggleReaction(
+export const toggleReaction = transaction(async function toggleReaction(
   chatId: string,
   messageId: string,
   userId: string,
@@ -471,9 +483,9 @@ export async function toggleReaction(
   }
   await saveDb(db);
   return { ok: true };
-}
+});
 
-export async function createDm(
+export const createDm = transaction(async function createDm(
   userId: string,
   username: string,
 ): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
@@ -490,14 +502,14 @@ export async function createDm(
     await saveDb(db);
   }
   return { ok: true, chatId };
-}
+});
 
 // ---------- Группы ----------
 
 const MAX_GROUP_TITLE = 60;
 const MAX_GROUP_MEMBERS = 50;
 
-export async function createGroup(
+export const createGroup = transaction(async function createGroup(
   userId: string,
   title: string,
   memberNames: string[],
@@ -539,7 +551,7 @@ export async function createGroup(
   db.chats.push(chat);
   await saveDb(db);
   return { ok: true, chatId: chat.id };
-}
+});
 
 export type ChatInfo = {
   id: string;
@@ -646,7 +658,7 @@ function requireGroupAdmin(db: Db, chatId: string, userId: string):
 }
 
 // Обновление названия и аватарки группы.
-export async function updateGroup(
+export const updateGroup = transaction(async function updateGroup(
   chatId: string,
   userId: string,
   patch: { title?: string; avatar?: string | null; emoji?: string | null; color?: string | null; gradient?: number | null },
@@ -691,9 +703,9 @@ export async function updateGroup(
 
   await saveDb(db);
   return { ok: true };
-}
+});
 
-export async function addGroupMembers(
+export const addGroupMembers = transaction(async function addGroupMembers(
   chatId: string,
   userId: string,
   usernames: string[],
@@ -721,9 +733,9 @@ export async function addGroupMembers(
 
   if (added.length > 0) await saveDb(db);
   return { ok: true, added };
-}
+});
 
-export async function removeGroupMember(
+export const removeGroupMember = transaction(async function removeGroupMember(
   chatId: string,
   userId: string,
   memberId: string,
@@ -741,9 +753,9 @@ export async function removeGroupMember(
   chat.typing = (chat.typing ?? []).filter((t) => t.userId !== memberId);
   await saveDb(db);
   return { ok: true };
-}
+});
 
-export async function setGroupAdmin(
+export const setGroupAdmin = transaction(async function setGroupAdmin(
   chatId: string,
   userId: string,
   memberId: string,
@@ -768,9 +780,9 @@ export async function setGroupAdmin(
   chat.adminIds = [...adminIds];
   await saveDb(db);
   return { ok: true };
-}
+});
 
-export async function leaveGroup(
+export const leaveGroup = transaction(async function leaveGroup(
   chatId: string,
   userId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -795,11 +807,11 @@ export async function leaveGroup(
   }
   await saveDb(db);
   return { ok: true };
-}
+});
 
 // ---------- Мьют, typing, пересылка ----------
 
-export async function setChatMuted(
+export const setChatMuted = transaction(async function setChatMuted(
   chatId: string,
   userId: string,
   muted: boolean,
@@ -815,25 +827,21 @@ export async function setChatMuted(
   chat.mutedBy = [...set];
   await saveDb(db);
   return { ok: true };
-}
+});
 
 const TYPING_TTL_MS = 5000;
 
 // Отметка «печатаю»: метка живёт TYPING_TTL, клиент продлевает её, пока идёт ввод.
+// Метка пишется мимо базы (markTyping), JSON не переписывается.
 export async function setTyping(chatId: string, userId: string): Promise<void> {
   const db = await loadDb();
   const chat = db.chats.find((c) => c.id === chatId);
   if (!chat || !chat.members.includes(userId)) return;
-
-  const now = Date.now();
-  const typing = (chat.typing ?? []).filter((t) => t.until > now && t.userId !== userId);
-  typing.push({ userId, until: now + TYPING_TTL_MS });
-  chat.typing = typing;
-  await saveDb(db);
+  await markTyping(chatId, userId, Date.now() + TYPING_TTL_MS);
 }
 
 // Пересылка сообщения в другой чат: копия текста/вложения с пометкой автора.
-export async function forwardMessage(
+export const forwardMessage = transaction(async function forwardMessage(
   userId: string,
   sourceChatId: string,
   messageId: string,
@@ -881,6 +889,6 @@ export async function forwardMessage(
         muted: (target.mutedBy ?? []).includes(memberId),
       })),
   };
-}
+});
 
 export type { Chat, Message, User };

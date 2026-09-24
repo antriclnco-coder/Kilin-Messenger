@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -8,6 +9,15 @@ import path from "node:path";
   живёт в Upstash Redis (REST API, токены в переменных окружения
   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN). Локально — файл
   .data/db.json, как и раньше: токенов нет, фолбэк прозрачен для кода.
+
+  База — один JSON, и каждая запись переписывает его целиком. Чтобы два
+  одновременных запроса не затирали друг друга, всё, что меняет базу,
+  идёт через transaction(): в Redis запись проходит только если с момента
+  чтения никто не успел записать (версия + Lua), иначе действие
+  повторяется на свежих данных; с файлом действия просто идут по очереди.
+
+  Частые мелкие отметки — «был в сети» и «печатает» — живут отдельно
+  от JSON (хэши Redis или память процесса) и базу не переписывают.
 */
 
 const DATA_DIR = path.join(process.cwd(), ".data");
@@ -15,6 +25,9 @@ const DB_FILE = path.join(DATA_DIR, "db.json");
 const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL;
 const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
 const REDIS_KEY = "kilin:db";
+const REDIS_VERSION_KEY = "kilin:db:ver";
+const REDIS_SEEN_KEY = "kilin:seen";
+const REDIS_TYPING_KEY = "kilin:typing";
 
 const useRedis = Boolean(REDIS_URL && REDIS_TOKEN);
 
@@ -129,7 +142,8 @@ function normalize(parsed: Partial<Db>): Db {
       color: c.color ?? null,
       gradient: c.gradient ?? null,
       mutedBy: c.mutedBy ?? [],
-      typing: (c.typing ?? []).filter((t) => t.until > Date.now()),
+      // «Печатает» подставляет loadDb из отдельного хранилища.
+      typing: [],
     }));
   const chatIds = new Set(chats.map((c) => c.id));
   const messages = (parsed.messages ?? [])
@@ -153,39 +167,191 @@ function normalize(parsed: Partial<Db>): Db {
   };
 }
 
-// REST-команды Upstash: простые GET/SET по HTTPS, без клиента.
+/* ----- «Был в сети» и «печатает»: отдельно от JSON ----- */
+
+// Без Redis — в памяти процесса. На globalThis, потому что Next может
+// загрузить этот модуль несколькими копиями (по одной на бандл роута).
+type Ephemeral = { seen: Map<string, number>; typing: Map<string, number> };
+const globalStore = globalThis as typeof globalThis & {
+  __kilinEphemeral?: Ephemeral;
+  __kilinQueue?: Promise<unknown>;
+};
+const ephemeral: Ephemeral = (globalStore.__kilinEphemeral ??= {
+  seen: new Map(),
+  typing: new Map(),
+});
+
+const typingField = (chatId: string, userId: string) => `${chatId}|${userId}`;
+
+function hashToMap(raw: unknown): Map<string, number> {
+  // HGETALL в REST API приходит плоским массивом [поле, значение, ...].
+  const map = new Map<string, number>();
+  if (!Array.isArray(raw)) return map;
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const value = Number(raw[i + 1]);
+    if (Number.isFinite(value)) map.set(String(raw[i]), value);
+  }
+  return map;
+}
+
+function applyEphemeral(db: Db, seen: Map<string, number>, typing: Map<string, number>): void {
+  for (const user of db.users) {
+    const at = seen.get(user.id);
+    if (at && at > user.lastSeenAt) user.lastSeenAt = at;
+  }
+  const now = Date.now();
+  const byChat = new Map<string, { userId: string; until: number }[]>();
+  for (const [field, until] of typing) {
+    if (until <= now) continue;
+    const split = field.lastIndexOf("|");
+    const chatId = field.slice(0, split);
+    const list = byChat.get(chatId) ?? [];
+    list.push({ userId: field.slice(split + 1), until });
+    byChat.set(chatId, list);
+  }
+  for (const chat of db.chats) {
+    chat.typing = (byChat.get(chat.id) ?? []).filter((t) => chat.members.includes(t.userId));
+  }
+}
+
+export async function markSeen(userId: string): Promise<void> {
+  const now = Date.now();
+  if (useRedis) {
+    await redisCommand(["HSET", REDIS_SEEN_KEY, userId, String(now)]);
+    return;
+  }
+  ephemeral.seen.set(userId, now);
+}
+
+export async function markTyping(chatId: string, userId: string, until: number): Promise<void> {
+  const field = typingField(chatId, userId);
+  if (useRedis) {
+    const raw = await redisCommand(["HGETALL", REDIS_TYPING_KEY]);
+    const now = Date.now();
+    const expired = [...hashToMap(raw)].filter(([, t]) => t <= now).map(([f]) => f);
+    const commands: string[][] = [["HSET", REDIS_TYPING_KEY, field, String(until)]];
+    if (expired.length > 0) commands.push(["HDEL", REDIS_TYPING_KEY, ...expired]);
+    await redisCommand(commands);
+    return;
+  }
+  for (const [f, t] of ephemeral.typing) if (t <= Date.now()) ephemeral.typing.delete(f);
+  ephemeral.typing.set(field, until);
+}
+
+/* ----- Чтение и запись ----- */
+
+export class DbConflictError extends Error {
+  constructor() {
+    super("db changed concurrently");
+  }
+}
+
+// Версия базы на момент чтения — по ней saveDb проверяет, что никто не записал раньше.
+const loadedVersion = new WeakMap<Db, string>();
 
 export async function loadDb(): Promise<Db> {
   if (useRedis) {
     try {
-      const raw = (await redisCommand(["GET", REDIS_KEY])) as string | null;
-      return normalize(raw ? (JSON.parse(raw) as Partial<Db>) : {});
+      const [raw, version, seen, typing] = (await redisCommand([
+        ["GET", REDIS_KEY],
+        ["GET", REDIS_VERSION_KEY],
+        ["HGETALL", REDIS_SEEN_KEY],
+        ["HGETALL", REDIS_TYPING_KEY],
+      ])) as [string | null, string | null, unknown, unknown];
+      const db = normalize(raw ? (JSON.parse(raw) as Partial<Db>) : {});
+      applyEphemeral(db, hashToMap(seen), hashToMap(typing));
+      loadedVersion.set(db, version ?? "0");
+      return db;
     } catch {
       // Redis недоступен — отдаём пустую базу, чтобы роут не падал.
+      // Версии у неё нет, и saveDb её не запишет поверх настоящей.
       return normalize({});
     }
   }
 
   await mkdir(DATA_DIR, { recursive: true });
+  let db: Db;
   try {
     const raw = await readFile(DB_FILE, "utf8");
-    return normalize(JSON.parse(raw) as Partial<Db>);
+    db = normalize(JSON.parse(raw) as Partial<Db>);
   } catch {
-    return normalize({});
+    db = normalize({});
   }
+  applyEphemeral(db, ephemeral.seen, ephemeral.typing);
+  return db;
+}
+
+// Запись, только если версия не изменилась с момента чтения.
+const SAVE_IF_UNCHANGED = `
+local current = redis.call('GET', KEYS[2]) or '0'
+if current ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('INCR', KEYS[2])
+return 1`;
+
+function serialize(db: Db, pretty: boolean): string {
+  // «Печатает» не храним в JSON: у него своё хранилище.
+  const plain = { ...db, chats: db.chats.map((c) => ({ ...c, typing: [] })) };
+  return pretty ? JSON.stringify(plain, null, 2) : JSON.stringify(plain);
 }
 
 export async function saveDb(db: Db): Promise<void> {
   if (useRedis) {
-    // SETNX-замок не гарантирует атомарность read-modify-write, но гонки
-    // возможны только при одновременной записи двух пользователей — для
-    // мессенджера на пару человек это приемлемая цена простоты.
-    await redisCommand(["SET", REDIS_KEY, JSON.stringify(db)]);
+    const version = loadedVersion.get(db);
+    if (version === undefined) throw new Error("База прочитана без Redis — не записываем");
+    const saved = await redisCommand([
+      "EVAL",
+      SAVE_IF_UNCHANGED,
+      "2",
+      REDIS_KEY,
+      REDIS_VERSION_KEY,
+      version,
+      serialize(db, false),
+    ]);
+    if (Number(saved) !== 1) throw new DbConflictError();
+    loadedVersion.set(db, String(Number(version) + 1));
     return;
   }
 
   await mkdir(DATA_DIR, { recursive: true });
   const tmp = DB_FILE + ".tmp";
-  await writeFile(tmp, JSON.stringify(db, null, 2));
+  await writeFile(tmp, serialize(db, true));
   await rename(tmp, DB_FILE);
+}
+
+/* ----- Транзакции ----- */
+
+const insideTransaction = new AsyncLocalStorage<true>();
+const MAX_ATTEMPTS = 8;
+
+// Оборачивает действие «прочитал базу → поменял → записал».
+// Redis: при конфликте версий действие повторяется на свежих данных.
+// Файл: действия выстраиваются в одну очередь на процесс.
+// Вложенный вызов выполняется внутри внешнего, без новой очереди.
+export function transaction<Args extends unknown[], Result>(
+  action: (...args: Args) => Promise<Result>,
+): (...args: Args) => Promise<Result> {
+  return (...args: Args) => {
+    if (insideTransaction.getStore()) return action(...args);
+
+    if (useRedis) {
+      return insideTransaction.run(true, async () => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await action(...args);
+          } catch (error) {
+            if (!(error instanceof DbConflictError) || attempt >= MAX_ATTEMPTS) throw error;
+            await new Promise((r) => setTimeout(r, Math.random() * 40 * attempt));
+          }
+        }
+      });
+    }
+
+    const previous = globalStore.__kilinQueue ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(() => insideTransaction.run(true, () => action(...args)));
+    globalStore.__kilinQueue = run.catch(() => undefined);
+    return run;
+  };
 }

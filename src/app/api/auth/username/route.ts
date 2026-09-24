@@ -1,8 +1,6 @@
-import { cookies } from "next/headers";
 import { setUserUsername, getUserFromRequest } from "@/lib/auth";
 
 export async function POST(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });

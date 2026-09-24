@@ -1,4 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <rect width="512" height="512" rx="116" fill="#101418"/>
-  <text x="258" y="352" font-family="-apple-system, 'Helvetica Neue', Arial, sans-serif" font-size="300" font-weight="600" fill="#ffffff" text-anchor="middle">K</text>
+  <g fill="none" stroke="#ffffff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M172 118h168a64 64 0 0 1 64 64v112a64 64 0 0 1-64 64h-78l-82 64v-64h-8a64 64 0 0 1-64-64V182a64 64 0 0 1 64-64z"/>
+    <path d="M210 176v124"/>
+    <path d="M302 172l-86 66 90 66"/>
+  </g>
 </svg>

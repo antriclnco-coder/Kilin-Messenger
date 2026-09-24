@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { CheckIcon } from "@/components/icons";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
 
@@ -87,7 +88,7 @@ export function UsernameForm({ onDone }: { onDone: (username: string) => void })
     idle: null,
     invalid: "3–20 символов: латиница, цифры и _",
     checking: "Проверяем…",
-    available: "Имя свободно ✓",
+    available: "Имя свободно",
     taken: "Это имя уже занято",
   };
   const hint = serverError ?? hints[availability];
@@ -128,7 +129,14 @@ export function UsernameForm({ onDone }: { onDone: (username: string) => void })
 
       <div className="h-5">
         {hint && (
-          <p id={hintId} role={serverError ? "alert" : undefined} className={`text-[0.85rem] ${hintTone}`}>
+          <p
+            id={hintId}
+            role={serverError ? "alert" : undefined}
+            className={`flex items-center gap-1 text-[0.85rem] ${hintTone}`}
+          >
+            {!serverError && availability === "available" && (
+              <CheckIcon size={16} strokeWidth={2.2} className="text-blue" />
+            )}
             {hint}
           </p>
         )}

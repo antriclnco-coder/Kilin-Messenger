@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import webpush from "web-push";
-import { loadDb, saveDb, type PushSubscriptionRecord } from "@/lib/db";
+import { loadDb, saveDb, transaction, type PushSubscriptionRecord } from "@/lib/db";
 
 /*
   Web Push (работает на iOS только у приложения с экрана «Домой», iOS 16.4+).
@@ -50,7 +50,7 @@ export async function getVapidPublicKey(): Promise<string> {
   return (await getVapidKeys()).publicKey;
 }
 
-export async function saveSubscription(
+export const saveSubscription = transaction(async function saveSubscription(
   userId: string,
   subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
 ): Promise<void> {
@@ -63,19 +63,23 @@ export async function saveSubscription(
   ];
   db.pushSubscriptions = next;
   await saveDb(db);
-}
+});
+
+const removeSubscriptions = transaction(async function removeSubscriptions(endpoints: string[]): Promise<void> {
+  const db = await loadDb();
+  db.pushSubscriptions = (db.pushSubscriptions ?? []).filter((r) => !endpoints.includes(r.endpoint));
+  await saveDb(db);
+});
 
 export async function removeSubscription(endpoint: string): Promise<void> {
-  const db = await loadDb();
-  db.pushSubscriptions = (db.pushSubscriptions ?? []).filter((r) => r.endpoint !== endpoint);
-  await saveDb(db);
+  await removeSubscriptions([endpoint]);
 }
 
-export async function removeUserSubscriptions(userId: string): Promise<void> {
+export const removeUserSubscriptions = transaction(async function removeUserSubscriptions(userId: string): Promise<void> {
   const db = await loadDb();
   db.pushSubscriptions = (db.pushSubscriptions ?? []).filter((r) => r.userId !== userId);
   await saveDb(db);
-}
+});
 
 type PushPayload = {
   title: string;
@@ -114,10 +118,6 @@ export async function pushToUser(
       }
     }),
   );
-  if (dead.length > 0) {
-    db.pushSubscriptions = (db.pushSubscriptions ?? []).filter(
-      (r) => !dead.includes(r.endpoint),
-    );
-    await saveDb(db);
-  }
+  // Отправка шла по сети — чистим уже отдельной транзакцией на свежей базе.
+  if (dead.length > 0) await removeSubscriptions(dead);
 }
