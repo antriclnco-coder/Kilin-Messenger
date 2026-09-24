@@ -273,6 +273,17 @@ export function LockIcon(props: IconProps) {
   );
 }
 
+export function ShieldIcon(props: IconProps) {
+  // Памятка о безопасности: пишет незнакомый человек.
+  return (
+    <Icon {...props}>
+      <path d="M12 3.5 5 6.25v5.5c0 4.1 2.9 7.4 7 8.75 4.1-1.35 7-4.65 7-8.75v-5.5L12 3.5Z" />
+      <path d="M12 8.5v4" />
+      <path d="M12 15.75h.01" strokeWidth={2.4} />
+    </Icon>
+  );
+}
+
 /* ----- Люди и профиль ----- */
 
 export function UserIcon(props: IconProps) {
