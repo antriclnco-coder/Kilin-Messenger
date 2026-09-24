@@ -42,7 +42,16 @@ export function VoiceMessage({ src, own }: { src: string; own: boolean }) {
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (!Ctor) throw new Error("no audio context");
         const buffer = await dataUrlToBuffer();
-        const audio = await new Ctor().decodeAudioData(buffer);
+        // Контекст нужен только на декодирование — сразу закрываем: браузеры
+        // держат их считанные штуки, и в чате с десятком голосовых волна
+        // переставала рисоваться.
+        const ctx = new Ctor();
+        let audio: AudioBuffer;
+        try {
+          audio = await ctx.decodeAudioData(buffer);
+        } finally {
+          void ctx.close();
+        }
         const data = audio.getChannelData(0);
         const step = Math.floor(data.length / BAR_COUNT) || 1;
         const next: number[] = [];

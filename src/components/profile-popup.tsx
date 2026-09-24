@@ -79,7 +79,7 @@ export function ProfilePopup({ username, onClose, onWrite }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
+    <div className="viewport-fixed z-50 flex items-center justify-center p-6">
       {/* Затемнение с блюром — клик мимо карточки закрывает */}
       <button
         type="button"

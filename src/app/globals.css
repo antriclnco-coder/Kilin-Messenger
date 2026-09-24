@@ -489,3 +489,16 @@ body {
 .md-own th, .md-own td {
   border-color: rgb(255 255 255 / 0.35);
 }
+
+/*
+  Слой поверх всего экрана, но в границах видимой области: при открытой
+  клавиатуре iOS (где inset-0 тянется под неё) попап центрируется над
+  клавиатурой, и его поля не прячутся. Переменные ставит chat-client.
+*/
+.viewport-fixed {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--app-top, 0px);
+  height: var(--app-height, 100dvh);
+}

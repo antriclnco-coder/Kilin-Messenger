@@ -163,14 +163,14 @@ export function GroupInfoPopup({ chatId, onClose, onUpdated, onLeft }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
+    <div className="viewport-fixed z-50 flex items-center justify-center p-6">
       <button
         type="button"
         aria-label="Закрыть информацию о группе"
         onClick={onClose}
         className="popup-backdrop absolute inset-0 cursor-default bg-ink/25 backdrop-blur-sm"
       />
-      <div className="popup-enter relative flex max-h-[85vh] w-full max-w-[22rem] flex-col rounded-[24px] bg-card p-6 shadow-[0_24px_80px_rgba(16,20,24,0.28)] ring-1 ring-ink/8">
+      <div className="popup-enter relative flex max-h-full w-full max-w-[22rem] flex-col rounded-[24px] bg-card p-6 shadow-[0_24px_80px_rgba(16,20,24,0.28)] ring-1 ring-ink/8">
         {failed ? (
           <p role="alert" className="py-4 text-center text-[0.9rem] text-danger">
             Информация о группе недоступна

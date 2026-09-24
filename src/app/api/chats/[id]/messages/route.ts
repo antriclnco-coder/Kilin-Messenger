@@ -15,7 +15,8 @@ export async function GET(request: Request, ctx: Ctx) {
   await touchLastSeen(user.id);
 
   const { id } = await ctx.params;
-  const result = await getChatMessages(id, user.id);
+  const markRead = new URL(request.url).searchParams.get("read") === "1";
+  const result = await getChatMessages(id, user.id, markRead);
   if (!result) {
     return Response.json({ error: "Чат не найден" }, { status: 404 });
   }
