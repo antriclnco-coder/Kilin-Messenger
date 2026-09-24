@@ -90,6 +90,10 @@ export type Chat = {
   adminIds?: string[]; // userId админов
   createdBy?: string;
   createdAt?: number;
+  // ---- только для личных ----
+  // Кто сам открыл этот личный чат. Пока в чате нет сообщений, он виден
+  // только им: собеседник узнаёт о чате по первому сообщению, а не по клику.
+  startedBy?: string[];
   mutedBy?: string[]; // userId тех, кто выключил уведомления этого чата
   typing?: { userId: string; until: number }[]; // кто печатает и до какого момента
 };

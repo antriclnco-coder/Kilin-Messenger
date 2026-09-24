@@ -32,6 +32,7 @@ import {
   SearchIcon,
   SendIcon,
   SettingsIcon,
+  ShieldIcon,
   TrashIcon,
   UserIcon,
   UsersIcon,
@@ -59,6 +60,7 @@ import {
 } from "@/lib/call-client";
 import { CallOverlay } from "@/components/call-overlay";
 import { displayName, isSupportUsername } from "@/lib/support";
+import { normalizeUsernameQuery, PersonRow, useUserSearch } from "./user-search";
 
 const MAX_MESSAGE_LENGTH = 1000;
 const COUNTER_THRESHOLD = 800;
@@ -94,6 +96,8 @@ type ChatSummary = {
     attachment: Attachment["kind"] | null;
   } | null;
   unread: number;
+  stranger: boolean;
+  memberSince: number | null;
 };
 
 type ChatMessage = {
@@ -297,6 +301,33 @@ function formatLastSeen(ts: number | null): string {
   return `был(а) в сети ${date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" })}`;
 }
 
+// Давно ли человек в Kilin — в памятке о незнакомом собеседнике.
+// Свежий аккаунт — частый признак спама, поэтому о нём говорим прямо.
+function memberSinceLabel(ts: number | null): string | null {
+  if (!ts) return null;
+  const days = calendarDaysAgo(ts);
+  if (days === 0) return "Аккаунт создан сегодня";
+  if (days === 1) return "Аккаунт создан вчера";
+  if (days < 7) return "Аккаунт создан на этой неделе";
+  // Месяц в родительном падеже («с сентября») даёт только формат с днём.
+  const parts = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" })
+    .formatToParts(new Date(ts));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `В Kilin с ${part("month")} ${part("year")}`;
+}
+
+// Памятки о незнакомцах, которые уже закрыли, — по id чата, на этом устройстве.
+const STRANGER_OK_KEY = "kilin:strangerOk";
+
+function readDismissedStrangers(): Set<string> {
+  try {
+    const raw = localStorage.getItem(STRANGER_OK_KEY);
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
 // «12 участников / 3 участника / 1 участник» для шапки группы.
 function participantsLabel(count: number): string {
   const mod10 = count % 10;
@@ -348,6 +379,11 @@ export default function ChatClient({ me }: { me: Me }) {
   const [newChatTab, setNewChatTab] = useState<"dm" | "group">("dm");
   const [groupTitle, setGroupTitle] = useState("");
   const [groupMembers, setGroupMembers] = useState("");
+  // Люди по имени: в строке поиска над чатами и в окне «Новый чат».
+  const { people, loading: peopleLoading } = useUserSearch(query);
+  const { people: dmSuggestions } = useUserSearch(newChatOpen && newChatTab === "dm" ? dmUsername : "");
+  const [dismissedStrangers, setDismissedStrangers] = useState(readDismissedStrangers);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
@@ -630,6 +666,20 @@ export default function ChatClient({ me }: { me: Me }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, replyTo, lightbox, menuFor, forwarding, chatSearchOpen, popupUser, settingsOpen, groupInfoOpen]);
 
+  // Ctrl/Cmd+K — к строке поиска, откуда бы ни был фокус.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      if (selectedChatRef.current && window.innerWidth < 768) openChat(null);
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  // openChat трогает только refs и сеттеры — старое замыкание работает верно.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function handleTouchStart(e: React.TouchEvent) {
     if (!selectedChat || lightbox || e.touches.length !== 1) return;
     const t = e.touches[0];
@@ -826,15 +876,42 @@ export default function ChatClient({ me }: { me: Me }) {
   }
 
   const visibleChats = chats.filter((chat) => {
+    // Открыли личный чат и ушли, ничего не написав, — в списке его нет,
+    // как в Telegram. Поддержка закреплена всегда.
+    if (
+      chat.kind === "dm" &&
+      !chat.lastMessage &&
+      chat.id !== selectedChat &&
+      !isSupportUsername(chat.name)
+    ) {
+      return false;
+    }
     const q = query.trim().toLowerCase();
     if (!q) return true;
+    const name = normalizeUsernameQuery(q);
     return (
-      chat.name.toLowerCase().includes(q) ||
+      chat.name.toLowerCase().includes(name) ||
       displayName(chat.name).toLowerCase().includes(q) ||
       (chat.lastMessage?.text.toLowerCase().includes(q) ?? false)
     );
   });
+  // Люди из глобального поиска, с кем личного чата в выдаче ещё нет.
+  const chatPeers = new Set(visibleChats.filter((c) => c.kind === "dm").map((c) => c.name));
+  const newPeople = people.filter((p) => !chatPeers.has(p.username));
   const currentChat = chats.find((c) => c.id === selectedChat);
+  const showStrangerNotice = !!currentChat?.stranger && !dismissedStrangers.has(currentChat.id);
+
+  function dismissStranger(chatId: string) {
+    setDismissedStrangers((prev) => {
+      const next = new Set(prev).add(chatId);
+      try {
+        localStorage.setItem(STRANGER_OK_KEY, JSON.stringify([...next]));
+      } catch {
+        // Хранилище недоступно — памятка вернётся после перезагрузки.
+      }
+      return next;
+    });
+  }
 
   // Сколько сообщений сейчас в пути — для подписи «Отправка…» (фото и
   // голосовые на медленной сети летят заметное время).
@@ -1671,33 +1748,62 @@ export default function ChatClient({ me }: { me: Me }) {
     }
   }
 
-  async function handleCreateDm(e: React.FormEvent) {
-    e.preventDefault();
-    if (dmBusy || !dmUsername.trim()) return;
-
+  // Открыть личный чат с человеком. Собеседник увидит чат только
+  // с первым сообщением — до этого он есть лишь у вас.
+  async function startDm(username: string): Promise<string | null> {
+    if (dmBusy) return null;
     setDmError(null);
     setDmBusy(true);
     try {
       const response = await fetch("/api/chats", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: dmUsername }),
+        body: JSON.stringify({ username }),
       });
       const data = (await response.json()) as { error?: string; chatId?: string };
-
-      if (!response.ok || !data.chatId) {
-        setDmError(data.error ?? "Не получилось создать чат");
-        return;
-      }
+      if (!response.ok || !data.chatId) return data.error ?? "Не получилось открыть чат";
       setNewChatOpen(false);
       setDmUsername("");
+      setQuery("");
       await refreshChats();
       openChat(data.chatId);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return null;
     } catch {
-      setDmError("Нет связи с сервером");
+      return "Нет связи с сервером";
     } finally {
       setDmBusy(false);
     }
+  }
+
+  async function handleCreateDm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!dmUsername.trim()) return;
+    const error = await startDm(dmUsername);
+    if (error) setDmError(error);
+  }
+
+  // Строка поиска: Enter открывает первый результат, Esc очищает её.
+  function handleSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape" && query) {
+      e.preventDefault();
+      setQuery("");
+      return;
+    }
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    if (visibleChats[0]) {
+      openChat(visibleChats[0].id);
+      setQuery("");
+    } else if (newPeople[0]) {
+      void pickPerson(newPeople[0].username);
+    }
+  }
+
+  async function pickPerson(username: string) {
+    setSearchError(null);
+    const error = await startDm(username);
+    if (error) setSearchError(error);
   }
 
   // Группировка по календарным дням. Ключ — сам день, а не подпись:
@@ -1792,6 +1898,159 @@ export default function ChatClient({ me }: { me: Me }) {
     el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
   }
 
+  // Окно «Новый чат» под кнопкой в шапке списка: личный чат с подсказками
+  // по имени или группа.
+  function renderNewChat() {
+    return (
+      <>
+        <button
+          aria-hidden
+          tabIndex={-1}
+          className="fixed inset-0 z-10 cursor-default"
+          onClick={() => setNewChatOpen(false)}
+        />
+        <div className="popup-enter absolute left-3 right-3 top-full z-20 -mt-2 rounded-[16px] bg-card p-3 shadow-[0_8px_30px_rgba(16,20,24,0.12)] ring-1 ring-ink/8">
+          {/* Вкладки: личный чат или группа */}
+          <div className="mb-2 grid grid-cols-2 gap-1 rounded-[10px] bg-ink/5 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setNewChatTab("dm");
+                setDmError(null);
+              }}
+              className={`rounded-[8px] px-2 py-1 text-[0.8rem] font-medium transition-colors ${
+                newChatTab === "dm" ? "bg-card text-ink shadow-sm" : "text-ink-muted"
+              }`}
+            >
+              Личный чат
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNewChatTab("group");
+                setDmError(null);
+              }}
+              className={`rounded-[8px] px-2 py-1 text-[0.8rem] font-medium transition-colors ${
+                newChatTab === "group" ? "bg-card text-ink shadow-sm" : "text-ink-muted"
+              }`}
+            >
+              Группа
+            </button>
+          </div>
+          {newChatTab === "dm" ? (
+            <form onSubmit={handleCreateDm} noValidate>
+              <p className="mb-2 px-1 text-[0.8rem] text-ink-muted">
+                Собеседник увидит чат, когда вы напишете первое сообщение
+              </p>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[0.9rem] text-ink-muted">@</span>
+                <input
+                  ref={dmInputRef}
+                  autoFocus
+                  type="text"
+                  value={dmUsername}
+                  onChange={(e) => {
+                    setDmUsername(e.target.value.toLowerCase().replace(/^@/, ""));
+                    setDmError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setNewChatOpen(false);
+                    }
+                  }}
+                  placeholder="имя пользователя"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="w-full rounded-[10px] bg-ink/5 py-2 pr-3 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+                  style={{ paddingLeft: "1.6rem" }}
+                />
+              </div>
+              {dmSuggestions.length > 0 && (
+                <div className="-mx-3 mt-1 max-h-60 overflow-y-auto">
+                  {dmSuggestions.map((person) => (
+                    <PersonRow
+                      key={person.username}
+                      person={person}
+                      busy={dmBusy}
+                      onPick={(username) =>
+                        void startDm(username).then((error) => error && setDmError(error))
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+              <div className="mt-1.5 h-4 px-1">
+                {dmError && (
+                  <p role="alert" className="text-[0.75rem] text-danger">
+                    {dmError}
+                  </p>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={dmBusy || !dmUsername.trim()}
+                className="press w-full rounded-[10px] bg-btn px-3 py-2 text-[0.85rem] font-medium text-white disabled:opacity-40"
+              >
+                {dmBusy ? "Открываем…" : "Начать чат"}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleCreateGroup} noValidate>
+              <p className="mb-2 px-1 text-[0.8rem] text-ink-muted">
+                Название и участники через запятую
+              </p>
+              <input
+                autoFocus
+                type="text"
+                value={groupTitle}
+                onChange={(e) => {
+                  setGroupTitle(e.target.value);
+                  setDmError(null);
+                }}
+                placeholder="Название группы"
+                maxLength={60}
+                className="w-full rounded-[10px] bg-ink/5 px-3 py-2 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+              />
+              <div className="relative mt-1.5">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[0.9rem] text-ink-muted">@</span>
+                <input
+                  type="text"
+                  value={groupMembers}
+                  onChange={(e) => {
+                    setGroupMembers(e.target.value.toLowerCase());
+                    setDmError(null);
+                  }}
+                  placeholder="username1, username2"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="w-full rounded-[10px] bg-ink/5 py-2 pr-3 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+                  style={{ paddingLeft: "1.6rem" }}
+                />
+              </div>
+              <div className="mt-1.5 h-4 px-1">
+                {dmError && (
+                  <p role="alert" className="text-[0.75rem] text-danger">
+                    {dmError}
+                  </p>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={dmBusy || !groupTitle.trim()}
+                className="press w-full rounded-[10px] bg-btn px-3 py-2 text-[0.85rem] font-medium text-white disabled:opacity-40"
+              >
+                {dmBusy ? "Создаём…" : "Создать группу"}
+              </button>
+            </form>
+          )}
+        </div>
+      </>
+    );
+  }
+
   return (
     <div
       className="fixed inset-x-0 flex overflow-hidden bg-card"
@@ -1869,7 +2128,11 @@ export default function ChatClient({ me }: { me: Me }) {
       )}
       {/* Экран звонка поверх всего */}
       {(() => {
-        const callChat = chats.find((c) => c.id === callChatId) ?? currentChat;
+        // Входящий из чата, которого ещё нет в списке, не должен получить
+        // имя открытого сейчас чата — тогда уж «Абонент».
+        const callChat =
+          chats.find((c) => c.id === callChatId) ??
+          (callChatId === null || callChatId === currentChat?.id ? currentChat : undefined);
         return (
           <CallOverlay
             phase={callPhase}
@@ -1900,17 +2163,24 @@ export default function ChatClient({ me }: { me: Me }) {
           selectedChat ? "hidden md:flex" : "flex"
         } w-full flex-col border-r border-line/50 md:flex md:w-[22rem]`}
       >
-        {/* Sidebar header */}
-        <div className="flex items-center justify-between px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))]">
+        {/* Sidebar header. Окно «Новый чат» раскрывается прямо под кнопкой. */}
+        <div className="relative flex items-center justify-between px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))]">
           <h1 className="font-display text-[1.2rem] font-semibold tracking-[-0.02em]">Kilin</h1>
           <button
             aria-label="Новый чат"
             title="Новый чат"
-            onClick={() => setNewChatOpen((v) => !v)}
-            className="press flex size-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-ink/8 hover:text-ink"
+            aria-expanded={newChatOpen}
+            onClick={() => {
+              setNewChatOpen((v) => !v);
+              setDmError(null);
+            }}
+            className={`press flex size-8 items-center justify-center rounded-full transition-colors hover:bg-ink/8 hover:text-ink ${
+              newChatOpen ? "bg-ink/8 text-ink" : "text-ink-muted"
+            }`}
           >
             <ComposeIcon size={20} />
           </button>
+          {newChatOpen && renderNewChat()}
         </div>
 
         {/* Search */}
@@ -1923,9 +2193,13 @@ export default function ChatClient({ me }: { me: Me }) {
             ref={searchInputRef}
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск"
-            aria-label="Поиск по чатам"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSearchError(null);
+            }}
+            onKeyDown={handleSearchKey}
+            placeholder="Поиск чатов и людей"
+            aria-label="Поиск чатов и людей"
             className="search-field w-full rounded-full bg-ink/5 py-2 pl-10 pr-10 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
           />
           {query && (
@@ -1945,10 +2219,24 @@ export default function ChatClient({ me }: { me: Me }) {
 
         {/* Chat list */}
         <div className="flex-1 overflow-y-auto overscroll-contain px-2">
-          {visibleChats.length === 0 && query.trim() ? (
+          {searchError && (
+            <p role="alert" className="flex items-center gap-1 px-4 pb-2 text-[0.8rem] text-danger">
+              <AlertIcon size={14} className="shrink-0" />
+              {searchError}
+            </p>
+          )}
+          {query.trim() && visibleChats.length > 0 && (
+            <p className="px-4 pb-1 pt-1 text-[0.8rem] font-medium text-ink-muted">Чаты</p>
+          )}
+          {visibleChats.length === 0 && query.trim() && newPeople.length === 0 && !peopleLoading ? (
             <div className="flex flex-col items-center px-6 py-10 text-center">
               <NothingFoundIllustration />
-              <p className="mt-4 text-[0.85rem] text-ink-muted">Чатов по «{query.trim()}» нет</p>
+              <p className="mt-4 text-[0.85rem] text-ink-muted">
+                По «{query.trim()}» никого нет
+              </p>
+              {normalizeUsernameQuery(query).length < 2 && (
+                <p className="mt-1 text-[0.8rem] text-ink-muted">Людей ищем от двух букв имени</p>
+              )}
             </div>
           ) : (
             visibleChats.map((chat) => (
@@ -1980,6 +2268,11 @@ export default function ChatClient({ me }: { me: Me }) {
                       <span className="truncate font-medium">{displayName(chat.name)}</span>
                       {chat.kind !== "group" && isSupportUsername(chat.name) && (
                         <VerifiedBadge size={13} />
+                      )}
+                      {chat.stranger && (
+                        <span className="shrink-0 rounded-full bg-ink/6 px-1.5 text-[0.7rem] font-medium leading-[1.1rem] text-ink-muted">
+                          незнакомый
+                        </span>
                       )}
                     </span>
                     <span className="shrink-0 text-[0.75rem] text-ink-muted">
@@ -2027,137 +2320,35 @@ export default function ChatClient({ me }: { me: Me }) {
               </button>
             ))
           )}
+          {/* Люди из поиска: нажатие открывает личный чат */}
+          {query.trim() && (newPeople.length > 0 || (peopleLoading && visibleChats.length === 0)) && (
+            <div className="pb-2">
+              <p className="px-4 pb-1 pt-3 text-[0.8rem] font-medium text-ink-muted">Люди</p>
+              {newPeople.length === 0 ? (
+                <p className="px-4 py-2 text-[0.85rem] text-ink-muted">Ищем…</p>
+              ) : (
+                newPeople.map((person) => (
+                  <PersonRow
+                    key={person.username}
+                    person={person}
+                    busy={dmBusy}
+                    onPick={(username) => void pickPerson(username)}
+                  />
+                ))
+              )}
+            </div>
+          )}
           {/* Своих чатов ещё нет — поддержка есть у всех, поэтому считаем без неё */}
-          {!query.trim() && chats.every((c) => c.kind !== "group" && isSupportUsername(c.name)) && (
+          {!query.trim() && visibleChats.every((c) => c.kind !== "group" && isSupportUsername(c.name)) && (
             <div className="flex flex-col items-center px-6 pb-10 pt-8 text-center">
               <EmptyChatsIllustration />
               <p className="mt-4 text-[0.95rem] font-medium">Пока нет чатов</p>
               <p className="mt-1 text-[0.85rem] leading-relaxed text-ink-muted">
-                Нажмите{" "}
-                <ComposeIcon size={16} className="inline-block -translate-y-px align-middle" />{" "}
-                вверху и введите @имя собеседника
+                Найдите собеседника по имени в поиске выше или нажмите{" "}
+                <ComposeIcon size={16} className="inline-block -translate-y-px align-middle" />, чтобы
+                создать группу
               </p>
             </div>
-          )}
-        </div>
-
-        {/* New chat dialog */}
-        <div className="relative px-3">
-          {newChatOpen && (
-            <>
-              <button
-                aria-hidden
-                tabIndex={-1}
-                className="fixed inset-0 z-10 cursor-default"
-                onClick={() => setNewChatOpen(false)}
-              />
-              <div className="absolute bottom-full left-3 right-3 z-20 mb-2 rounded-[16px] bg-card p-3 shadow-[0_8px_30px_rgba(16,20,24,0.12)] ring-1 ring-ink/8">
-                {/* Вкладки: личный чат или группа */}
-                <div className="mb-2 grid grid-cols-2 gap-1 rounded-[10px] bg-ink/5 p-1">
-                  <button
-                    type="button"
-                    onClick={() => setNewChatTab("dm")}
-                    className={`rounded-[8px] px-2 py-1 text-[0.8rem] font-medium transition-colors ${
-                      newChatTab === "dm" ? "bg-card text-ink shadow-sm" : "text-ink-muted"
-                    }`}
-                  >
-                    Личный чат
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewChatTab("group")}
-                    className={`rounded-[8px] px-2 py-1 text-[0.8rem] font-medium transition-colors ${
-                      newChatTab === "group" ? "bg-card text-ink shadow-sm" : "text-ink-muted"
-                    }`}
-                  >
-                    Группа
-                  </button>
-                </div>
-                {newChatTab === "dm" ? (
-                <form onSubmit={handleCreateDm} noValidate>
-                  <p className="mb-2 px-1 text-[0.8rem] text-ink-muted">
-                    Имя пользователя — начнём личный чат
-                  </p>
-                  <div className="relative">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[0.9rem] text-ink-muted">@</span>
-                    <input
-                      ref={dmInputRef}
-                      autoFocus
-                      type="text"
-                      value={dmUsername}
-                      onChange={(e) => {
-                        setDmUsername(e.target.value.toLowerCase());
-                        setDmError(null);
-                      }}
-                      placeholder="username"
-                      className="w-full rounded-[10px] bg-ink/5 py-2 pr-3 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
-                      style={{ paddingLeft: "1.6rem" }}
-                    />
-                  </div>
-                  <div className="mt-1.5 h-4 px-1">
-                    {dmError && (
-                      <p role="alert" className="text-[0.75rem] text-danger">
-                        {dmError}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={dmBusy || !dmUsername.trim()}
-                    className="press w-full rounded-[10px] bg-btn px-3 py-2 text-[0.85rem] font-medium text-white disabled:opacity-40"
-                  >
-                    {dmBusy ? "..." : "Начать чат"}
-                  </button>
-                </form>
-                ) : (
-                <form onSubmit={handleCreateGroup} noValidate>
-                  <p className="mb-2 px-1 text-[0.8rem] text-ink-muted">
-                    Название и участники через запятую
-                  </p>
-                  <input
-                    autoFocus
-                    type="text"
-                    value={groupTitle}
-                    onChange={(e) => {
-                      setGroupTitle(e.target.value);
-                      setDmError(null);
-                    }}
-                    placeholder="Название группы"
-                    maxLength={60}
-                    className="w-full rounded-[10px] bg-ink/5 px-3 py-2 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
-                  />
-                  <div className="relative mt-1.5">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[0.9rem] text-ink-muted">@</span>
-                    <input
-                      type="text"
-                      value={groupMembers}
-                      onChange={(e) => {
-                        setGroupMembers(e.target.value.toLowerCase());
-                        setDmError(null);
-                      }}
-                      placeholder="username1, username2"
-                      className="w-full rounded-[10px] bg-ink/5 py-2 pr-3 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
-                      style={{ paddingLeft: "1.6rem" }}
-                    />
-                  </div>
-                  <div className="mt-1.5 h-4 px-1">
-                    {dmError && (
-                      <p role="alert" className="text-[0.75rem] text-danger">
-                        {dmError}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={dmBusy || !groupTitle.trim()}
-                    className="press w-full rounded-[10px] bg-btn px-3 py-2 text-[0.85rem] font-medium text-white disabled:opacity-40"
-                  >
-                    {dmBusy ? "..." : "Создать группу"}
-                  </button>
-                </form>
-                )}
-              </div>
-            </>
           )}
         </div>
 
@@ -2752,6 +2943,55 @@ export default function ChatClient({ me }: { me: Me }) {
         {/* Input area — отступ снизу под «домашнюю полоску» iPhone (composer-bar в globals.css) */}
         <div className="composer-bar px-4 pt-3 md:px-6">
           <form onSubmit={handleSend} className="mx-auto max-w-[45rem]">
+            {/* Памятка: написал незнакомый человек. Уходит, как только вы
+                ответите (сервер снимет флаг) или нажмёте «Понятно». */}
+            {currentChat && showStrangerNotice && (
+              <div role="note" className="mb-2 rounded-[16px] bg-card px-3.5 py-3 ring-1 ring-line">
+                <div className="flex gap-2.5">
+                  <ShieldIcon size={20} className="mt-0.5 shrink-0 text-blue-deep" />
+                  <div className="min-w-0 flex-1 text-[0.8125rem] leading-snug">
+                    <p className="font-medium text-ink">
+                      {displayName(currentChat.name)} пишет вам впервые
+                    </p>
+                    <p className="mt-0.5 text-ink-muted">
+                      Вы раньше не переписывались, общих групп нет.
+                      {memberSinceLabel(currentChat.memberSince)
+                        ? ` ${memberSinceLabel(currentChat.memberSince)}.`
+                        : ""}
+                    </p>
+                    <p className="mt-1 text-ink-muted">
+                      Не переходите по незнакомым ссылкам и никому не сообщайте коды из СМС,
+                      пароли и данные карт.
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-2.5 flex flex-wrap justify-end gap-1.5">
+                  {!currentChat.muted && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleMute()}
+                      className="press rounded-full px-3 py-1.5 text-[0.8rem] font-medium text-ink-muted hover:bg-ink/6 hover:text-ink"
+                    >
+                      Без уведомлений
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openProfile(currentChat.name)}
+                    className="press rounded-full px-3 py-1.5 text-[0.8rem] font-medium text-ink-muted hover:bg-ink/6 hover:text-ink"
+                  >
+                    Профиль
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissStranger(currentChat.id)}
+                    className="press rounded-full bg-ink/6 px-3 py-1.5 text-[0.8rem] font-medium text-ink hover:bg-ink/10"
+                  >
+                    Понятно
+                  </button>
+                </div>
+              </div>
+            )}
             {editing && (
               <div className="mb-2 rounded-[12px] bg-ink/5 px-3 py-2">
                 <p className="mb-1 flex items-center gap-1.5 text-[0.75rem] font-medium text-blue-deep">

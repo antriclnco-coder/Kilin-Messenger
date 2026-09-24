@@ -84,6 +84,10 @@ export type ChatSummary = {
     attachment: Attachment["kind"] | null;
   } | null;
   unread: number;
+  // Личный чат с незнакомым: он написал первым, вы ещё не отвечали
+  // и общих групп у вас нет. Клиент показывает по нему памятку.
+  stranger: boolean;
+  memberSince: number | null; // когда собеседник зарегистрировался
 };
 
 export type ChatMessageView = {
@@ -168,12 +172,22 @@ function ensureSupport(db: Db, userId: string): boolean {
 
 export const listChats = transaction(async function listChats(userId: string): Promise<ChatSummary[]> {
   const db = await loadDb();
+  // У каждого есть закреплённый чат с поддержкой. До карт имён: иначе при
+  // первом заходе только что созданная поддержка звалась «Пользователь».
+  if (ensureSupport(db, userId)) await saveDb(db);
+
   const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
   const userById = new Map(db.users.map((u) => [u.id, u]));
 
-  // У каждого есть закреплённый чат с поддержкой.
-  if (ensureSupport(db, userId)) await saveDb(db);
+  // С кем состоим в одной группе — такой собеседник уже не незнакомый.
+  const groupmates = new Set<string>();
+  for (const chat of db.chats) {
+    if (chat.kind === "group" && chat.members.includes(userId)) {
+      for (const id of chat.members) groupmates.add(id);
+    }
+  }
 
+  const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
   const now = Date.now();
   const summaries: ChatSummary[] = [];
   for (const chat of db.chats) {
@@ -186,6 +200,25 @@ export const listChats = transaction(async function listChats(userId: string): P
     const others = otherMembers(chat, userId);
     const isGroup = chat.kind === "group";
     const companion = isGroup ? undefined : userById.get(others[0] ?? "");
+
+    // Пустой личный чат виден только тому, кто его открыл: иначе
+    // собеседник видел чат, в который ему ещё ничего не написали.
+    if (
+      !isGroup &&
+      !last &&
+      chat.id !== supportChatId &&
+      !(chat.startedBy ?? []).includes(userId)
+    ) {
+      continue;
+    }
+
+    const stranger =
+      !isGroup &&
+      chat.id !== supportChatId &&
+      !!companion &&
+      !groupmates.has(companion.id) &&
+      chatMessages.some((m) => m.senderId !== userId) &&
+      !chatMessages.some((m) => m.senderId === userId);
 
     // Печатающие: актуальные метки других участников, отсекаем истёкшие.
     const typing = (chat.typing ?? [])
@@ -222,13 +255,15 @@ export const listChats = transaction(async function listChats(userId: string): P
       unread: chatMessages.filter(
         (m) => m.senderId !== userId && !m.readBy.includes(userId),
       ).length,
+      stranger,
+      memberSince: companion?.createdAt ?? null,
     });
   }
 
   return summaries.sort((a, b) => {
     // Поддержка всегда закреплена сверху списка.
-    const aSupport = a.id === dmChatId(userId, SUPPORT_USER_ID) ? 1 : 0;
-    const bSupport = b.id === dmChatId(userId, SUPPORT_USER_ID) ? 1 : 0;
+    const aSupport = a.id === supportChatId ? 1 : 0;
+    const bSupport = b.id === supportChatId ? 1 : 0;
     if (aSupport !== bSupport) return bSupport - aSupport;
     return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
   });
@@ -496,13 +531,64 @@ export const createDm = transaction(async function createDm(
   if (!target) return { ok: false, reason: "Пользователь не найден" };
   if (target.id === userId) return { ok: false, reason: "Нельзя написать самому себе" };
 
+  // Чат заводим сразу (по его id идут сообщения и звонки), но собеседнику
+  // он покажется только с первым сообщением — см. startedBy в listChats.
   const chatId = dmChatId(userId, target.id);
-  if (!db.chats.some((c) => c.id === chatId)) {
-    db.chats.push({ id: chatId, kind: "dm", members: [userId, target.id] });
+  const existing = db.chats.find((c) => c.id === chatId);
+  if (!existing) {
+    db.chats.push({
+      id: chatId,
+      kind: "dm",
+      members: [userId, target.id],
+      createdBy: userId,
+      createdAt: Date.now(),
+      startedBy: [userId],
+    });
+    await saveDb(db);
+  } else if (!(existing.startedBy ?? []).includes(userId)) {
+    existing.startedBy = [...(existing.startedBy ?? []), userId];
     await saveDb(db);
   }
   return { ok: true, chatId };
 });
+
+export type UserSearchResult = {
+  username: string;
+  avatar: string | null;
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+  online: boolean;
+};
+
+const USER_SEARCH_LIMIT = 8;
+
+// Поиск людей по имени для нового чата: сначала те, чьё имя начинается
+// с запроса, потом — содержит его. Себя не показываем.
+export async function searchUsers(userId: string, query: string): Promise<UserSearchResult[]> {
+  const q = query.trim().toLowerCase().replace(/^@/, "");
+  if (q.length < 2) return [];
+
+  const db = await loadDb();
+  const matches = db.users.filter(
+    (u): u is User & { username: string } =>
+      u.id !== userId && typeof u.username === "string" && u.username.includes(q),
+  );
+  matches.sort((a, b) => {
+    const aStarts = a.username.startsWith(q) ? 0 : 1;
+    const bStarts = b.username.startsWith(q) ? 0 : 1;
+    if (aStarts !== bStarts) return aStarts - bStarts;
+    return a.username.length - b.username.length || a.username.localeCompare(b.username);
+  });
+  return matches.slice(0, USER_SEARCH_LIMIT).map((u) => ({
+    username: u.username,
+    avatar: u.avatar,
+    emoji: u.emoji,
+    color: u.color,
+    gradient: u.gradient,
+    online: u.id === SUPPORT_USER_ID || isOnline(u.lastSeenAt),
+  }));
+}
 
 // ---------- Группы ----------
 
