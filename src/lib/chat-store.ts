@@ -7,6 +7,7 @@ import {
   isAvatarEmoji,
   isAvatarGradientIndex,
 } from "./palette";
+import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
 import { SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
 
 export const MAX_MESSAGE_LENGTH = 1000;
@@ -63,7 +64,7 @@ export type ReactionSummary = { emoji: string; count: number; mine: boolean };
 
 export type ChatSummary = {
   id: string;
-  kind: "dm" | "group";
+  kind: "dm" | "group" | "saved";
   name: string; // username собеседника или название группы
   online: boolean;
   lastSeenAt: number | null;
@@ -170,11 +171,22 @@ function ensureSupport(db: Db, userId: string): boolean {
   return changed;
 }
 
+// «Избранное» заводим так же лениво, как чат с поддержкой.
+function ensureSaved(db: Db, userId: string): boolean {
+  if (userId === SUPPORT_USER_ID) return false;
+  const id = savedChatId(userId);
+  if (db.chats.some((c) => c.id === id)) return false;
+  db.chats.push({ id, kind: "saved", members: [userId], createdAt: Date.now() });
+  return true;
+}
+
 export const listChats = transaction(async function listChats(userId: string): Promise<ChatSummary[]> {
   const db = await loadDb();
   // У каждого есть закреплённый чат с поддержкой. До карт имён: иначе при
   // первом заходе только что созданная поддержка звалась «Пользователь».
-  if (ensureSupport(db, userId)) await saveDb(db);
+  const addedSupport = ensureSupport(db, userId);
+  const addedSaved = ensureSaved(db, userId);
+  if (addedSupport || addedSaved) await saveDb(db);
 
   const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
   const userById = new Map(db.users.map((u) => [u.id, u]));
@@ -188,6 +200,7 @@ export const listChats = transaction(async function listChats(userId: string): P
   }
 
   const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
+  const ownSavedId = savedChatId(userId);
   const now = Date.now();
   const summaries: ChatSummary[] = [];
   for (const chat of db.chats) {
@@ -199,7 +212,38 @@ export const listChats = transaction(async function listChats(userId: string): P
     const last = chatMessages[chatMessages.length - 1] ?? null;
     const others = otherMembers(chat, userId);
     const isGroup = chat.kind === "group";
-    const companion = isGroup ? undefined : userById.get(others[0] ?? "");
+    const isSaved = chat.kind === "saved";
+    const companion = isGroup || isSaved ? undefined : userById.get(others[0] ?? "");
+
+    if (isSaved) {
+      summaries.push({
+        id: chat.id,
+        kind: "saved",
+        name: SAVED_TITLE,
+        online: false,
+        lastSeenAt: null,
+        avatar: null,
+        emoji: SAVED_EMOJI,
+        color: null,
+        gradient: SAVED_GRADIENT,
+        membersCount: 1,
+        muted: false,
+        typing: [],
+        lastMessage: last
+          ? {
+              text: last.text || attachmentLabel(last.attachment),
+              timestamp: last.timestamp,
+              isOwn: true,
+              read: true,
+              attachment: last.attachment?.kind ?? null,
+            }
+          : null,
+        unread: 0,
+        stranger: false,
+        memberSince: null,
+      });
+      continue;
+    }
 
     // Пустой личный чат виден только тому, кто его открыл: иначе
     // собеседник видел чат, в который ему ещё ничего не написали.
@@ -260,11 +304,11 @@ export const listChats = transaction(async function listChats(userId: string): P
     });
   }
 
+  // Сверху закреплены «Избранное», за ним поддержка, дальше — по свежести.
+  const pinRank = (id: string) => (id === ownSavedId ? 2 : id === supportChatId ? 1 : 0);
   return summaries.sort((a, b) => {
-    // Поддержка всегда закреплена сверху списка.
-    const aSupport = a.id === supportChatId ? 1 : 0;
-    const bSupport = b.id === supportChatId ? 1 : 0;
-    if (aSupport !== bSupport) return bSupport - aSupport;
+    const pinned = pinRank(b.id) - pinRank(a.id);
+    if (pinned !== 0) return pinned;
     return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
   });
 });
@@ -306,7 +350,11 @@ export const getChatMessages = transaction(async function getChatMessages(
         senderGradient: sender?.gradient ?? null,
         isOwn: m.senderId === userId,
         // Для своих: прочитано, если кто-то из других участников отметился.
-        read: m.senderId === userId ? others.some((id) => m.readBy.includes(id)) : true,
+        // В «Избранном» читать некому — там всё сразу прочитано.
+        read:
+          m.senderId === userId && chat.kind !== "saved"
+            ? others.some((id) => m.readBy.includes(id))
+            : true,
         reactions: summarizeReactions(m.reactions, userId),
         reply: resolveReply(db, m.replyTo, usernameById),
         attachment: attachmentView(chatId, m),
@@ -529,7 +577,11 @@ export const createDm = transaction(async function createDm(
   const db = await loadDb();
   const target = db.users.find((u) => u.username === normalized);
   if (!target) return { ok: false, reason: "Пользователь не найден" };
-  if (target.id === userId) return { ok: false, reason: "Нельзя написать самому себе" };
+  // Написать самому себе — это «Избранное».
+  if (target.id === userId) {
+    if (ensureSaved(db, userId)) await saveDb(db);
+    return { ok: true, chatId: savedChatId(userId) };
+  }
 
   // Чат заводим сразу (по его id идут сообщения и звонки), но собеседнику
   // он покажется только с первым сообщением — см. startedBy в listChats.
@@ -641,7 +693,7 @@ export const createGroup = transaction(async function createGroup(
 
 export type ChatInfo = {
   id: string;
-  kind: "dm" | "group";
+  kind: "dm" | "group" | "saved";
   title: string;
   avatar: string | null;
   emoji: string | null;
@@ -700,6 +752,22 @@ export async function getChatInfo(
           online: memberId === SUPPORT_USER_ID || isOnline(u?.lastSeenAt ?? 0),
         };
       }),
+    };
+  }
+
+  if (chat.kind === "saved") {
+    return {
+      id: chat.id,
+      kind: "saved",
+      title: SAVED_TITLE,
+      avatar: null,
+      emoji: SAVED_EMOJI,
+      color: null,
+      gradient: SAVED_GRADIENT,
+      membersCount: 1,
+      muted: false,
+      isAdmin: false,
+      members: [],
     };
   }
 

@@ -273,6 +273,15 @@ export function LockIcon(props: IconProps) {
   );
 }
 
+export function BookmarkIcon(props: IconProps) {
+  // «Избранное»: сохранить сообщение себе.
+  return (
+    <Icon {...props}>
+      <path d="M7.5 3.75h9a2 2 0 0 1 2 2v14.5L12 16.25 5.5 20.25V5.75a2 2 0 0 1 2-2Z" />
+    </Icon>
+  );
+}
+
 export function ShieldIcon(props: IconProps) {
   // Памятка о безопасности: пишет незнакомый человек.
   return (

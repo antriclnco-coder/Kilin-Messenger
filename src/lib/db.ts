@@ -79,8 +79,8 @@ export type Session = { token: string; userId: string; createdAt: number };
 
 export type Chat = {
   id: string;
-  kind?: "dm" | "group"; // старые записи без kind — личные чаты
-  members: string[]; // userId участников личного чата (пара)
+  kind?: "dm" | "group" | "saved"; // старые записи без kind — личные чаты
+  members: string[]; // userId участников: пара в личном, один в «Избранном»
   // ---- только для групп ----
   title?: string; // название группы
   avatar?: string | null; // фото группы (data-URL)
