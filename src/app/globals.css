@@ -308,6 +308,17 @@ body {
 .bubble {
   font-family: var(--font-chat);
   overflow-wrap: anywhere;
+  /* iOS: долгое нажатие открывает наше меню, а не системную лупу/превью */
+  -webkit-touch-callout: none;
+}
+
+/* На тач-экранах долгое нажатие — это меню, а не выделение текста.
+   Скопировать текст можно пунктом «Копировать». */
+@media (hover: none) {
+  .bubble {
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 /*
