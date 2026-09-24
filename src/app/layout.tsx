@@ -33,6 +33,9 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  // Android Chrome: клавиатура сжимает саму раскладку, а не накрывает её.
+  // iOS эту настройку игнорирует — там высоту ведёт visualViewport в chat-client.
+  interactiveWidget: "resizes-content",
   themeColor: "#fafafa",
 };
 
