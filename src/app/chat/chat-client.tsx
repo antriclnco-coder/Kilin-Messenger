@@ -66,7 +66,7 @@ type ChatMessage = {
   read: boolean;
   reactions: { emoji: string; count: number; mine: boolean }[];
   reply: { id: string; sender: string; text: string } | null;
-  attachment: Attachment | null;
+  attachment: AttachmentView | null;
   edited: boolean;
   forwardedFrom: string | null;
 };
@@ -74,7 +74,16 @@ type ChatMessage = {
 // Тот же набор, что на сервере (allowlist в chat-store).
 const QUICK_EMOJI = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉"];
 
+// Исходящее вложение (ещё не отправлено) — с данными целиком.
 type Attachment = { kind: "image" | "video" | "audio"; dataUrl: string; name: string };
+// Вложение в ленте: файл по url, браузер кэширует его сам.
+type AttachmentView = { kind: Attachment["kind"]; name: string; url: string };
+
+function attachmentLabel(kind: Attachment["kind"] | undefined): string {
+  if (kind === "video") return "🎥 Видео";
+  if (kind === "audio") return "🎤 Голосовое сообщение";
+  return kind ? "📷 Фото" : "";
+}
 
 const MAX_IMAGE_DATAURL = 1_500_000; // лимит data-URL фото (согласован с сервером)
 const MAX_VIDEO_FILE = 4 * 1024 * 1024; // файл видео до 4 МБ
@@ -136,10 +145,20 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
 
+// Сколько календарных дней назад: вчерашние 23:00 в 01:00 — это «вчера»,
+// а не «сегодня», как было при делении разницы на 24 часа.
+function calendarDaysAgo(ts: number): number {
+  const day = new Date(ts);
+  day.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  // round, а не floor: сутки с переводом часов длятся 23 или 25 часов.
+  return Math.round((today.getTime() - day.getTime()) / (1000 * 60 * 60 * 24));
+}
+
 function formatMessageTime(ts: number): string {
   const date = new Date(ts);
-  const now = new Date();
-  const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = calendarDaysAgo(ts);
 
   if (diffDays === 0) {
     return formatTime(ts);
@@ -152,12 +171,54 @@ function formatMessageTime(ts: number): string {
 
 function getDateSeparator(ts: number): string {
   const date = new Date(ts);
-  const now = new Date();
-  const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = calendarDaysAgo(ts);
 
   if (diffDays === 0) return "Сегодня";
   if (diffDays === 1) return "Вчера";
-  return date.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString("ru-RU", {
+    day: "numeric",
+    month: "long",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+// Время у последнего сообщения в списке чатов, как в Telegram:
+// сегодня — часы, вчера — «вчера», на неделе — день недели, дальше — дата.
+function formatListTime(ts: number): string {
+  const days = calendarDaysAgo(ts);
+  const date = new Date(ts);
+  if (days === 0) return formatTime(ts);
+  if (days === 1) return "вчера";
+  if (days < 7) return date.toLocaleDateString("ru-RU", { weekday: "short" });
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    ...(sameYear ? {} : { year: "2-digit" }),
+  });
+}
+
+// «Аня печатает…», «Аня и Боря печатают…», «3 печатают…»
+function typingLabel(names: string[]): string {
+  if (names.length === 1) return `${displayName(names[0])} печатает…`;
+  if (names.length === 2) return `${displayName(names[0])} и ${displayName(names[1])} печатают…`;
+  return `${names.length} печатают…`;
+}
+
+// Enter отправляет только с настоящей клавиатурой. На телефоне Enter —
+// перенос строки (Shift там нет), отправка — кнопкой.
+function enterSends(e: React.KeyboardEvent): boolean {
+  if (e.key !== "Enter" || e.shiftKey) return false;
+  // Набор через IME (китайский, японский, часть Android-клавиатур): Enter
+  // подтверждает слово, а не отправляет недописанный текст.
+  if (e.nativeEvent.isComposing || e.keyCode === 229) return false;
+  return !window.matchMedia("(pointer: coarse)").matches;
+}
+
+// Счётчик непрочитанных не вылезает из бейджа.
+function unreadLabel(count: number): string {
+  return count > 99 ? "99+" : String(count);
 }
 
 // «Был(а) в сети» — время показываем в часовом поясе устройства зрителя.
@@ -200,9 +261,18 @@ export default function ChatClient({ me }: { me: Me }) {
   const [dmBusy, setDmBusy] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Черновики по чатам: пишем на каждое изменение поля, читаем при смене чата.
+  const draftsRef = useRef(new Map<string, string>());
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Меню открывается и закрывается только здесь: подтверждение удаления
+  // сбрасывается вместе с ним, иначе следующее меню открывалось сразу
+  // с кнопкой «Удалить» и сообщение удалялось одним нажатием.
+  function showMenu(next: React.SetStateAction<string | null>) {
+    setMenuFor(next);
+    setConfirmDelete(false);
+  }
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [popupUser, setPopupUser] = useState<string | null>(null);
@@ -221,6 +291,8 @@ export default function ChatClient({ me }: { me: Me }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
+  // «Длина:id последнего» — по нему понимаем, что пришло новое сообщение.
+  const lastMessageKeyRef = useRef("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dmInputRef = useRef<HTMLInputElement>(null);
@@ -324,18 +396,30 @@ export default function ChatClient({ me }: { me: Me }) {
     return data.chats;
   }, [router, detectIncoming]);
 
+  // Последний ответ ленты как есть: опрос каждые 2с почти всегда приносит
+  // то же самое, и тогда не трогаем состояние — без перерисовки всей ленты.
+  const lastMessagesRawRef = useRef("");
+
   const loadMessages = useCallback(
-    async (chatId: string, markRead: boolean) => {
-      const response = await fetch(`/api/chats/${chatId}/messages`);
+    async (chatId: string, refreshList: boolean) => {
+      // Прочитанным помечаем, только когда вкладка на экране: иначе сообщения
+      // «читались» в свёрнутом браузере или на заблокированном телефоне.
+      const read = document.visibilityState === "visible" ? "?read=1" : "";
+      const response = await fetch(`/api/chats/${chatId}/messages${read}`);
       if (response.status === 401) {
         router.push("/");
         return;
       }
       if (!response.ok) return;
-      const data = (await response.json()) as { messages: ChatMessage[]; typing?: string[] };
+      const raw = await response.text();
+      // Пока шёл запрос, пользователь открыл другой чат — ответ уже чужой.
+      if (selectedChatRef.current !== chatId) return;
+      if (refreshList) void refreshChats();
+      if (raw === lastMessagesRawRef.current) return;
+      lastMessagesRawRef.current = raw;
+      const data = JSON.parse(raw) as { messages: ChatMessage[]; typing?: string[] };
       setMessages(data.messages);
       setTypingUsers(data.typing ?? []);
-      if (markRead) void refreshChats();
     },
     [router, refreshChats],
   );
@@ -353,12 +437,15 @@ export default function ChatClient({ me }: { me: Me }) {
         sessionStorage.removeItem("kilin:selectChat");
         return;
       }
-      if (loaded.length > 0) {
+      // Чат уже открыт по ссылке или клику по уведомлению — не перебиваем его.
+      if (loaded.length > 0 && !selectedChatRef.current) {
         const isDesktop =
           typeof window !== "undefined" && window.innerWidth >= 768;
         if (isDesktop) openChat(loaded[0].id);
       }
     })();
+  // openChat трогает только refs и сеттеры — старое замыкание работает верно.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshChats]);
 
   // Опрос списка чатов — новые сообщения и счётчики непрочитанного.
@@ -367,14 +454,22 @@ export default function ChatClient({ me }: { me: Me }) {
     return () => clearInterval(timer);
   }, [refreshChats]);
 
-  // Опрос сообщений открытого чата. Первый показ снимает непрочитанность на сервере.
+  // Опрос сообщений открытого чата. В свёрнутой вкладке не опрашиваем вовсе;
+  // вернулись — сразу подтягиваем и отмечаем прочитанное.
   useEffect(() => {
     if (!selectedChat) return;
     const initial = setTimeout(() => void loadMessages(selectedChat, true), 0);
-    const timer = setInterval(() => void loadMessages(selectedChat, false), 2000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void loadMessages(selectedChat, false);
+    }, 2000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void loadMessages(selectedChat, true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearTimeout(initial);
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [selectedChat, loadMessages]);
 
@@ -382,16 +477,45 @@ export default function ChatClient({ me }: { me: Me }) {
   const currentMessages = messages;
 
   // ----- Сворачивание чата: Esc на десктопе, свайп вправо на мобильном -----
-  const [swipeX, setSwipeX] = useState(0);
-  const swipeXRef = useRef(0);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Свайп двигает <main> напрямую через style, без состояния: раньше каждое
+  // движение пальца перерисовывало весь экран со всеми сообщениями.
+  const mainRef = useRef<HTMLElement>(null);
+  const swipeRef = useRef<{ x: number; y: number; dx: number; mode: "undecided" | "swipe" | "scroll" } | null>(null);
+
+  function resetSwipeStyle() {
+    const el = mainRef.current;
+    if (!el) return;
+    el.style.transition = "";
+    el.style.transform = "";
+  }
 
   // Единственная точка смены чата: сбрасывает свайп, поиск, typing-состояние
   // и убирает уведомления открытого чата.
   function openChat(chatId: string | null) {
+    // Всё, что привязано к конкретному чату, при смене сбрасываем: иначе
+    // ответ, правка или вложение из чата А уходили в чат Б.
+    if (chatId !== selectedChatRef.current) {
+      setMessages([]);
+      setReplyTo(null);
+      setEditing(null);
+      setAttachment(null);
+      setMediaError(null);
+      showMenu(null);
+      // Черновик у каждого чата свой, как в Telegram.
+      setMessage(chatId ? (draftsRef.current.get(chatId) ?? "") : "");
+      requestAnimationFrame(autoResize);
+      // Новый чат открываем внизу, где бы ни был скролл в прошлом.
+      atBottomRef.current = true;
+      setAtBottom(true);
+      lastMessageKeyRef.current = "";
+      lastMessagesRawRef.current = "";
+    }
+    // Ref обновляем сразу, не дожидаясь рендера: по нему loadMessages
+    // отбрасывает опоздавшие ответы прошлого чата.
+    selectedChatRef.current = chatId;
     setSelectedChat(chatId);
-    swipeXRef.current = 0;
-    setSwipeX(0);
+    swipeRef.current = null;
+    resetSwipeStyle();
     setTypingUsers([]);
     setChatSearchOpen(false);
     setChatSearchQuery("");
@@ -412,50 +536,82 @@ export default function ChatClient({ me }: { me: Me }) {
     const fromUrl = new URLSearchParams(window.location.search).get("chat");
     if (fromUrl) openChat(fromUrl);
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  // openChat трогает только refs и сеттеры — старое замыкание работает верно.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Esc: сначала закрываем редактирование и ответ, потом сам чат.
+  // Esc закрывает самое верхнее: фото, меню, пересылку, поиск, правку,
+  // ответ — и только потом сам чат. Если открыт попап (профиль, настройки,
+  // группа), он закрывается своим обработчиком, а чат не трогаем. Поле,
+  // которое уже обработало Esc само, ставит preventDefault.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== "Escape") return;
-      if (editing) {
-        setEditing(null);
-      } else if (replyTo) {
-        setReplyTo(null);
-      } else if (selectedChatRef.current) {
-        openChat(null);
-      }
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (popupUser || settingsOpen || groupInfoOpen) return;
+      if (lightbox) setLightbox(null);
+      else if (menuFor) showMenu(null);
+      else if (forwarding) setForwarding(null);
+      else if (chatSearchOpen) {
+        setChatSearchOpen(false);
+        setChatSearchQuery("");
+      } else if (editing) setEditing(null);
+      else if (replyTo) setReplyTo(null);
+      else if (selectedChatRef.current) openChat(null);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editing, replyTo]);
+  // openChat и showMenu трогают только refs и сеттеры — старое замыкание работает верно.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, replyTo, lightbox, menuFor, forwarding, chatSearchOpen, popupUser, settingsOpen, groupInfoOpen]);
 
   function handleTouchStart(e: React.TouchEvent) {
-    if (!selectedChat || lightbox) return;
+    if (!selectedChat || lightbox || e.touches.length !== 1) return;
     const t = e.touches[0];
-    touchStartRef.current = { x: t.clientX, y: t.clientY };
+    const target = e.target as HTMLElement;
+    // Не перехватываем: край экрана (там системный жест «назад» в Safari),
+    // блоки кода и таблицы (они листаются вбок), поля ввода и плееры.
+    if (t.clientX < 24 || target.closest("pre, table, textarea, input, video, audio")) {
+      swipeRef.current = null;
+      return;
+    }
+    swipeRef.current = { x: t.clientX, y: t.clientY, dx: 0, mode: "undecided" };
   }
 
   // Тянем область чата вправо — она следует за пальцем (до 160px).
-  // Вертикальное движение не трогаем, чтобы не мешать скроллу.
+  // Направление решаем один раз за жест: начал вертикально — это скролл
+  // до конца касания, даже если палец потом уйдёт вбок.
   function handleTouchMove(e: React.TouchEvent) {
-    const start = touchStartRef.current;
-    if (!start) return;
+    const swipe = swipeRef.current;
+    const el = mainRef.current;
+    if (!swipe || !el || swipe.mode === "scroll") return;
     const t = e.touches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    if (Math.abs(dy) >= Math.abs(dx)) return;
-    const next = Math.max(0, Math.min(dx, 160));
-    swipeXRef.current = next;
-    setSwipeX(next);
+    const dx = t.clientX - swipe.x;
+    const dy = t.clientY - swipe.y;
+    if (swipe.mode === "undecided") {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      swipe.mode = Math.abs(dx) > Math.abs(dy) && dx > 0 ? "swipe" : "scroll";
+      if (swipe.mode === "scroll") return;
+    }
+    swipe.dx = Math.max(0, Math.min(dx, 160));
+    el.style.transition = "none";
+    el.style.transform = `translateX(${swipe.dx}px)`;
   }
 
   function handleTouchEnd() {
-    touchStartRef.current = null;
-    const collapsed = swipeXRef.current > 70;
-    swipeXRef.current = 0;
-    setSwipeX(0);
-    if (collapsed) openChat(null);
+    const swipe = swipeRef.current;
+    swipeRef.current = null;
+    const el = mainRef.current;
+    if (!swipe || swipe.mode !== "swipe" || !el) return;
+    if (swipe.dx > 70) {
+      openChat(null);
+      return;
+    }
+    // Не дотянули — возвращаем на место и снимаем transform после анимации:
+    // пока он висит, fixed-элементы внутри <main> (меню, просмотр фото)
+    // позиционируются от <main>, а не от экрана.
+    el.style.transition = "transform 240ms cubic-bezier(0.3, 1.1, 0.4, 1)";
+    el.style.transform = "translateX(0)";
+    el.addEventListener("transitionend", resetSwipeStyle, { once: true });
   }
 
   // Для детекта входящих нужен актуальный открытый чат вне рендера.
@@ -512,7 +668,6 @@ export default function ChatClient({ me }: { me: Me }) {
 
   // Опрос каждые 2с присылает новый массив даже без изменений, поэтому
   // докручиваем только когда в конце действительно появилось новое сообщение.
-  const lastMessageKeyRef = useRef("");
   useEffect(() => {
     const last = currentMessages[currentMessages.length - 1];
     const key = `${currentMessages.length}:${last?.id ?? ""}`;
@@ -609,19 +764,42 @@ export default function ChatClient({ me }: { me: Me }) {
     if (!q) return true;
     return (
       chat.name.toLowerCase().includes(q) ||
+      displayName(chat.name).toLowerCase().includes(q) ||
       (chat.lastMessage?.text.toLowerCase().includes(q) ?? false)
     );
   });
   const currentChat = chats.find((c) => c.id === selectedChat);
 
-  async function sendMessage(chatId: string, text: string, withAttachment: Attachment | null, replyId: string | null) {
-    await fetch(`/api/chats/${chatId}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, replyTo: replyId, attachment: withAttachment }),
-    });
+  // Сколько сообщений сейчас в пути — для подписи «Отправка…» (фото и
+  // голосовые на медленной сети летят заметное время).
+  const [sendingCount, setSendingCount] = useState(0);
+
+  // Возвращает текст ошибки или null, если сервер сообщение принял.
+  async function sendMessage(
+    chatId: string,
+    text: string,
+    withAttachment: Attachment | null,
+    replyId: string | null,
+  ): Promise<string | null> {
+    setSendingCount((n) => n + 1);
+    try {
+      const response = await fetch(`/api/chats/${chatId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, replyTo: replyId, attachment: withAttachment }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        return data.error ?? "Сервер не принял сообщение";
+      }
+    } catch {
+      return "Нет связи с сервером";
+    } finally {
+      setSendingCount((n) => n - 1);
+    }
     await loadMessages(chatId, false);
     void refreshChats();
+    return null;
   }
 
   // Метка «печатаю»: продлеваем не чаще TYPING_PING_MS, только при вводе текста.
@@ -709,11 +887,35 @@ export default function ChatClient({ me }: { me: Me }) {
     if ((!text && !attachment) || !selectedChat) return;
 
     setMessage("");
+    draftsRef.current.delete(selectedChat);
     setReplyTo(null);
     setAttachment(null);
     setMediaError(null);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
-    await sendMessage(selectedChat, text, attachment, replyTo?.id ?? null);
+    // Своё сообщение показываем всегда, даже если листали историю выше.
+    atBottomRef.current = true;
+    setAtBottom(true);
+    const chatId = selectedChat;
+    const sentAttachment = attachment;
+    const sentReply = replyTo;
+    const error = await sendMessage(chatId, text, sentAttachment, sentReply?.id ?? null);
+    if (!error) return;
+
+    // Не ушло — возвращаем всё в поле, а не теряем молча. Если человек уже
+    // начал новое сообщение или ушёл в другой чат, его не перетираем.
+    if (selectedChatRef.current === chatId) {
+      setMessage((current) => {
+        const restored = current || message;
+        draftsRef.current.set(chatId, restored);
+        return restored;
+      });
+      setAttachment((current) => current ?? sentAttachment);
+      setReplyTo((current) => current ?? sentReply);
+      setMediaError(`Не отправлено: ${error}`);
+      requestAnimationFrame(autoResize);
+    } else if (!draftsRef.current.get(chatId)) {
+      draftsRef.current.set(chatId, message);
+    }
   }
 
   // ----- Звонки (WebRTC) -----
@@ -1085,7 +1287,9 @@ export default function ChatClient({ me }: { me: Me }) {
         return;
       }
       const ext = blob.type.includes("mp4") ? "m4a" : "webm";
-      await sendMessage(target.chatId, "", { kind: "audio", dataUrl, name: `voice.${ext}` }, target.replyId);
+      atBottomRef.current = true;
+      const error = await sendMessage(target.chatId, "", { kind: "audio", dataUrl, name: `voice.${ext}` }, target.replyId);
+      if (error) setMediaError(`Голосовое не отправлено: ${error}`);
     } catch {
       setMediaError("Не удалось сохранить запись");
     }
@@ -1102,7 +1306,7 @@ export default function ChatClient({ me }: { me: Me }) {
 
   async function toggleReaction(messageId: string, emoji: string) {
     if (!selectedChat) return;
-    setMenuFor(null);
+    showMenu(null);
     await fetch(`/api/chats/${selectedChat}/messages/${messageId}/reactions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1152,11 +1356,22 @@ export default function ChatClient({ me }: { me: Me }) {
     if (!editing || !selectedChat) return;
     const text = editing.text.trim();
     if (!text) return;
-    await fetch(`/api/chats/${selectedChat}/messages/${editing.id}/edit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
+    try {
+      const response = await fetch(`/api/chats/${selectedChat}/messages/${editing.id}/edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        setMediaError(data.error ?? "Не удалось сохранить правку");
+        return;
+      }
+    } catch {
+      setMediaError("Нет связи — правка не сохранена");
+      return;
+    }
+    setMediaError(null);
     setEditing(null);
     await loadMessages(selectedChat, false);
     void refreshChats();
@@ -1164,8 +1379,7 @@ export default function ChatClient({ me }: { me: Me }) {
 
   async function removeMessage(messageId: string) {
     if (!selectedChat) return;
-    setMenuFor(null);
-    setConfirmDelete(false);
+    showMenu(null);
     await fetch(`/api/chats/${selectedChat}/messages/${messageId}/delete`, {
       method: "POST",
     });
@@ -1174,7 +1388,7 @@ export default function ChatClient({ me }: { me: Me }) {
   }
 
   async function copyMessage(text: string) {
-    setMenuFor(null);
+    showMenu(null);
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -1221,17 +1435,68 @@ export default function ChatClient({ me }: { me: Me }) {
     }
   }
 
-  // Группировка сообщений по дате
-  const groupedMessages: { date: string; messages: ChatMessage[] }[] = [];
+  // Группировка по календарным дням. Ключ — сам день, а не подпись:
+  // «5 мая» прошлого и этого года не должны слипаться в одну группу.
+  const groupedMessages: { day: string; date: string; messages: ChatMessage[] }[] = [];
   currentMessages.forEach((msg) => {
-    const separator = getDateSeparator(msg.timestamp);
-    const existing = groupedMessages.find((g) => g.date === separator);
-    if (existing) {
-      existing.messages.push(msg);
+    const day = new Date(msg.timestamp).toDateString();
+    const last = groupedMessages[groupedMessages.length - 1];
+    if (last?.day === day) {
+      last.messages.push(msg);
     } else {
-      groupedMessages.push({ date: separator, messages: [msg] });
+      groupedMessages.push({ day, date: getDateSeparator(msg.timestamp), messages: [msg] });
     }
   });
+
+  // ----- Долгое нажатие на сообщение открывает меню (тач-экраны) -----
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
+
+  function cancelLongPress() {
+    if (longPressRef.current) clearTimeout(longPressRef.current.timer);
+    longPressRef.current = null;
+  }
+
+  function bubblePointerDown(e: React.PointerEvent, id: string) {
+    if (e.pointerType !== "touch") return;
+    cancelLongPress();
+    longPressFiredRef.current = false;
+    const timer = window.setTimeout(() => {
+      longPressRef.current = null;
+      longPressFiredRef.current = true;
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // Без вибрации — не страшно.
+      }
+      showMenu(id);
+    }, 450);
+    longPressRef.current = { timer, x: e.clientX, y: e.clientY };
+  }
+
+  // Палец поехал — это скролл или свайп, а не долгое нажатие.
+  function bubblePointerMove(e: React.PointerEvent) {
+    const start = longPressRef.current;
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancelLongPress();
+  }
+
+  // Палец отпустили. Если меню уже открылось, следом браузер пришлёт click —
+  // он попадёт в пузырь (открыл бы фото) или в оверлей под пальцем (закрыл бы
+  // только что открытое меню). Флаг гасит этот один click и сам снимается.
+  function bubblePointerUp() {
+    cancelLongPress();
+    if (longPressFiredRef.current) {
+      window.setTimeout(() => {
+        longPressFiredRef.current = false;
+      }, 400);
+    }
+  }
+
+  function bubbleClickCapture(e: React.MouseEvent) {
+    if (!longPressFiredRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
 
   // Поиск внутри открытого чата — по уже загруженным сообщениям.
   const chatSearch = chatSearchQuery.trim().toLowerCase();
@@ -1297,14 +1562,14 @@ export default function ChatClient({ me }: { me: Me }) {
       )}
       {/* Выбор чата для пересылки сообщения */}
       {forwarding && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
+        <div className="viewport-fixed z-50 flex items-center justify-center p-6">
           <button
             type="button"
             aria-label="Отменить пересылку"
             onClick={() => setForwarding(null)}
             className="popup-backdrop absolute inset-0 cursor-default bg-ink/25 backdrop-blur-sm"
           />
-          <div className="popup-enter relative flex max-h-[70vh] w-full max-w-[21rem] flex-col rounded-[24px] bg-card p-4 shadow-[0_24px_80px_rgba(16,20,24,0.28)] ring-1 ring-ink/8">
+          <div className="popup-enter relative flex max-h-full w-full max-w-[21rem] flex-col rounded-[24px] bg-card p-4 shadow-[0_24px_80px_rgba(16,20,24,0.28)] ring-1 ring-ink/8">
             <h2 className="mb-1 px-1 font-display text-[1.05rem] font-semibold tracking-[-0.02em]">
               Переслать в…
             </h2>
@@ -1459,24 +1724,24 @@ export default function ChatClient({ me }: { me: Me }) {
                       )}
                     </span>
                     <span className="shrink-0 text-[0.75rem] text-ink-muted">
-                      {chat.lastMessage ? formatTime(chat.lastMessage.timestamp) : ""}
+                      {chat.lastMessage ? formatListTime(chat.lastMessage.timestamp) : ""}
                     </span>
                   </div>
                   <div className="mt-0.5 flex items-center justify-between gap-2">
                     <p className={`truncate text-[0.85rem] ${chat.typing.length > 0 ? "text-blue-deep" : "text-ink-muted"}`}>
                       {chat.typing.length > 0
-                        ? `${chat.typing.slice(0, 2).map(displayName).join(", ")} печатает…`
+                        ? typingLabel(chat.typing)
                         : chat.lastMessage
                           ? `${chat.lastMessage.isOwn ? "Вы: " : ""}${chat.lastMessage.text}`
                           : "Нет сообщений"}
                     </p>
                     {chat.muted && chat.unread > 0 ? (
-                      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-ink-muted text-[0.7rem] font-medium text-card">
-                        {chat.unread}
+                      <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-ink-muted px-1.5 text-[0.7rem] font-medium tabular-nums text-card">
+                        {unreadLabel(chat.unread)}
                       </span>
                     ) : chat.unread > 0 ? (
-                      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-blue text-[0.7rem] font-medium text-white">
-                        {chat.unread}
+                      <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-blue px-1.5 text-[0.7rem] font-medium tabular-nums text-white">
+                        {unreadLabel(chat.unread)}
                       </span>
                     ) : chat.muted ? (
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink-muted" aria-label="Уведомления отключены">
@@ -1687,11 +1952,7 @@ export default function ChatClient({ me }: { me: Me }) {
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        style={{
-          transform: swipeX > 0 ? `translateX(${swipeX}px)` : "translateX(0)",
-          transition:
-            swipeX > 0 ? "none" : "transform 240ms cubic-bezier(0.3, 1.1, 0.4, 1)",
-        }}
+        ref={mainRef}
         className={`${
           selectedChat ? "flex" : "hidden md:flex"
         } relative flex-1 flex-col bg-page`}
@@ -1740,9 +2001,7 @@ export default function ChatClient({ me }: { me: Me }) {
                   </h2>
                   <p className={`truncate text-[0.75rem] ${typingUsers.length > 0 ? "text-blue-deep" : "text-ink-muted"}`}>
                     {typingUsers.length > 0
-                      ? typingUsers.length > 1
-                        ? `${typingUsers.length} печатают…`
-                        : `${displayName(typingUsers[0])} печатает…`
+                      ? typingLabel(typingUsers)
                       : currentChat.kind === "group"
                         ? participantsLabel(currentChat.membersCount)
                         : currentChat.online
@@ -1820,6 +2079,7 @@ export default function ChatClient({ me }: { me: Me }) {
               onChange={(e) => setChatSearchQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
+                  e.preventDefault(); // чат не закрываем, только поиск
                   setChatSearchOpen(false);
                   setChatSearchQuery("");
                 }
@@ -1874,12 +2134,17 @@ export default function ChatClient({ me }: { me: Me }) {
               </div>
             ) : (
               <div className="space-y-4">
-                {groupedMessages.map((group, groupIdx) => (
-                  <div key={groupIdx} className="space-y-1">
-                    {/* Messages */}
+                {groupedMessages.map((group) => (
+                  <div key={group.day} className="space-y-1">
+                    <div className="flex justify-center pb-1">
+                      <span className="rounded-full bg-ink/6 px-2.5 py-0.5 text-[0.75rem] font-medium text-ink-muted">
+                        {group.date}
+                      </span>
+                    </div>
                     {group.messages.map((msg) => {
                       const hasText = msg.text.trim().length > 0;
-                      const metaText = `${msg.edited ? "изменено · " : ""}${formatMessageTime(msg.timestamp)}`;
+                      // Дата — в разделителе над группой, в пузыре только время.
+                      const metaText = `${msg.edited ? "изменено · " : ""}${formatTime(msg.timestamp)}`;
                       return (
                       <div
                         key={msg.id}
@@ -1906,7 +2171,22 @@ export default function ChatClient({ me }: { me: Me }) {
                           }`}
                         >
                           <div
-                            className={`bubble relative w-fit max-w-full rounded-[18px] px-3 py-1.5 ${
+                            onPointerDown={(e) => bubblePointerDown(e, msg.id)}
+                            onPointerMove={bubblePointerMove}
+                            onPointerUp={bubblePointerUp}
+                            onPointerCancel={cancelLongPress}
+                            onClickCapture={bubbleClickCapture}
+                            onContextMenu={(e) => {
+                              // Долгий тап на Android и правый клик мыши открывают
+                              // наше меню. Если выделен текст — оставляем системное
+                              // меню, чтобы его можно было скопировать.
+                              if (window.getSelection()?.toString()) return;
+                              e.preventDefault();
+                              showMenu(msg.id);
+                            }}
+                            className={`bubble relative w-fit max-w-full rounded-[18px] px-3 py-1.5 transition-transform ${
+                              menuFor === msg.id ? "max-md:scale-[0.97]" : ""
+                            } ${
                               msg.isOwn
                                 ? "bubble-own rounded-br-[6px] bg-blue text-white"
                                 : "rounded-bl-[6px] bg-bubble-in text-ink"
@@ -1951,10 +2231,10 @@ export default function ChatClient({ me }: { me: Me }) {
                             {msg.attachment?.kind === "image" && (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
-                                src={msg.attachment.dataUrl}
+                                src={msg.attachment.url}
                                 alt={msg.attachment.name}
                                 onClick={() => {
-                                  const src = msg.attachment?.dataUrl;
+                                  const src = msg.attachment?.url;
                                   if (src) setLightbox(src);
                                 }}
                                 className="my-1 max-h-64 w-auto cursor-zoom-in rounded-[12px] object-cover"
@@ -1962,13 +2242,15 @@ export default function ChatClient({ me }: { me: Me }) {
                             )}
                             {msg.attachment?.kind === "video" && (
                               <video
-                                src={msg.attachment.dataUrl}
+                                src={msg.attachment.url}
+                                preload="metadata"
+                                playsInline
                                 controls
                                 className="my-1 max-h-64 w-auto rounded-[12px]"
                               />
                             )}
                             {msg.attachment?.kind === "audio" && (
-                              <VoiceMessage src={msg.attachment.dataUrl} own={msg.isOwn} />
+                              <VoiceMessage src={msg.attachment.url} own={msg.isOwn} />
                             )}
                             {hasText && <Markdown text={msg.text} own={msg.isOwn} />}
                             {/* Время и галочки: при тексте — в углу последней строки,
@@ -2026,11 +2308,13 @@ export default function ChatClient({ me }: { me: Me }) {
                         </div>
 
                         {/* Кнопка действий */}
-                        <div className="relative shrink-0">
+                        {/* На телефоне кнопки нет (меню — долгим нажатием), обёртка
+                            не занимает места; само меню там fixed снизу экрана. */}
+                        <div className="relative shrink-0 max-md:contents">
                           <button
                             aria-label="Действия с сообщением"
-                            onClick={() => setMenuFor((m) => (m === msg.id ? null : msg.id))}
-                            className={`press flex size-7 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink max-md:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 ${
+                            onClick={() => showMenu((m) => (m === msg.id ? null : msg.id))}
+                            className={`press flex size-7 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink max-md:hidden md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 ${
                               menuFor === msg.id ? "opacity-100" : ""
                             }`}
                           >
@@ -2042,11 +2326,12 @@ export default function ChatClient({ me }: { me: Me }) {
                           </button>
 
                           {/* Меню: реакции + ответ + копирование.
-                              На мобильном — фиксированная панель снизу: absolute-меню
-                              у первых сообщений обрезается контейнером скролла. */}
+                              На мобильном — фиксированная панель над полем ввода: absolute-меню
+                              у первых сообщений обрезается контейнером скролла. Низ считаем
+                              от видимой области (--app-*), чтобы не уйти под клавиатуру. */}
                           {menuFor === msg.id && (
                             <div
-                              className={`max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(env(safe-area-inset-bottom)+5rem)] max-md:z-30 max-md:rounded-[16px] w-max max-md:w-auto rounded-[14px] bg-card p-1.5 ring-1 ring-line ${
+                              className={`max-md:fixed max-md:inset-x-3 max-md:top-[calc(var(--app-top,0px)_+_var(--app-height,100dvh)_-_5.5rem_-_var(--safe-bottom))] max-md:-translate-y-full max-md:z-30 max-md:rounded-[16px] w-max max-md:w-auto rounded-[14px] bg-card p-1.5 ring-1 ring-line ${
                                 msg.isOwn ? "md:right-0" : "md:left-0"
                               } md:absolute md:bottom-full md:z-20 md:mb-1`}
                             >
@@ -2065,7 +2350,7 @@ export default function ChatClient({ me }: { me: Me }) {
                                 <button
                                   onClick={() => {
                                     setReplyTo(msg);
-                                    setMenuFor(null);
+                                    showMenu(null);
                                     requestAnimationFrame(() => textareaRef.current?.focus());
                                   }}
                                   className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
@@ -2075,32 +2360,38 @@ export default function ChatClient({ me }: { me: Me }) {
                                 <button
                                   onClick={() => {
                                     setForwarding(msg);
-                                    setMenuFor(null);
+                                    showMenu(null);
                                   }}
                                   className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
                                 >
                                   Переслать
                                 </button>
-                                <button
-                                  onClick={() => copyMessage(msg.text)}
-                                  className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
-                                >
-                                  Копировать
-                                </button>
+                                {msg.text.trim() && (
+                                  <button
+                                    onClick={() => copyMessage(msg.text)}
+                                    className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                  >
+                                    Копировать
+                                  </button>
+                                )}
                                 {msg.isOwn && (
                                   <>
                                     <div className="mt-1 border-t border-ink/8 pt-1">
+                                      {/* Без текста править нечего: сервер не примет пустую правку */}
+                                      {msg.text.trim() && (
                                       <button
                                         onClick={() => {
                                           setEditing({ id: msg.id, text: msg.text });
                                           setReplyTo(null);
-                                          setMenuFor(null);
-                                          requestAnimationFrame(() => textareaRef.current?.focus());
+                                          showMenu(null);
+                                          // Фокус ставит autoFocus поля правки. Раньше здесь
+                                          // фокусировалось обычное поле, и текст уходил новым сообщением.
                                         }}
                                         className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
                                       >
                                         Редактировать
                                       </button>
+                                      )}
                                       {confirmDelete && menuFor === msg.id ? (
                                         <div className="flex gap-1 px-1 py-1">
                                           <button
@@ -2165,7 +2456,7 @@ export default function ChatClient({ me }: { me: Me }) {
             type="button"
             aria-label="Закрыть просмотр"
             onClick={() => setLightbox(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-6"
+            className="viewport-fixed z-50 flex items-center justify-center bg-ink/80 p-6"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={lightbox} alt="Фото" className="max-h-full max-w-full rounded-[12px]" />
@@ -2178,7 +2469,10 @@ export default function ChatClient({ me }: { me: Me }) {
             aria-hidden
             tabIndex={-1}
             className="fixed inset-0 z-10 cursor-default"
-            onClick={() => setMenuFor(null)}
+            onClick={() => {
+              if (longPressFiredRef.current) return; // хвост долгого нажатия
+              showMenu(null);
+            }}
           />
         )}
 
@@ -2193,6 +2487,12 @@ export default function ChatClient({ me }: { me: Me }) {
                   rows={2}
                   value={editing.text}
                   onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (enterSends(e)) {
+                      e.preventDefault();
+                      void saveEdit();
+                    }
+                  }}
                   maxLength={MAX_MESSAGE_LENGTH}
                   className="w-full resize-none bg-transparent text-base leading-[1.4] outline-none"
                 />
@@ -2241,8 +2541,10 @@ export default function ChatClient({ me }: { me: Me }) {
             {replyTo && (
               <div className="mb-2 flex items-center gap-2 rounded-[12px] bg-ink/5 px-3 py-2">
                 <div className="min-w-0 flex-1 text-[0.8rem]">
-                  <span className="block font-medium">Ответ {replyTo.sender}</span>
-                  <span className="block truncate text-ink-muted">{replyTo.text}</span>
+                  <span className="block font-medium">Ответ {displayName(replyTo.sender)}</span>
+                  <span className="block truncate text-ink-muted">
+                    {replyTo.text || attachmentLabel(replyTo.attachment?.kind)}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -2323,12 +2625,13 @@ export default function ChatClient({ me }: { me: Me }) {
                 value={message}
                 onChange={(e) => {
                   setMessage(e.target.value);
+                  if (selectedChat) draftsRef.current.set(selectedChat, e.target.value);
                   autoResize();
                   notifyTyping();
                 }}
                 onKeyDown={(e) => {
-                  // Enter отправляет, Shift+Enter переносит строку
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  // Enter отправляет, Shift+Enter переносит строку (см. enterSends)
+                  if (enterSends(e)) {
                     e.preventDefault();
                     e.currentTarget.form?.requestSubmit();
                   }
@@ -2371,7 +2674,11 @@ export default function ChatClient({ me }: { me: Me }) {
               )}
             </div>
             <div className="flex h-5 items-start justify-between gap-2 pt-1">
-              <span className="text-[0.75rem] text-danger">{mediaError}</span>
+              {mediaError ? (
+                <span className="text-[0.75rem] text-danger">{mediaError}</span>
+              ) : sendingCount > 0 ? (
+                <span className="text-[0.75rem] text-ink-muted">Отправка…</span>
+              ) : null}
               <span className="flex-1" />
               {message.length > COUNTER_THRESHOLD && (
                 <span

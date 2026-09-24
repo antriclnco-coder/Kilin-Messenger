@@ -91,10 +91,31 @@ export type ChatMessageView = {
   read: boolean;
   reactions: ReactionSummary[];
   reply: { id: string; sender: string; text: string } | null;
-  attachment: Attachment | null;
+  // Без самих данных: файл отдаётся по url и кэшируется браузером, а опрос
+  // ленты раз в 2 секунды больше не тащит мегабайты base64.
+  attachment: AttachmentView | null;
   edited: boolean;
   forwardedFrom: string | null; // username автора оригинала у пересланных
 };
+
+export type AttachmentView = { kind: Attachment["kind"]; name: string; url: string };
+
+function attachmentView(chatId: string, message: Message): AttachmentView | null {
+  if (!message.attachment) return null;
+  return {
+    kind: message.attachment.kind,
+    name: message.attachment.name,
+    url: `/api/chats/${encodeURIComponent(chatId)}/messages/${message.id}/media`,
+  };
+}
+
+// Подпись вложения там, где нужен текст: превью, цитаты ответа.
+function attachmentLabel(attachment: Attachment | null | undefined): string {
+  if (!attachment) return "";
+  if (attachment.kind === "video") return "🎥 Видео";
+  if (attachment.kind === "audio") return "🎤 Голосовое сообщение";
+  return "📷 Фото";
+}
 
 function dmChatId(a: string, b: string): string {
   return `dm:${[a, b].sort().join(":")}`;
@@ -182,13 +203,7 @@ export async function listChats(userId: string): Promise<ChatSummary[]> {
       typing,
       lastMessage: last
         ? {
-            text:
-              last.text ||
-              (last.attachment?.kind === "video"
-                ? "🎥 Видео"
-                : last.attachment?.kind === "audio"
-                  ? "🎤 Голосовое сообщение"
-                  : "📷 Фото"),
+            text: last.text || attachmentLabel(last.attachment),
             timestamp: last.timestamp,
             isOwn: last.senderId === userId,
           }
@@ -208,10 +223,13 @@ export async function listChats(userId: string): Promise<ChatSummary[]> {
   });
 }
 
-// Возвращает сообщения чата (помечая прочитанными), плюс кто сейчас печатает.
+// Возвращает сообщения чата плюс кто сейчас печатает. Прочитанными помечает
+// только по markRead: клиент просит об этом, когда чат реально на экране,
+// а не при фоновом опросе из свёрнутой вкладки.
 export async function getChatMessages(
   chatId: string,
   userId: string,
+  markRead: boolean,
 ): Promise<{ messages: ChatMessageView[]; typing: string[] } | null> {
   const db = await loadDb();
   const chat = db.chats.find((c) => c.id === chatId);
@@ -226,7 +244,7 @@ export async function getChatMessages(
     .filter((m) => m.chatId === chatId)
     .sort((a, b) => a.timestamp - b.timestamp)
     .map((m) => {
-      if (m.senderId !== userId && !m.readBy.includes(userId)) {
+      if (markRead && m.senderId !== userId && !m.readBy.includes(userId)) {
         m.readBy.push(userId);
         changed = true;
       }
@@ -245,7 +263,7 @@ export async function getChatMessages(
         read: m.senderId === userId ? others.some((id) => m.readBy.includes(id)) : true,
         reactions: summarizeReactions(m.reactions, userId),
         reply: resolveReply(db, m.replyTo, usernameById),
-        attachment: m.attachment ?? null,
+        attachment: attachmentView(chatId, m),
         edited: m.edited === true,
         forwardedFrom: m.forwardedFrom ?? null,
       };
@@ -289,8 +307,21 @@ function resolveReply(
     text:
       source.text.length > REPLY_SNIPPET_LENGTH
         ? source.text.slice(0, REPLY_SNIPPET_LENGTH) + "…"
-        : source.text,
+        : source.text || attachmentLabel(source.attachment),
   };
+}
+
+// Вложение сообщения для отдачи файлом — только участникам чата.
+export async function getMessageMedia(
+  chatId: string,
+  messageId: string,
+  userId: string,
+): Promise<Attachment | null> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) return null;
+  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
+  return message?.attachment ?? null;
 }
 
 export async function sendMessage(

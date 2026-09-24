@@ -70,7 +70,7 @@ export function SettingsPopup({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
+    <div className="viewport-fixed z-50 flex items-center justify-center p-6">
       <button
         type="button"
         aria-label="Закрыть настройки"
