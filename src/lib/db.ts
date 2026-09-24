@@ -26,7 +26,10 @@ export async function redisCommand(command: string[]): Promise<unknown>;
 export async function redisCommand(command: string[][]): Promise<unknown>;
 export async function redisCommand(command: string[] | string[][]): Promise<unknown> {
   if (!useRedis) throw new Error("redis disabled");
-  const response = await fetch(REDIS_URL as string, {
+  // Пачка команд идёт на /pipeline: корень REST API понимает только одну
+  // команду и на массив массивов отвечает ошибкой.
+  const pipeline = Array.isArray(command[0]);
+  const response = await fetch(pipeline ? `${REDIS_URL}/pipeline` : (REDIS_URL as string), {
     method: "POST",
     headers: {
       Authorization: `Bearer ${REDIS_TOKEN}`,
@@ -36,6 +39,10 @@ export async function redisCommand(command: string[] | string[][]): Promise<unkn
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`Upstash ${response.status}`);
+  if (pipeline) {
+    const json = (await response.json()) as { result?: unknown }[];
+    return json.map((item) => item.result ?? null);
+  }
   const json = (await response.json()) as { result: unknown };
   return json.result;
 }

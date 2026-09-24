@@ -55,3 +55,48 @@ export function vibrate() {
     // Вибромотор недоступен — не важно.
   }
 }
+
+/*
+  Звуки звонка. "ringback" — гудки у звонящего (425 Гц: секунда тона,
+  три тишины, как в телефонной сети), "ring" — мелодия входящего.
+  Возвращает функцию остановки; без «заряженного» AudioContext молчит.
+*/
+export function playCallTone(kind: "ring" | "ringback"): () => void {
+  if (!ctx || ctx.state !== "running") return () => undefined;
+  const audio = ctx;
+  const out = audio.createGain();
+  out.gain.value = kind === "ring" ? 0.14 : 0.08;
+  out.connect(audio.destination);
+
+  const beep = (freq: number, at: number, length: number) => {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(1, at + 0.02);
+    gain.gain.setValueAtTime(1, at + length - 0.03);
+    gain.gain.linearRampToValueAtTime(0, at + length);
+    osc.connect(gain).connect(out);
+    osc.start(at);
+    osc.stop(at + length + 0.05);
+  };
+
+  const cycle = () => {
+    const t = audio.currentTime + 0.05;
+    if (kind === "ringback") {
+      beep(425, t, 1);
+    } else {
+      // Короткая «трель»: две пары нот, как у мессенджеров.
+      [0, 0.18, 0.6, 0.78].forEach((offset, i) => beep(i % 2 ? 880 : 660, t + offset, 0.15));
+      vibrate();
+    }
+  };
+  cycle();
+  const timer = window.setInterval(cycle, kind === "ringback" ? 4000 : 2500);
+  return () => {
+    clearInterval(timer);
+    out.gain.setTargetAtTime(0, audio.currentTime, 0.02);
+    window.setTimeout(() => out.disconnect(), 200);
+  };
+}

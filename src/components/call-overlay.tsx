@@ -1,14 +1,17 @@
 "use client";
 
 /*
-  Экран звонка: оверлей поверх чата. Состояния — входящий (гудки +
-  принять/отклонить), исходящий (звоним + отмена), активный (таймер,
-  микрофон, сброс). Аватар и имя собеседника приходят из списка чатов.
+  Экран звонка: оверлей поверх чата. Состояния — входящий (мелодия +
+  принять/отклонить), исходящий (гудки + отмена), соединение, разговор
+  (таймер, качество связи, микрофон, сброс) и финал с причиной.
+  Разговор можно свернуть в плашку и переписываться, не кладя трубку.
+  Фон всегда тёмный, независимо от темы, — как у системной звонилки.
 */
 
+import type { ReactNode } from "react";
 import { Avatar } from "@/components/avatar";
 import type { AvatarValue } from "@/lib/palette";
-import type { CallPhase } from "@/lib/call-client";
+import type { CallPhase, CallQuality } from "@/lib/call-client";
 
 function formatCallTime(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
@@ -22,11 +25,92 @@ type Props = {
   muted: boolean;
   seconds: number;
   note: string | null;
+  quality: CallQuality;
+  minimized: boolean;
   onToggleMute: () => void;
   onAccept: () => void;
   onDecline: () => void;
   onEnd: () => void;
+  onMinimize: () => void;
+  onExpand: () => void;
 };
+
+const HANDSET =
+  "M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.36 11.36 0 0 0 3.57.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z";
+
+function Handset({ down = false, size = 26 }: { down?: boolean; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={down ? { transform: "rotate(135deg)" } : undefined}>
+      <path d={HANDSET} />
+    </svg>
+  );
+}
+
+function MicIcon({ off }: { off: boolean }) {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      {off ? (
+        <>
+          <line x1="2" y1="2" x2="22" y2="22" />
+          <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6" />
+          <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+        </>
+      ) : (
+        <>
+          <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+          <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+        </>
+      )}
+      <line x1="12" y1="19" x2="12" y2="22" />
+    </svg>
+  );
+}
+
+// Три столбика «сети»: заполненные — сколько связи есть.
+function SignalBars({ level }: { level: 1 | 2 | 3 }) {
+  return (
+    <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <rect
+          key={i}
+          x={i * 5}
+          y={8 - i * 4}
+          width="3.5"
+          height={4 + i * 4}
+          rx="1"
+          fill="currentColor"
+          opacity={i < level ? 1 : 0.3}
+        />
+      ))}
+    </svg>
+  );
+}
+
+function RoundButton({
+  label,
+  onClick,
+  className,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex w-20 flex-col items-center gap-2">
+      <button
+        type="button"
+        aria-label={label}
+        onClick={onClick}
+        className={`press flex size-16 items-center justify-center rounded-full transition-colors ${className}`}
+      >
+        {children}
+      </button>
+      <span className="text-[0.8rem] text-white/75">{label}</span>
+    </div>
+  );
+}
 
 export function CallOverlay({
   phase,
@@ -35,117 +119,167 @@ export function CallOverlay({
   muted,
   seconds,
   note,
+  quality,
+  minimized,
   onToggleMute,
   onAccept,
   onDecline,
   onEnd,
+  onMinimize,
+  onExpand,
 }: Props) {
   if (phase === "idle") return null;
 
   const statusText =
     note ??
     (phase === "incoming"
-      ? "Входящий звонок"
+      ? "Входящий аудиозвонок"
       : phase === "calling"
-        ? "Звоним…"
+        ? "Вызов…"
         : phase === "connecting"
           ? "Соединение…"
           : formatCallTime(seconds));
 
+  const canMinimize = phase === "calling" || phase === "connecting" || phase === "active";
+
+  // Свёрнутый звонок: плашка под шапкой чата, тап — развернуть обратно.
+  if (minimized && canMinimize) {
+    return (
+      <div className="fixed left-1/2 top-[calc(var(--chat-head)_+_0.5rem)] z-[60] flex -translate-x-1/2 items-center gap-1 rounded-full bg-emerald-600 py-1 pl-1 pr-1 text-white shadow-lg">
+        <button
+          type="button"
+          onClick={onExpand}
+          aria-label="Вернуться к звонку"
+          className="flex items-center gap-2 rounded-full py-1 pl-2 pr-3 text-[0.875rem] font-medium"
+        >
+          <span className="size-2 animate-pulse rounded-full bg-white" />
+          <span className="max-w-[9rem] truncate">{peerName}</span>
+          <span className="tabular-nums text-white/85">
+            {quality === "lost" ? "нет связи" : phase === "active" ? formatCallTime(seconds) : statusText}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onEnd}
+          aria-label="Завершить звонок"
+          className="press flex size-8 items-center justify-center rounded-full bg-danger text-white"
+        >
+          <Handset down size={16} />
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col items-center justify-between bg-ink/90 backdrop-blur-xl text-white">
-      {/* Верх: кто звонит */}
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-        <div className={phase === "incoming" || phase === "calling" ? "call-pulse" : ""}>
+    <div className="call-screen fixed inset-0 z-[60] flex flex-col items-center justify-between">
+      {/* Верх: свернуть и подпись */}
+      <div className="flex w-full items-center justify-between px-4 pt-[max(1rem,var(--safe-top))]">
+        {canMinimize ? (
+          <button
+            type="button"
+            onClick={onMinimize}
+            aria-label="Свернуть звонок"
+            className="press flex size-10 items-center justify-center rounded-full bg-white/10 text-white"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+        ) : (
+          <span className="size-10" />
+        )}
+        <span className="flex items-center gap-1.5 text-[0.8rem] text-white/60">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+          Аудиозвонок Kilin
+        </span>
+        <span className="size-10" />
+      </div>
+
+      {/* Центр: кто и что происходит */}
+      <div className="flex flex-1 flex-col items-center justify-center gap-5 px-6 text-center">
+        <div className={`rounded-full ${phase === "incoming" || phase === "calling" ? "call-rings" : ""}`}>
           <Avatar
             username={peerName}
             avatar={peerAvatar.avatar}
             emoji={peerAvatar.emoji}
             color={peerAvatar.color}
             gradient={peerAvatar.gradient}
-            size={112}
+            size={120}
           />
         </div>
-        <h2 className="font-display text-[1.5rem] font-semibold tracking-[-0.02em]">{peerName}</h2>
-        <p className="text-[0.95rem] text-white/70 tabular-nums">{statusText}</p>
+        <div className="flex flex-col items-center gap-1.5">
+          <h2 className="max-w-[80vw] truncate font-display text-[1.75rem] font-semibold tracking-[-0.02em]">
+            {peerName}
+          </h2>
+          <p
+            className={`text-[1rem] tabular-nums ${phase === "ended" ? "text-[#ff8a80]" : "text-white/70"}`}
+            aria-live="polite"
+          >
+            {statusText}
+          </p>
+          {phase === "active" && quality !== "good" && (
+            <span
+              className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[0.8rem] font-medium ${
+                quality === "lost" ? "bg-white/12 text-white" : "bg-amber-400/15 text-amber-300"
+              }`}
+            >
+              {quality === "lost" ? (
+                <span className="size-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+              ) : (
+                <SignalBars level={1} />
+              )}
+              {quality === "lost" ? "Восстанавливаем связь…" : "Слабая связь"}
+            </span>
+          )}
+          {phase === "active" && muted && quality === "good" && (
+            <span className="mt-1 text-[0.8rem] text-white/55">Ваш микрофон выключен</span>
+          )}
+        </div>
       </div>
 
       {/* Низ: управление */}
-      <div className="flex items-center justify-center gap-6 pb-[max(3rem,env(safe-area-inset-bottom))]">
+      <div className="flex min-h-[8.5rem] items-start justify-center gap-10 pb-[max(3rem,var(--safe-bottom))]">
         {phase === "incoming" && (
           <>
-            <button
-              type="button"
-              aria-label="Отклонить"
-              onClick={onDecline}
-              className="press flex size-16 items-center justify-center rounded-full bg-danger text-white"
-            >
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.7l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.1-.7-.28-.79-.73-1.68-1.36-2.66-1.85-.33-.16-.56-.51-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              aria-label="Принять"
-              onClick={onAccept}
-              className="press flex size-16 items-center justify-center rounded-full bg-emerald-500 text-white"
-            >
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.36 11.36 0 0 0 3.57.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z" />
-              </svg>
-            </button>
+            <RoundButton label="Отклонить" onClick={onDecline} className="bg-danger text-white">
+              <Handset down />
+            </RoundButton>
+            <RoundButton label="Принять" onClick={onAccept} className="call-pulse bg-emerald-500 text-white">
+              <Handset />
+            </RoundButton>
           </>
         )}
 
         {(phase === "calling" || phase === "connecting") && (
-          <button
-            type="button"
-            aria-label="Отменить звонок"
-            onClick={onEnd}
-            className="press flex size-16 items-center justify-center rounded-full bg-danger text-white"
-          >
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" style={{ transform: "rotate(135deg)" }}>
-              <path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.36 11.36 0 0 0 3.57.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z" />
-            </svg>
-          </button>
+          <RoundButton label="Отменить" onClick={onEnd} className="bg-danger text-white">
+            <Handset down />
+          </RoundButton>
         )}
 
         {phase === "active" && (
           <>
-            <button
-              type="button"
-              aria-label={muted ? "Включить микрофон" : "Выключить микрофон"}
+            <RoundButton
+              label={muted ? "Микрофон выкл." : "Микрофон"}
               onClick={onToggleMute}
-              className={`press flex size-16 items-center justify-center rounded-full ${
-                muted ? "bg-card text-ink" : "bg-white/15 text-white"
-              }`}
+              className={muted ? "bg-white text-[#101418]" : "bg-white/15 text-white"}
             >
-              {muted ? (
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="2" y1="2" x2="22" y2="22" />
-                  <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6" />
-                  <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
-                  <line x1="12" y1="19" x2="12" y2="22" />
-                </svg>
-              ) : (
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-                  <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
-                  <line x1="12" y1="19" x2="12" y2="22" />
-                </svg>
-              )}
-            </button>
-            <button
-              type="button"
-              aria-label="Завершить звонок"
-              onClick={onEnd}
-              className="press flex size-16 items-center justify-center rounded-full bg-danger text-white"
-            >
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" style={{ transform: "rotate(135deg)" }}>
-                <path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.36 11.36 0 0 0 3.57.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z" />
-              </svg>
-            </button>
+              <MicIcon off={muted} />
+            </RoundButton>
+            <RoundButton label="Завершить" onClick={onEnd} className="bg-danger text-white">
+              <Handset down />
+            </RoundButton>
           </>
+        )}
+
+        {phase === "ended" && (
+          <RoundButton label="Закрыть" onClick={onEnd} className="bg-white/15 text-white">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </RoundButton>
         )}
       </div>
     </div>
