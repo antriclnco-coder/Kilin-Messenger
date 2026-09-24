@@ -131,6 +131,48 @@ body {
   50% { transform: scale(1.06); opacity: 0.85; }
 }
 
+/* Экран звонка: всегда тёмный, как системная звонилка, в любой теме. */
+.call-screen {
+  /* Светлый ink внутри: аватар-заглушка (bg-ink/10 text-ink) иначе
+     тёмный на тёмном. */
+  --ink: #e6eaee;
+  background: radial-gradient(120% 70% at 50% 22%, #2b3b4b 0%, #141b23 55%, #0b0f13 100%);
+  color: #fff;
+}
+
+/* Волны от аватара, пока идёт вызов */
+.call-rings {
+  position: relative;
+}
+
+.call-rings::before,
+.call-rings::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid rgb(255 255 255 / 0.35);
+  animation: call-ring 2.4s ease-out infinite;
+  pointer-events: none;
+}
+
+.call-rings::after {
+  animation-delay: 1.2s;
+}
+
+@keyframes call-ring {
+  from { transform: scale(1); opacity: 0.9; }
+  to { transform: scale(1.7); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-pulse,
+  .call-rings::before,
+  .call-rings::after {
+    animation: none;
+  }
+}
+
 /* Текст ссылки */
 /* One class instead of the same six-line Tailwind string on every input. */
 .field {

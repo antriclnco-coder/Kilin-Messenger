@@ -7,19 +7,26 @@ import path from "node:path";
   Сигналинг звонков (WebRTC). Транспорт — опрос REST-роута /api/calls:
   Vercel serverless не держит WebSocket, поэтому offer/answer/ICE-кандидаты
   лежат в Redis с TTL (звонок без движения протухает сам) и забираются
-  клиентами раз в секунду-две.
+  клиентами раз в секунду.
 
   Ключи:
     call-chat:<chatId>        — состояние звонка в чате (offer/answer/status)
     call-user:<userId>        — указатель «в каком чате у меня звонок»
-    call-ice:<chatId>:<role>  — список ICE-кандидатов роли (from|to)
+    call-ice:<chatId>:<role>  — ICE-кандидаты, ждущие роль (from|to)
+    call-seen:<chatId>:<role> — когда роль последний раз опрашивала сервер
+
+  По call-seen видно, что собеседник пропал (закрыл вкладку, потерял сеть):
+  такой звонок завершается сам и не держит линию «занятой».
 */
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 const CALLS_FILE = path.join(DATA_DIR, "calls.json");
-const TTL_SECONDS = 120; // звонок целиком исчезает из Redis через 2 минуты тишины
+const TTL_SECONDS = 120; // звонок целиком исчезает через 2 минуты тишины
+const RING_MS = 45_000; // сколько звонит без ответа
+const STALE_MS = 25_000; // столько без опроса — сторона считается пропавшей
 
 export type CallRole = "from" | "to";
+export type Sdp = { type: string; sdp: string };
 
 export type CallState = {
   id: string;
@@ -27,40 +34,104 @@ export type CallState = {
   fromUserId: string;
   toUserId: string;
   status: "ringing" | "active" | "ended";
-  offer?: { type: string; sdp: string };
-  answer?: { type: string; sdp: string };
-  // Кто и когда закончил: to-стороне нужно понять «отклонили» или «сбросили».
+  // Номер переговоров: растёт, когда звонящий перезапускает соединение
+  // (сменилась сеть). Answer относится к offer с тем же номером.
+  rev: number;
+  offer?: Sdp;
+  answer?: Sdp;
+  // Кто закончил: звонящему нужно понять «отклонили» или «сбросили».
   endedBy?: CallRole;
+  // Звонок закрыт сервером, потому что одна из сторон пропала.
+  lost?: boolean;
   updatedAt: number;
 };
 
-// Локальный фолбэк для разработки без Redis.
-async function readLocalCalls(): Promise<Record<string, CallState>> {
-  try {
-    return JSON.parse(await readFile(CALLS_FILE, "utf8")) as Record<string, CallState>;
-  } catch {
-    return {};
+/* ----- Хранилище: Redis на Vercel, файл локально ----- */
+
+type LocalEntry = { v: unknown; exp: number };
+
+// Локальный фолбэк для разработки без Redis. Все операции идут по очереди:
+// параллельные запросы иначе затирают друг другу файл.
+let localQueue: Promise<unknown> = Promise.resolve();
+function withLocal<T>(fn: (store: Record<string, LocalEntry>) => T): Promise<T> {
+  const run = localQueue.then(async () => {
+    let store: Record<string, LocalEntry> = {};
+    try {
+      store = JSON.parse(await readFile(CALLS_FILE, "utf8")) as Record<string, LocalEntry>;
+    } catch {
+      // Файла нет — начинаем с пустого.
+    }
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(store)) {
+      if (!entry || typeof entry !== "object" || !("exp" in entry) || entry.exp <= now) delete store[key];
+    }
+    const result = fn(store);
+    await mkdir(DATA_DIR, { recursive: true });
+    await writeFile(CALLS_FILE + ".tmp", JSON.stringify(store));
+    await rename(CALLS_FILE + ".tmp", CALLS_FILE);
+    return result;
+  });
+  localQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function kvGet<T>(key: string): Promise<T | null> {
+  if (redisEnabled) {
+    try {
+      const raw = (await redisCommand(["GET", key])) as string | null;
+      return raw ? (JSON.parse(raw) as T) : null;
+    } catch {
+      return null;
+    }
   }
+  return withLocal((store) => (store[key]?.v as T | undefined) ?? null);
 }
 
-async function writeLocalCalls(calls: Record<string, CallState>): Promise<void> {
-  await mkdir(DATA_DIR, { recursive: true });
-  const tmp = CALLS_FILE + ".tmp";
-  await writeFile(tmp, JSON.stringify(calls, null, 2));
-  await rename(tmp, CALLS_FILE);
+async function kvSet(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+  if (redisEnabled) {
+    await redisCommand(["SET", key, JSON.stringify(value), "EX", String(ttlSeconds)]);
+    return;
+  }
+  await withLocal((store) => {
+    store[key] = { v: value, exp: Date.now() + ttlSeconds * 1000 };
+  });
 }
 
-async function redisSet(key: string, value: unknown, ttlSeconds?: number): Promise<void> {
-  const command = ttlSeconds
-    ? ["SET", key, JSON.stringify(value), "EX", String(ttlSeconds)]
-    : ["SET", key, JSON.stringify(value)];
-  await redisCommand(command);
+async function kvDel(keys: string[]): Promise<void> {
+  if (redisEnabled) {
+    try {
+      await redisCommand(["DEL", ...keys]);
+    } catch {
+      // Уже протухло — не страшно.
+    }
+    return;
+  }
+  await withLocal((store) => {
+    for (const key of keys) delete store[key];
+  });
 }
 
-async function redisGet<T>(key: string): Promise<T | null> {
-  const raw = (await redisCommand(["GET", key])) as string | null;
-  return raw ? (JSON.parse(raw) as T) : null;
+async function kvExpire(keys: string[], ttlSeconds: number): Promise<void> {
+  if (redisEnabled) {
+    try {
+      await redisCommand(keys.map((key) => ["EXPIRE", key, String(ttlSeconds)]));
+    } catch {
+      // Не критично: ключи пересоздадутся следующим действием.
+    }
+    return;
+  }
+  await withLocal((store) => {
+    for (const key of keys) if (store[key]) store[key].exp = Date.now() + ttlSeconds * 1000;
+  });
 }
+
+const chatKey = (chatId: string) => `call-chat:${chatId}`;
+const userKey = (userId: string) => `call-user:${userId}`;
+const iceKey = (chatId: string, role: CallRole) => `call-ice:${chatId}:${role}`;
+const seenKey = (chatId: string, role: CallRole) => `call-seen:${chatId}:${role}`;
+const other = (role: CallRole): CallRole => (role === "from" ? "to" : "from");
+
+/* ----- Состояние звонка ----- */
 
 // Участники чата по id: звонок можно звать только в личном чате.
 export async function chatMembers(chatId: string): Promise<string[] | null> {
@@ -70,150 +141,116 @@ export async function chatMembers(chatId: string): Promise<string[] | null> {
 }
 
 export async function getChatCall(chatId: string): Promise<CallState | null> {
-  if (redisEnabled) {
-    try {
-      return await redisGet<CallState>(`call-chat:${chatId}`);
-    } catch {
-      return null;
-    }
-  }
-  return (await readLocalCalls())[chatId] ?? null;
+  const call = await kvGet<CallState>(chatKey(chatId));
+  return call ? { ...call, rev: call.rev ?? 0 } : null;
 }
 
 async function setChatCall(call: CallState): Promise<void> {
-  if (redisEnabled) {
-    await redisSet(`call-chat:${call.chatId}`, call, TTL_SECONDS);
-    return;
-  }
-  const calls = await readLocalCalls();
-  calls[call.chatId] = call;
-  await writeLocalCalls(calls);
-}
-
-async function deleteChatCall(chatId: string): Promise<void> {
-  if (redisEnabled) {
-    try {
-      await redisCommand(["DEL", `call-chat:${chatId}`]);
-    } catch {
-      // Уже протухло — не страшно.
-    }
-    return;
-  }
-  const calls = await readLocalCalls();
-  delete calls[chatId];
-  await writeLocalCalls(calls);
+  await kvSet(chatKey(call.chatId), call, TTL_SECONDS);
 }
 
 // Звонок заканчивается, но клиенту нужно узнать финал, поэтому запись
-// «ended» живёт ещё 30 секунд и убирается следующим опросом.
-async function endChatCall(call: CallState, endedBy: CallRole): Promise<void> {
-  const ended: CallState = { ...call, status: "ended", endedBy, updatedAt: Date.now() };
-  if (redisEnabled) {
-    await redisSet(`call-chat:${call.chatId}`, ended, 30);
-    return;
-  }
-  const calls = await readLocalCalls();
-  calls[call.chatId] = ended;
-  await writeLocalCalls(calls);
-  setTimeout(() => {
-    void deleteChatCall(call.chatId);
-  }, 30_000);
+// «ended» живёт ещё 30 секунд. Указатели и кандидаты убираем сразу.
+async function endChatCall(call: CallState, endedBy: CallRole, lost = false): Promise<CallState> {
+  const ended: CallState = { ...call, status: "ended", endedBy, lost, updatedAt: Date.now() };
+  await kvSet(chatKey(call.chatId), ended, 30);
+  await clearCallKeys(call);
+  return ended;
 }
 
-// Указатели «у пользователя идёт звонок» — чтобы второй звонок в тот же
-// чат занял линию, а занятый абонент не ловил второй входящий.
-export async function setUserCall(userId: string, chatId: string | null): Promise<void> {
-  if (redisEnabled) {
-    if (chatId) {
-      await redisSet(`call-user:${userId}`, { chatId }, TTL_SECONDS);
-    } else {
-      try {
-        await redisCommand(["DEL", `call-user:${userId}`]);
-      } catch {
-        // Нет ключа — ок.
-      }
-    }
-    return;
-  }
-  const calls = await readLocalCalls();
-  const key = `user:${userId}`;
-  if (chatId) calls[key] = { ...calls[key], id: key, chatId, fromUserId: "", toUserId: "", status: "active" } as CallState;
-  else delete calls[key];
-  await writeLocalCalls(calls);
+async function clearCallKeys(call: CallState): Promise<void> {
+  const pointers = await Promise.all(
+    [call.fromUserId, call.toUserId].map((id) => kvGet<{ chatId: string }>(userKey(id))),
+  );
+  // Указатель мог уже смениться на новый звонок в другом чате — его не трогаем.
+  const ownPointers = [call.fromUserId, call.toUserId]
+    .filter((_, i) => pointers[i]?.chatId === call.chatId)
+    .map(userKey);
+  await kvDel([
+    ...ownPointers,
+    iceKey(call.chatId, "from"),
+    iceKey(call.chatId, "to"),
+    seenKey(call.chatId, "from"),
+    seenKey(call.chatId, "to"),
+  ]);
 }
 
 export async function getUserCallChat(userId: string): Promise<string | null> {
-  if (redisEnabled) {
-    try {
-      const value = await redisGet<{ chatId: string }>(`call-user:${userId}`);
-      return value?.chatId ?? null;
-    } catch {
-      return null;
-    }
-  }
-  const calls = await readLocalCalls();
-  return calls[`user:${userId}`]?.chatId ?? null;
+  return (await kvGet<{ chatId: string }>(userKey(userId)))?.chatId ?? null;
 }
 
-export async function pushIce(chatId: string, role: CallRole, candidate: unknown): Promise<void> {
-  const key = `call-ice:${chatId}:${role}`;
+// Сторона, которая должна опрашивать сервер, давно молчит?
+async function staleRole(call: CallState): Promise<CallRole | null> {
+  if (call.status === "ended") return null;
+  const roles: CallRole[] = call.status === "ringing" ? ["from"] : ["from", "to"];
+  const now = Date.now();
+  for (const role of roles) {
+    const seen = (await kvGet<number>(seenKey(call.chatId, role))) ?? call.updatedAt;
+    if (now - seen > STALE_MS) return role;
+  }
+  return null;
+}
+
+// Опрос стороны звонка: отмечаем «я на связи», продлеваем ключи и
+// закрываем звонок, если собеседник пропал.
+export async function heartbeat(call: CallState, role: CallRole): Promise<CallState> {
+  if (call.status === "ended") return call;
+  await kvSet(seenKey(call.chatId, role), Date.now(), TTL_SECONDS);
+  const stale = await staleRole(call);
+  if (stale) return endChatCall(call, stale, true);
+  await kvExpire(
+    [
+      chatKey(call.chatId),
+      iceKey(call.chatId, "from"),
+      iceKey(call.chatId, "to"),
+      seenKey(call.chatId, other(role)),
+      userKey(call.fromUserId),
+      userKey(call.toUserId),
+    ],
+    TTL_SECONDS,
+  );
+  return call;
+}
+
+// Кандидаты складываются для получателя и забираются им целиком.
+export async function pushIce(chatId: string, forRole: CallRole, candidate: unknown): Promise<void> {
+  const key = iceKey(chatId, forRole);
   if (redisEnabled) {
-    await redisCommand(["RPUSH", key, JSON.stringify(candidate)]);
-    await redisCommand(["EXPIRE", key, String(TTL_SECONDS)]);
+    await redisCommand([
+      ["RPUSH", key, JSON.stringify(candidate)],
+      ["EXPIRE", key, String(TTL_SECONDS)],
+    ]);
     return;
   }
-  const calls = await readLocalCalls();
-  const bucket = (calls[key]?.id ? (calls[key] as unknown as { ice: unknown[] }).ice : []) as unknown[];
-  bucket.push(candidate);
-  calls[key] = { ...(calls[key] ?? {}), id: "ice", chatId, fromUserId: "", toUserId: "", status: "active", ...({ ice: bucket } as object) } as CallState;
-  await writeLocalCalls(calls);
+  await withLocal((store) => {
+    const list = (store[key]?.v as unknown[] | undefined) ?? [];
+    store[key] = { v: [...list, candidate], exp: Date.now() + TTL_SECONDS * 1000 };
+  });
 }
 
 export async function drainIce(chatId: string, role: CallRole): Promise<unknown[]> {
-  const key = `call-ice:${chatId}:${role}`;
+  const key = iceKey(chatId, role);
   if (redisEnabled) {
     try {
-      const raw = (await redisCommand(["LRANGE", key, "0", "-1"])) as string[];
-      if (raw.length > 0) await redisCommand(["DEL", key]);
-      return raw.map((item) => JSON.parse(item));
+      // LPOP с количеством забирает и удаляет одной командой: между
+      // «прочитать» и «удалить» новый кандидат не потеряется.
+      const raw = (await redisCommand(["LPOP", key, "100"])) as string[] | null;
+      return (raw ?? []).map((item) => JSON.parse(item));
     } catch {
       return [];
     }
   }
-  const calls = await readLocalCalls();
-  const bucket = (calls[key] as unknown as { ice?: unknown[] } | undefined)?.ice ?? [];
-  if (bucket.length > 0) {
-    delete calls[key];
-    await writeLocalCalls(calls);
-  }
-  return bucket;
-}
-
-// Продление жизни ключей во время звонка: без этого Redis убивает состояние
-// через TTL_SECONDS, и длинный разговор теряет сигналинг.
-export async function touchCall(chatId: string, members: string[]): Promise<void> {
-  if (!redisEnabled) return;
-  try {
-    const command = [
-      ["EXPIRE", `call-chat:${chatId}`, String(TTL_SECONDS)],
-      ["EXPIRE", `call-ice:${chatId}:from`, String(TTL_SECONDS)],
-      ["EXPIRE", `call-ice:${chatId}:to`, String(TTL_SECONDS)],
-      ...members.map((id) => ["EXPIRE", `call-user:${id}`, String(TTL_SECONDS)]),
-    ];
-    await redisCommand(command);
-  } catch {
-    // Не критично: ключи пересоздадутся следующим действием.
-  }
-}
-
-function clearUserCalls(members: string[]): Promise<void>[] {
-  return members.map((memberId) => setUserCall(memberId, null));
+  return withLocal((store) => {
+    const list = (store[key]?.v as unknown[] | undefined) ?? [];
+    delete store[key];
+    return list;
+  });
 }
 
 export async function startCall(
   chatId: string,
   fromUserId: string,
-  offer: { type: string; sdp: string },
+  offer: Sdp,
 ): Promise<{ ok: true; call: CallState } | { ok: false; reason: string }> {
   const members = await chatMembers(chatId);
   if (!members || members.length !== 2 || !members.includes(fromUserId)) {
@@ -222,12 +259,18 @@ export async function startCall(
   const toUserId = members.find((id) => id !== fromUserId) as string;
 
   const existing = await getChatCall(chatId);
-  if (existing && existing.status === "active") {
-    return { ok: false, reason: "Линия занята" };
+  if (existing && existing.status !== "ended" && !(await staleRole(existing))) {
+    if (existing.status === "active") return { ok: false, reason: "Линия занята" };
+    if (Date.now() - existing.updatedAt < RING_MS) return { ok: false, reason: "Уже звоним" };
   }
-  // Прозвеневший и не отвеченный звонок можно перезвонить.
-  if (existing && existing.status === "ringing" && Date.now() - existing.updatedAt < 45_000) {
-    return { ok: false, reason: "Уже звоним" };
+
+  // Абонент разговаривает в другом чате — «занято», а не гудки в пустоту.
+  const busyChat = await getUserCallChat(toUserId);
+  if (busyChat && busyChat !== chatId) {
+    const busy = await getChatCall(busyChat);
+    if (busy && busy.status !== "ended" && !(await staleRole(busy))) {
+      return { ok: false, reason: "Абонент занят" };
+    }
   }
 
   const call: CallState = {
@@ -236,62 +279,77 @@ export async function startCall(
     fromUserId,
     toUserId,
     status: "ringing",
+    rev: 0,
     offer,
     updatedAt: Date.now(),
   };
+  // Хвосты прошлого звонка в этом чате новому не нужны.
+  await kvDel([iceKey(chatId, "from"), iceKey(chatId, "to"), seenKey(chatId, "to")]);
   await setChatCall(call);
   await Promise.all([
-    setUserCall(fromUserId, chatId),
-    setUserCall(toUserId, chatId),
+    kvSet(seenKey(chatId, "from"), Date.now(), TTL_SECONDS),
+    kvSet(userKey(fromUserId), { chatId }, TTL_SECONDS),
+    kvSet(userKey(toUserId), { chatId }, TTL_SECONDS),
   ]);
   return { ok: true, call };
 }
 
+// Ответ на первый offer (поднял трубку) или на перезапуск соединения.
 export async function answerCall(
   chatId: string,
   userId: string,
-  answer: { type: string; sdp: string },
+  answer: Sdp,
+  rev: number,
 ): Promise<{ ok: boolean; reason?: string }> {
   const call = await getChatCall(chatId);
-  if (!call || call.toUserId !== userId || call.status !== "ringing") {
-    return { ok: false, reason: "Звонок не найден" };
+  if (!call || call.toUserId !== userId || call.status === "ended") {
+    return { ok: false, reason: "Звонок уже завершён" };
+  }
+  if (call.status === "ringing" ? rev !== 0 : rev !== call.rev || call.answer) {
+    return { ok: false, reason: "Звонок уже принят" };
   }
   await setChatCall({ ...call, status: "active", answer, updatedAt: Date.now() });
+  await kvSet(seenKey(chatId, "to"), Date.now(), TTL_SECONDS);
   return { ok: true };
 }
 
-export async function endCall(
+// Звонящий перезапускает соединение (ICE restart) новым offer.
+export async function reofferCall(
   chatId: string,
   userId: string,
-): Promise<{ ok: boolean; members?: string[] }> {
+  offer: Sdp,
+): Promise<{ ok: true; rev: number } | { ok: false }> {
   const call = await getChatCall(chatId);
-  if (!call || (call.fromUserId !== userId && call.toUserId !== userId)) {
-    return { ok: false };
-  }
-  const members = [call.fromUserId, call.toUserId];
-  if (call.status !== "ended") {
-    await endChatCall(call, userId === call.fromUserId ? "from" : "to");
-  } else {
-    // Вторая сторона уже попрощалась — прибираем полностью.
-    await deleteChatCall(chatId);
-    await Promise.all(clearUserCalls(members));
-  }
-  return { ok: true, members };
+  if (!call || call.fromUserId !== userId || call.status !== "active") return { ok: false };
+  const rev = call.rev + 1;
+  await setChatCall({ ...call, rev, offer, answer: undefined, updatedAt: Date.now() });
+  return { ok: true, rev };
 }
 
+export async function endCall(chatId: string, userId: string): Promise<{ ok: boolean }> {
+  const call = await getChatCall(chatId);
+  if (!call || (call.fromUserId !== userId && call.toUserId !== userId)) return { ok: false };
+  if (call.status !== "ended") await endChatCall(call, userId === call.fromUserId ? "from" : "to");
+  return { ok: true };
+}
+
+// Отклонить можно только ещё звонящий вызов: иначе второе устройство
+// по таймауту сбросило бы разговор, принятый на первом.
 export async function declineCall(chatId: string, userId: string): Promise<{ ok: boolean }> {
   const call = await getChatCall(chatId);
-  if (!call || call.toUserId !== userId) return { ok: false };
+  if (!call || call.toUserId !== userId || call.status !== "ringing") return { ok: false };
   await endChatCall(call, "to");
-  await setUserCall(userId, null);
   return { ok: true };
 }
 
-// Прозвенел без ответа — звонящему даём снять трубку, чтобы не ждать 30 секунд.
-export async function cancelCall(chatId: string, userId: string): Promise<{ ok: boolean }> {
+// Звонящий снял вызов до ответа. Собеседник видит «ended», а не пустоту,
+// и сразу перестаёт звонить.
+export async function cancelCall(
+  chatId: string,
+  userId: string,
+): Promise<{ ok: true; toUserId: string } | { ok: false }> {
   const call = await getChatCall(chatId);
   if (!call || call.fromUserId !== userId || call.status !== "ringing") return { ok: false };
-  await deleteChatCall(chatId);
-  await Promise.all(clearUserCalls([call.fromUserId, call.toUserId]));
-  return { ok: true };
+  await endChatCall(call, "from");
+  return { ok: true, toUserId: call.toUserId };
 }

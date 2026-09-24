@@ -10,15 +10,18 @@ import { GroupInfoPopup } from "@/components/group-info";
 import { SettingsPopup } from "@/components/settings-popup";
 import { VoiceMessage } from "@/components/voice-message";
 import { VerifiedBadge } from "@/components/verified";
-import { playChime, primeAudio, vibrate } from "@/lib/notify";
+import { playCallTone, playChime, primeAudio, vibrate } from "@/lib/notify";
 import { subscribeToPush } from "@/lib/push-client";
 import {
-  acceptCallSession,
+  createCallSession,
+  loadIceServers,
   pollSignal,
   sendSignal,
-  startCallSession,
   type CallPhase,
+  type CallQuality,
   type CallSession,
+  type CallSignal,
+  type Sdp,
 } from "@/lib/call-client";
 import { CallOverlay } from "@/components/call-overlay";
 import { displayName, isSupportUsername } from "@/lib/support";
@@ -919,32 +922,59 @@ export default function ChatClient({ me }: { me: Me }) {
   }
 
   // ----- Звонки (WebRTC) -----
-  const [callPhase, setCallPhase] = useState<CallPhase>("idle");
-  const [callChatId, setCallChatId] = useState<string | null>(null);
+  const [callPhase, setCallPhaseState] = useState<CallPhase>("idle");
+  const [callChatId, setCallChatIdState] = useState<string | null>(null);
   const [callMuted, setCallMuted] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
   const [callNote, setCallNote] = useState<string | null>(null);
+  const [callQuality, setCallQuality] = useState<CallQuality>("good");
+  const [callMinimized, setCallMinimized] = useState(false);
   const callSessionRef = useRef<CallSession | null>(null);
-  const incomingOfferRef = useRef<{ type: string; sdp: string } | null>(null);
+  const incomingRef = useRef<{ offer: Sdp; rev: number } | null>(null);
+  // Фаза и чат звонка живут и в ref: колбэки WebRTC и опрос читают их
+  // сразу, не дожидаясь перерисовки.
   const callPhaseRef = useRef<CallPhase>("idle");
   const callChatIdRef = useRef<string | null>(null);
-  const ringIntervalRef = useRef<number | null>(null);
-  const callTimerRef = useRef<number | null>(null);
-  const connectingSinceRef = useRef<number>(0);
-  const iceRestartedRef = useRef(false);
+  const callRoleRef = useRef<"from" | "to" | null>(null);
   const activeCallIdRef = useRef<string | null>(null);
+  // Номер переговоров: у звонящего — его последнего offer, у принимающего —
+  // последнего offer, на который он ответил.
+  const callRevRef = useRef(0);
+  // С какого момента нет связи (0 — связь есть или ещё не нужна).
+  const troubleSinceRef = useRef(0);
+  const lastRestartRef = useRef(0);
+  const connectedOnceRef = useRef(false);
+  const missingCallRef = useRef(0);
+  const callTimeoutsRef = useRef<number[]>([]);
+  const stopToneRef = useRef<(() => void) | null>(null);
+  const callTimerRef = useRef<number | null>(null);
 
-  // Зеркала состояния для колбэков вне рендера.
-  useEffect(() => {
-    callPhaseRef.current = callPhase;
-    callChatIdRef.current = callChatId;
-  }, [callPhase, callChatId]);
+  const setCallPhase = (phase: CallPhase) => {
+    callPhaseRef.current = phase;
+    setCallPhaseState(phase);
+  };
+  const setCallChatId = (chatId: string | null) => {
+    callChatIdRef.current = chatId;
+    setCallChatIdState(chatId);
+  };
 
-  const stopRing = () => {
-    if (ringIntervalRef.current) {
-      clearInterval(ringIntervalRef.current);
-      ringIntervalRef.current = null;
-    }
+  const stopTone = () => {
+    stopToneRef.current?.();
+    stopToneRef.current = null;
+  };
+  const startTone = (kind: "ring" | "ringback") => {
+    stopTone();
+    stopToneRef.current = playCallTone(kind);
+  };
+
+  // Таймауты звонка («не отвечает», «пропущенный»). Копим, чтобы сброс
+  // убирал их все: иначе таймер прошлого звонка обрывал следующий.
+  const callLater = (fn: () => void, ms: number) => {
+    callTimeoutsRef.current.push(window.setTimeout(fn, ms));
+  };
+  const clearCallTimeouts = () => {
+    callTimeoutsRef.current.forEach((id) => clearTimeout(id));
+    callTimeoutsRef.current = [];
   };
 
   const stopCallTimer = () => {
@@ -954,74 +984,173 @@ export default function ChatClient({ me }: { me: Me }) {
     }
   };
 
-  // Полный сброс: закрыть WebRTC, остановить гудки и таймеры.
+  // Полный сброс: закрыть WebRTC, остановить звуки и таймеры.
   function teardownCall() {
     callSessionRef.current?.cleanup();
     callSessionRef.current = null;
-    incomingOfferRef.current = null;
-    stopRing();
+    incomingRef.current = null;
+    callRoleRef.current = null;
+    activeCallIdRef.current = null;
+    callRevRef.current = 0;
+    troubleSinceRef.current = 0;
+    lastRestartRef.current = 0;
+    connectedOnceRef.current = false;
+    missingCallRef.current = 0;
+    stopTone();
     stopCallTimer();
+    clearCallTimeouts();
     setCallMuted(false);
     setCallSeconds(0);
-    setCallNote(null);
+    setCallQuality("good");
+    setCallMinimized(false);
   }
 
-  function finishCall() {
+  // Закончить звонок. С причиной экран ещё пару секунд показывает её,
+  // а не просто исчезает.
+  function finishCall(note?: string) {
     teardownCall();
-    setCallPhase("idle");
-    setCallChatId(null);
+    if (!note) {
+      setCallNote(null);
+      setCallPhase("idle");
+      setCallChatId(null);
+      return;
+    }
+    setCallNote(note);
+    setCallPhase("ended");
+    callLater(() => {
+      if (callPhaseRef.current !== "ended") return;
+      setCallNote(null);
+      setCallPhase("idle");
+      setCallChatId(null);
+    }, 3000);
   }
 
-  // Собеседник подключился по media — соединение установлено.
-  function watchConnection(chatId: string) {
-    const pc = callSessionRef.current?.pc;
-    if (!pc) return;
-    connectingSinceRef.current = Date.now();
-    iceRestartedRef.current = false;
+  // Состояние WebRTC-соединения: первое «connected» запускает разговор,
+  // обрыв включает «Восстанавливаем связь…» и переподключение.
+  function watchPeer(pc: RTCPeerConnection) {
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
-        stopRing();
-        setCallPhase("active");
-        setCallNote(null);
-        setCallSeconds(0);
-        stopCallTimer();
-        callTimerRef.current = window.setInterval(
-          () => setCallSeconds((s) => s + 1),
-          1000,
-        );
-      } else if (pc.connectionState === "failed") {
-        if (callPhaseRef.current !== "idle") {
-          setCallNote("Не удалось соединиться — проверьте интернет");
-          void sendSignal({ action: "end", chatId });
-          finishCall();
+        troubleSinceRef.current = 0;
+        setCallQuality("good");
+        if (!connectedOnceRef.current) {
+          connectedOnceRef.current = true;
+          stopTone();
+          setCallPhase("active");
+          setCallSeconds(0);
+          stopCallTimer();
+          callTimerRef.current = window.setInterval(() => setCallSeconds((s) => s + 1), 1000);
         }
-      } else if (pc.connectionState === "closed") {
-        if (callPhaseRef.current !== "idle") {
-          void sendSignal({ action: "end", chatId });
-          finishCall();
-        }
+      } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+        if (!troubleSinceRef.current) troubleSinceRef.current = Date.now();
+        if (connectedOnceRef.current) setCallQuality("lost");
       }
     };
+  }
+
+  // Ответ ушёл собеседнику — отсчёт «ждём соединения» идёт с этого момента,
+  // а не с набора номера (иначе поздно взятая трубка сразу обрывалась).
+  // Перезапуски во время первого соединения окно не продлевают.
+  function beginConnecting() {
+    if (connectedOnceRef.current) return;
+    if (!troubleSinceRef.current) troubleSinceRef.current = Date.now();
+    if (callPhaseRef.current !== "connecting") setCallPhase("connecting");
+  }
+
+  // Звонящий перезапускает ICE: сменилась сеть или соединение не поднялось.
+  async function restartConnection(chatId: string, session: CallSession) {
+    lastRestartRef.current = Date.now();
+    try {
+      const offer = await session.makeOffer(true);
+      if (callSessionRef.current !== session) return;
+      const result = await sendSignal({ action: "reoffer", chatId, sdp: offer });
+      if (result.ok && typeof result.data.rev === "number") {
+        callRevRef.current = result.data.rev;
+        session.resumeTrickle();
+      }
+    } catch {
+      // Следующая попытка — через несколько секунд.
+    }
+  }
+
+  // Сторож соединения, вызывается каждым тиком опроса.
+  function superviseConnection(chatId: string, session: CallSession) {
+    const since = troubleSinceRef.current;
+    const phase = callPhaseRef.current;
+    if (!since || (phase !== "connecting" && phase !== "active")) return;
+    const elapsed = Date.now() - since;
+    if (elapsed > 30_000) {
+      void sendSignal({ action: "end", chatId });
+      finishCall(connectedOnceRef.current ? "Связь потеряна" : "Не удалось соединиться — проверьте интернет");
+      return;
+    }
+    // Перезапуск делает только звонящий, чтобы обе стороны не слали offer
+    // одновременно. После обрыва — почти сразу, при первом соединении —
+    // если за 10 секунд не поднялось.
+    const wait = connectedOnceRef.current ? 2_500 : 10_000;
+    if (callRoleRef.current === "from" && elapsed > wait && Date.now() - lastRestartRef.current > 8_000) {
+      void restartConnection(chatId, session);
+    }
+  }
+
+  function endedNote(call: NonNullable<CallSignal["call"]>, phase: CallPhase): string {
+    if (call.lost) return "Связь потеряна";
+    if (phase === "calling") return call.endedBy === "to" ? "Звонок отклонён" : "Звонок завершён";
+    if (phase === "incoming") return "Пропущенный звонок";
+    return "Звонок завершён";
+  }
+
+  function receiveIncomingCall(call: NonNullable<CallSignal["call"]>) {
+    if (!call.offer) return;
+    teardownCall();
+    incomingRef.current = { offer: call.offer, rev: call.rev };
+    activeCallIdRef.current = call.id;
+    callRoleRef.current = "to";
+    setCallNote(null);
+    setCallChatId(call.chatId);
+    setCallPhase("incoming");
+    startTone("ring");
+    vibrate();
+    // Не взяли трубку за 45 секунд — снимаем вызов сами.
+    callLater(() => {
+      if (callPhaseRef.current !== "incoming") return;
+      void sendSignal({ action: "decline", chatId: call.chatId });
+      finishCall("Пропущенный звонок");
+    }, 45_000);
   }
 
   // Поднять трубку у принимающего.
   async function acceptIncomingCall() {
     const chatId = callChatIdRef.current;
-    const offer = incomingOfferRef.current;
-    if (!chatId || !offer) return;
-    stopRing();
+    const incoming = incomingRef.current;
+    if (!chatId || !incoming || callPhaseRef.current !== "incoming") return;
+    stopTone();
+    clearCallTimeouts();
     setCallPhase("connecting");
     try {
-      const session = await acceptCallSession(offer, chatId, (candidate) => {
-        void sendSignal({ action: "ice", chatId, role: "to", candidate: candidate.toJSON() });
+      const session = await createCallSession((candidate) => {
+        void sendSignal({ action: "ice", chatId, candidate: candidate.toJSON() });
       });
+      // Пока ждали микрофон, звонок могли сбросить.
+      if ((callPhaseRef.current as CallPhase) !== "connecting" || callChatIdRef.current !== chatId) {
+        session.cleanup();
+        return;
+      }
       callSessionRef.current = session;
-      activeCallIdRef.current = null;
-      watchConnection(chatId);
-    } catch {
-      setCallNote("Не удалось подключить микрофон");
+      watchPeer(session.pc);
+      const answer = await session.acceptOffer(incoming.offer);
+      if (callSessionRef.current !== session) return;
+      const result = await sendSignal({ action: "answer", chatId, sdp: answer, rev: incoming.rev });
+      if (callSessionRef.current !== session) return;
+      if (!result.ok) {
+        finishCall(result.data.error ?? "Звонок уже завершён");
+        return;
+      }
+      callRevRef.current = incoming.rev;
+      session.resumeTrickle();
+      beginConnecting();
+    } catch (err) {
       void sendSignal({ action: "decline", chatId });
-      finishCall();
+      finishCall(err instanceof Error ? err.message : "Не удалось принять звонок");
     }
   }
 
@@ -1033,44 +1162,57 @@ export default function ChatClient({ me }: { me: Me }) {
 
   // Позвонить в текущий чат (кнопка в шапке).
   async function startOutgoingCall() {
-    if (callPhaseRef.current !== "idle" || !currentChat) return;
+    const phase = callPhaseRef.current;
+    if ((phase !== "idle" && phase !== "ended") || !currentChat) return;
+    const chatId = currentChat.id;
+    teardownCall();
     setCallNote(null);
+    setCallChatId(chatId);
+    callRoleRef.current = "from";
     setCallPhase("calling");
-    setCallChatId(currentChat.id);
     try {
-      const session = await startCallSession(currentChat.id, (candidate) => {
-        void sendSignal({
-          action: "ice",
-          chatId: currentChat.id,
-          role: "from",
-          candidate: candidate.toJSON(),
-        });
+      const session = await createCallSession((candidate) => {
+        void sendSignal({ action: "ice", chatId, candidate: candidate.toJSON() });
       });
+      if (callPhaseRef.current !== "calling" || callChatIdRef.current !== chatId) {
+        session.cleanup();
+        return;
+      }
       callSessionRef.current = session;
-      activeCallIdRef.current = null; // id придёт из сигналинга
-      watchConnection(currentChat.id);
-      // Через 45 секунд без ответа — отмена.
-      window.setTimeout(() => {
-        if (callPhaseRef.current === "calling") {
-          void sendSignal({ action: "cancel", chatId: currentChat.id });
-          finishCall();
-        }
+      watchPeer(session.pc);
+      const offer = await session.makeOffer();
+      if (callSessionRef.current !== session) return;
+      const result = await sendSignal({ action: "start", chatId, sdp: offer });
+      if (callSessionRef.current !== session) {
+        // Сбросили, пока звонок создавался, — снимаем его на сервере.
+        if (result.ok) void sendSignal({ action: "cancel", chatId });
+        return;
+      }
+      if (!result.ok || !result.data.call) {
+        finishCall(result.data.error ?? "Не удалось позвонить");
+        return;
+      }
+      activeCallIdRef.current = result.data.call.id;
+      callRevRef.current = 0;
+      session.resumeTrickle();
+      startTone("ringback");
+      callLater(() => {
+        if (callPhaseRef.current !== "calling") return;
+        void sendSignal({ action: "cancel", chatId });
+        finishCall("Не отвечает");
       }, 45_000);
     } catch (err) {
-      setCallNote(err instanceof Error ? err.message : "Не удалось позвонить");
-      finishCall();
+      finishCall(err instanceof Error ? err.message : "Не удалось позвонить");
     }
   }
 
-  // Сброс со стороны звонящего или завершение активного разговора.
+  // Сброс со стороны звонящего или завершение разговора.
   function hangUpCall() {
     const chatId = callChatIdRef.current;
-    if (chatId) {
-      // Пока гудки — снимаем вызов, после соединения — завершаем.
-      void sendSignal({
-        action: callPhaseRef.current === "calling" ? "cancel" : "end",
-        chatId,
-      });
+    const phase = callPhaseRef.current;
+    if (chatId && phase !== "idle" && phase !== "ended") {
+      // Пока гудки — снимаем вызов, после ответа — завершаем.
+      void sendSignal({ action: phase === "calling" ? "cancel" : "end", chatId });
     }
     finishCall();
   }
@@ -1081,89 +1223,88 @@ export default function ChatClient({ me }: { me: Me }) {
     callSessionRef.current?.setMuted(next);
   }
 
-  // Универсальный поллинг сигналинга. Не в звонке — ловим входящий (медленно),
-  // в звонке — answer/ICE/финал (быстро).
+  // Список STUN/TURN заранее: к нажатию «Позвонить» он уже в кэше.
   useEffect(() => {
+    void loadIceServers();
+  }, []);
+
+  // Универсальный опрос сигналинга. Не в звонке — ловим входящий (раз в
+  // 2 секунды), в звонке — answer, кандидаты, перезапуски и финал (раз в секунду).
+  useEffect(() => {
+    if (callPhase === "ended") return;
     let alive = true;
+    let busy = false;
     const tick = async () => {
-      if (!alive) return;
-      const phase = callPhaseRef.current;
-      const chatId = callChatIdRef.current;
+      // Медленный ответ сервера не должен наслаивать опросы друг на друга.
+      if (!alive || busy) return;
+      busy = true;
       try {
+        const phase = callPhaseRef.current;
+        const chatId = callChatIdRef.current;
         const signal = await pollSignal(phase === "idle" ? null : chatId);
-        if (!alive) return;
+        if (!alive || callPhaseRef.current !== phase || callChatIdRef.current !== chatId) return;
         const call = signal.call;
 
         if (phase === "idle") {
-          // Входящий звонок, пока мы свободны.
           if (call && call.role === "to" && call.status === "ringing" && call.offer) {
-            incomingOfferRef.current = call.offer;
-            setCallChatId(call.chatId);
-            setCallPhase("incoming");
-            setCallSeconds(0);
-            vibrate();
-            // Не взяли трубку за 45 секунд — сами снимаем состояние.
-            window.setTimeout(() => {
-              if (callPhaseRef.current === "incoming") {
-                void sendSignal({ action: "decline", chatId: call.chatId });
-                finishCall();
-              }
-            }, 45_000);
+            receiveIncomingCall(call);
           }
           return;
         }
+        if (!chatId || !activeCallIdRef.current) return;
 
-        if (!call || !chatId) return;
-        // Чужой/устаревший звонок не должен ронять текущее окно.
-        if (activeCallIdRef.current && call.id !== activeCallIdRef.current) return;
-        if (!activeCallIdRef.current) activeCallIdRef.current = call.id;
-        const session = callSessionRef.current;
+        // Звонка нет или он уже другой: запись удалили или она протухла.
+        // Три ответа подряд — не случайность.
+        if (!call || call.id !== activeCallIdRef.current) {
+          missingCallRef.current += 1;
+          if (missingCallRef.current >= 3) finishCall(phase === "incoming" ? "Пропущенный звонок" : "Звонок завершён");
+          return;
+        }
+        missingCallRef.current = 0;
 
-        // ICE-кандидаты от собеседника (ранние — в очередь до remote description).
-        if (session) {
-          for (const candidate of signal.ice) {
-            await session.applyCandidate(candidate).catch(() => undefined);
-          }
+        if (call.status === "ended") {
+          finishCall(endedNote(call, phase));
+          return;
+        }
+        if (phase === "incoming") {
+          // Трубку взяли на другом устройстве этого же аккаунта.
+          if (call.status === "active") finishCall("Принят на другом устройстве");
+          return;
         }
 
-        // Звонящему привезли answer: применяем и достаём кандидатов из очереди.
+        const session = callSessionRef.current;
+        if (!session) return;
+        for (const candidate of signal.ice) {
+          await session.applyCandidate(candidate).catch(() => undefined);
+        }
+
+        // Звонящему пришёл answer на последний offer.
         if (
           call.role === "from" &&
           call.answer &&
-          session &&
+          call.rev === callRevRef.current &&
           session.pc.signalingState === "have-local-offer"
         ) {
-          await session.pc.setRemoteDescription(new RTCSessionDescription(call.answer as RTCSessionDescriptionInit));
-          await session.flushPendingCandidates();
-          stopRing();
-          setCallPhase("connecting");
+          await session.applyAnswer(call.answer);
+          beginConnecting();
         }
 
-        // Собеседник сбросил/отклонил/вышел из сети.
-        if (call.status === "ended") {
-          if (call.role === "from" && call.endedBy === "to") setCallNote("Звонок отклонён");
-          finishCall();
-          return;
+        // Звонящий перезапустил соединение — отвечаем на новый offer.
+        if (call.role === "to" && call.status === "active" && call.offer && call.rev > callRevRef.current) {
+          callRevRef.current = call.rev;
+          const answer = await session.acceptOffer(call.offer);
+          const result = await sendSignal({ action: "answer", chatId, sdp: answer, rev: call.rev });
+          if (result.ok) session.resumeTrickle();
         }
 
-        // Зависли на «Соединении…»: через 12 секунд перезапускаем ICE,
-        // через 25 — честно сдаёмся, чтобы не висеть вечно.
-        if (callPhaseRef.current === "connecting" && session) {
-          const elapsed = Date.now() - connectingSinceRef.current;
-          if (elapsed > 25_000) {
-            setCallNote("Не удалось соединиться — проверьте интернет");
-            void sendSignal({ action: "end", chatId });
-            finishCall();
-          } else if (elapsed > 12_000 && !iceRestartedRef.current) {
-            iceRestartedRef.current = true;
-            session.pc.restartIce();
-          }
-        }
+        superviseConnection(chatId, session);
       } catch {
         // Сеть мигнула — следующий тик повторит.
+      } finally {
+        busy = false;
       }
     };
-    const interval = window.setInterval(() => void tick(), callPhase === "idle" ? 3000 : 1000);
+    const interval = window.setInterval(() => void tick(), callPhase === "idle" ? 2000 : 1000);
     return () => {
       alive = false;
       clearInterval(interval);
@@ -1171,19 +1312,42 @@ export default function ChatClient({ me }: { me: Me }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callPhase]);
 
+  // Качество связи во время разговора: задержка и потери пакетов за 2 секунды.
+  useEffect(() => {
+    if (callPhase !== "active") return;
+    let previous = { lost: 0, received: 0 };
+    const interval = window.setInterval(async () => {
+      const session = callSessionRef.current;
+      if (!session || troubleSinceRef.current) return;
+      try {
+        const stats = await session.readStats();
+        const lost = stats.lost - previous.lost;
+        const received = stats.received - previous.received;
+        previous = { lost: stats.lost, received: stats.received };
+        const lossRate = lost + received > 0 ? lost / (lost + received) : 1;
+        const weak = (stats.rtt ?? 0) > 0.45 || lossRate > 0.08;
+        if (!troubleSinceRef.current) setCallQuality(weak ? "weak" : "good");
+      } catch {
+        // Статистика недоступна — оставляем как есть.
+      }
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [callPhase]);
+
   // Ушли со страницы во время звонка — закрываем микрофон и линию.
   useEffect(() => {
     return () => {
       const chatId = callChatIdRef.current;
-      if (chatId && callPhaseRef.current !== "idle") {
-        void sendSignal({ action: "end", chatId });
+      const phase = callPhaseRef.current;
+      if (chatId && phase !== "idle" && phase !== "ended") {
+        void sendSignal({ action: phase === "calling" ? "cancel" : "end", chatId });
       }
       callSessionRef.current?.cleanup();
-      stopRing();
-      stopCallTimer();
+      stopToneRef.current?.();
+      callTimeoutsRef.current.forEach((id) => clearTimeout(id));
+      if (callTimerRef.current) clearInterval(callTimerRef.current);
     };
   }, []);
-
 
   // ----- Голосовые сообщения -----
   const [recording, setRecording] = useState(false);
@@ -1618,10 +1782,14 @@ export default function ChatClient({ me }: { me: Me }) {
             muted={callMuted}
             seconds={callSeconds}
             note={callNote}
+            quality={callQuality}
+            minimized={callMinimized}
             onToggleMute={toggleCallMute}
             onAccept={() => void acceptIncomingCall()}
             onDecline={declineIncomingCall}
             onEnd={hangUpCall}
+            onMinimize={() => setCallMinimized(true)}
+            onExpand={() => setCallMinimized(false)}
           />
         );
       })()}

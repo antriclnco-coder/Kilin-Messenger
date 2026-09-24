@@ -4,30 +4,21 @@
   WebRTC-сторона звонков: peer connection, микрофон и обмен сигналингом
   через /api/calls. Компонент звонка только рисует UI, вся логика — здесь.
 
+  Сигналинг — опрос раз в секунду, поэтому offer и answer отправляются
+  вместе с уже собранными ICE-кандидатами (ждём сбор до 1,2 с): собеседнику
+  не нужно ловить их по одному. Опоздавшие кандидаты досылаются отдельно,
+  но только когда звонок уже есть на сервере — раньше им некуда лечь.
+
   Аудио-обработка микрофона включена вся: эхоподавление, шумодав и
-  авторегуляция усиления — это даёт «как в телефоне» без ручных настроек.
-  Для пробития симметричных NAT (мобильные операторы) добавлен публичный
-  TURN openrelay — STUN alone часто не хватает сотовым сетям.
+  авторегуляция усиления — «как в телефоне» без ручных настроек.
 */
 
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
-  {
-    // Публичный бесплатный TURN openrelay: адреса менялись, держим оба варианта.
-    urls: [
-      "turn:standard.relay.metered.ca:80",
-      "turn:standard.relay.metered.ca:443",
-      "turn:standard.relay.metered.ca:443?transport=tcp",
-      "turn:openrelay.metered.ca:80",
-      "turn:openrelay.metered.ca:443",
-      "turn:openrelay.metered.ca:443?transport=tcp",
-    ],
-    username: "openrelayproject",
-    credential: "openrelayproject",
-  },
-];
+export type Sdp = { type: string; sdp: string };
 
-export type CallPhase = "idle" | "calling" | "incoming" | "connecting" | "active";
+export type CallPhase = "idle" | "calling" | "incoming" | "connecting" | "active" | "ended";
+
+// good — всё хорошо, weak — потери или большая задержка, lost — связь пропала.
+export type CallQuality = "good" | "weak" | "lost";
 
 export type CallSignal = {
   call: {
@@ -35,34 +26,54 @@ export type CallSignal = {
     chatId: string;
     status: "ringing" | "active" | "ended";
     role: "from" | "to";
+    rev: number;
     endedBy: "from" | "to" | null;
-    offer: { type: string; sdp: string } | null;
-    answer: { type: string; sdp: string } | null;
+    lost: boolean;
+    offer: Sdp | null;
+    answer: Sdp | null;
   } | null;
   ice: RTCIceCandidateInit[];
 };
 
-async function getMicStream(): Promise<MediaStream> {
-  return navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-    video: false,
-  });
+const GATHER_MS = 1200;
+const FALLBACK_ICE: RTCIceServer[] = [
+  { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
+];
+
+let iceServers: { servers: RTCIceServer[]; until: number } | null = null;
+
+// Список STUN/TURN с сервера (там же временные логины TURN). Кэшируем
+// на 10 минут, чтобы звонок не ждал лишний запрос.
+export async function loadIceServers(): Promise<RTCIceServer[]> {
+  if (iceServers && iceServers.until > Date.now()) return iceServers.servers;
+  try {
+    const response = await fetch("/api/calls/ice-servers", { cache: "no-store" });
+    const data = (await response.json()) as { iceServers?: RTCIceServer[] };
+    if (response.ok && data.iceServers?.length) {
+      iceServers = { servers: data.iceServers, until: Date.now() + 10 * 60_000 };
+      return data.iceServers;
+    }
+  } catch {
+    // Нет сети — попробуем хотя бы STUN.
+  }
+  return FALLBACK_ICE;
 }
 
-function createPeer(
-  onIce: (candidate: RTCIceCandidate) => void,
-  onRemoteStream: (stream: MediaStream) => void,
-): RTCPeerConnection {
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-  pc.onicecandidate = (event) => {
-    if (event.candidate) onIce(event.candidate);
-  };
-  pc.ontrack = (event) => onRemoteStream(event.streams[0]);
-  return pc;
+async function getMicStream(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Браузер не даёт доступ к микрофону");
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : "";
+    throw new Error(
+      name === "NotAllowedError" ? "Нет доступа к микрофону — разрешите его в настройках" : "Не удалось включить микрофон",
+    );
+  }
 }
 
 // Один аудиоэлемент на соединение — гасим его при cleanup.
@@ -71,12 +82,12 @@ let remoteAudio: HTMLAudioElement | null = null;
 function playRemote(stream: MediaStream): void {
   if (!remoteAudio) {
     remoteAudio = new Audio();
+    remoteAudio.setAttribute("playsinline", "");
   }
   remoteAudio.srcObject = stream;
   remoteAudio.autoplay = true;
   void remoteAudio.play().catch(() => {
-    // Автоплей заблокирован — после тапа по «принять» жест уже был,
-    // но на всякий случай повторяем на следующем касании.
+    // Автоплей заблокирован — повторяем на следующем касании.
     const resume = () => void remoteAudio?.play().catch(() => undefined);
     window.addEventListener("pointerdown", resume, { once: true });
   });
@@ -89,127 +100,164 @@ function stopRemoteAudio(): void {
   }
 }
 
+// Ждём, пока браузер соберёт кандидатов, но не дольше limit: мёртвый
+// TURN-сервер иначе держал бы звонок на десятки секунд. Появился
+// relay-кандидат — дальше ждать незачем: через TURN соединится всегда.
+function waitForGathering(pc: RTCPeerConnection, limit: number): Promise<void> {
+  return new Promise((resolve) => {
+    let relayTimer = 0;
+    const done = () => {
+      clearTimeout(timer);
+      clearTimeout(relayTimer);
+      pc.removeEventListener("icegatheringstatechange", check);
+      pc.removeEventListener("icecandidate", onCandidate);
+      resolve();
+    };
+    const check = () => {
+      if (pc.iceGatheringState === "complete") done();
+    };
+    const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+      if (event.candidate?.type === "relay" && !relayTimer) relayTimer = window.setTimeout(done, 300);
+    };
+    const timer = window.setTimeout(done, limit);
+    pc.addEventListener("icegatheringstatechange", check);
+    pc.addEventListener("icecandidate", onCandidate);
+    // Состояние могло смениться до подписки.
+    window.setTimeout(check, 0);
+  });
+}
+
+export type CallStats = { rtt: number | null; lost: number; received: number };
+
 export type CallSession = {
   pc: RTCPeerConnection;
-  localStream: MediaStream;
   cleanup: () => void;
   setMuted: (muted: boolean) => void;
-  // Кандидаты, пришедшие раньше remote description: WebRTC их отбрасывает,
-  // поэтому копим и применяем после setRemoteDescription.
+  // Кандидат собеседника. Пришедшие раньше remote description WebRTC
+  // отбрасывает, поэтому они копятся до setRemoteDescription.
   applyCandidate: (candidate: RTCIceCandidateInit) => Promise<void>;
-  flushPendingCandidates: () => Promise<void>;
+  // Offer с собранными кандидатами; iceRestart — переподключение.
+  makeOffer: (iceRestart?: boolean) => Promise<Sdp>;
+  // Принять offer собеседника и вернуть answer.
+  acceptOffer: (offer: Sdp) => Promise<Sdp>;
+  applyAnswer: (answer: Sdp) => Promise<void>;
+  // Описание дошло до сервера — можно досылать опоздавших кандидатов.
+  resumeTrickle: () => void;
+  readStats: () => Promise<CallStats>;
 };
 
-function makeCandidateQueue(pc: RTCPeerConnection) {
-  const pending: RTCIceCandidateInit[] = [];
-  const applyCandidate = async (candidate: RTCIceCandidateInit) => {
-    if (!pc.remoteDescription) {
-      pending.push(candidate);
-      return;
-    }
-    await pc.addIceCandidate(new RTCIceCandidate(candidate));
+export async function createCallSession(
+  onIce: (candidate: RTCIceCandidate) => void,
+): Promise<CallSession> {
+  const [stream, servers] = await Promise.all([getMicStream(), loadIceServers()]);
+  const pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: "max-bundle" });
+  stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
+
+  let trickle = false;
+  let held: RTCIceCandidate[] = [];
+  pc.onicecandidate = (event) => {
+    if (!event.candidate) return;
+    if (trickle) onIce(event.candidate);
+    else held.push(event.candidate);
   };
-  const flushPendingCandidates = async () => {
+  pc.ontrack = (event) => playRemote(event.streams[0] ?? new MediaStream([event.track]));
+
+  const pending: RTCIceCandidateInit[] = [];
+  const flushPending = async () => {
     while (pending.length > 0) {
       const candidate = pending.shift() as RTCIceCandidateInit;
-      await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => undefined);
+      await pc.addIceCandidate(candidate).catch(() => undefined);
     }
   };
-  return { pending, applyCandidate, flushPendingCandidates };
-}
 
-// Инициатор: звоним в чат.
-export async function startCallSession(
-  chatId: string,
-  onIce: (candidate: RTCIceCandidate) => void,
-): Promise<CallSession> {
-  const stream = await getMicStream();
-  const pc = createPeer(onIce, playRemote);
-  stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
-
-  const offer = await pc.createOffer({ offerToReceiveAudio: true });
-  await pc.setLocalDescription(offer);
-
-  const queue = makeCandidateQueue(pc);
-
-  const response = await fetch("/api/calls", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "start", chatId, sdp: offer, role: "from" }),
-  });
-  if (!response.ok) {
-    stream.getTracks().forEach((track) => track.stop());
-    pc.close();
-    const data = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(data.error ?? "Не удалось позвонить");
-  }
+  // Локальное описание со всем, что успели собрать. Собранные до этого
+  // кандидаты уже внутри SDP, отдельно их слать не нужно.
+  const snapshot = async (): Promise<Sdp> => {
+    await waitForGathering(pc, GATHER_MS);
+    const description = pc.localDescription as RTCSessionDescription;
+    held = [];
+    return { type: description.type, sdp: description.sdp };
+  };
 
   return {
     pc,
-    localStream: stream,
-    setMuted: (muted) => stream.getAudioTracks().forEach((t) => (t.enabled = !muted)),
+    setMuted: (muted) => stream.getAudioTracks().forEach((track) => (track.enabled = !muted)),
     cleanup: () => {
       stream.getTracks().forEach((track) => track.stop());
+      pc.onconnectionstatechange = null;
       pc.close();
       stopRemoteAudio();
     },
-    applyCandidate: queue.applyCandidate,
-    flushPendingCandidates: queue.flushPendingCandidates,
+    applyCandidate: async (candidate) => {
+      if (!pc.remoteDescription) {
+        pending.push(candidate);
+        return;
+      }
+      await pc.addIceCandidate(candidate);
+    },
+    makeOffer: async (iceRestart = false) => {
+      trickle = false;
+      await pc.setLocalDescription(await pc.createOffer({ iceRestart }));
+      return snapshot();
+    },
+    acceptOffer: async (offer) => {
+      trickle = false;
+      await pc.setRemoteDescription(offer as RTCSessionDescriptionInit);
+      await flushPending();
+      await pc.setLocalDescription(await pc.createAnswer());
+      return snapshot();
+    },
+    applyAnswer: async (answer) => {
+      await pc.setRemoteDescription(answer as RTCSessionDescriptionInit);
+      await flushPending();
+    },
+    resumeTrickle: () => {
+      trickle = true;
+      held.forEach(onIce);
+      held = [];
+    },
+    readStats: async () => {
+      const stats = await pc.getStats();
+      const result: CallStats = { rtt: null, lost: 0, received: 0 };
+      stats.forEach((report) => {
+        if (
+          report.type === "candidate-pair" &&
+          report.state === "succeeded" &&
+          report.nominated &&
+          typeof report.currentRoundTripTime === "number"
+        ) {
+          result.rtt = report.currentRoundTripTime;
+        }
+        if (report.type === "inbound-rtp" && report.kind === "audio") {
+          result.lost += report.packetsLost ?? 0;
+          result.received += report.packetsReceived ?? 0;
+        }
+      });
+      return result;
+    },
   };
 }
 
-// Принимающий: поднял трубку.
-export async function acceptCallSession(
-  offer: { type: string; sdp: string },
-  chatId: string,
-  onIce: (candidate: RTCIceCandidate) => void,
-): Promise<CallSession> {
-  const stream = await getMicStream();
-  const pc = createPeer(onIce, playRemote);
-  stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
+type SignalResult = { ok: boolean; data: { error?: string; rev?: number; call?: { id: string } } };
 
-  const queue = makeCandidateQueue(pc);
-  await pc.setRemoteDescription(new RTCSessionDescription(offer as RTCSessionDescriptionInit));
-  await queue.flushPendingCandidates();
-  const answer = await pc.createAnswer();
-  await pc.setLocalDescription(answer);
-
-  const response = await fetch("/api/calls", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "answer", chatId, sdp: answer, role: "to" }),
-  });
-  if (!response.ok) {
-    stream.getTracks().forEach((track) => track.stop());
-    pc.close();
-    throw new Error("Не удалось принять звонок");
+export async function sendSignal(body: Record<string, unknown>): Promise<SignalResult> {
+  try {
+    const response = await fetch("/api/calls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { ok: response.ok, data: await response.json().catch(() => ({})) };
+  } catch {
+    return { ok: false, data: { error: "Нет соединения с сервером" } };
   }
-
-  return {
-    pc,
-    localStream: stream,
-    setMuted: (muted) => stream.getAudioTracks().forEach((t) => (t.enabled = !muted)),
-    cleanup: () => {
-      stream.getTracks().forEach((track) => track.stop());
-      pc.close();
-      stopRemoteAudio();
-    },
-    applyCandidate: queue.applyCandidate,
-    flushPendingCandidates: queue.flushPendingCandidates,
-  };
 }
 
-export async function sendSignal(body: Record<string, unknown>): Promise<void> {
-  await fetch("/api/calls", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
-
+// Ошибка сети — исключение: «звонка нет» и «не дозвонились до сервера»
+// для клиента разные вещи.
 export async function pollSignal(chatId: string | null): Promise<CallSignal> {
   const url = chatId ? `/api/calls?chatId=${encodeURIComponent(chatId)}` : "/api/calls";
   const response = await fetch(url, { cache: "no-store" });
-  if (!response.ok) return { call: null, ice: [] };
+  if (!response.ok) throw new Error(`calls ${response.status}`);
   return (await response.json()) as CallSignal;
 }

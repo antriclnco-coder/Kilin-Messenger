@@ -30,6 +30,8 @@ self.addEventListener("push", (event) => {
       badge: "/icon-192.png",
       tag: payload.tag || "kilin-message",
       renotify: true,
+      requireInteraction: payload.kind === "call",
+      vibrate: payload.kind === "call" ? [300, 200, 300, 200, 300] : undefined,
       data: { chatId: payload.chatId },
     }),
   );

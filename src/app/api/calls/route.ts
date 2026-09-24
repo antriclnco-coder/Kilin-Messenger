@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { after } from "next/server";
 import { getUserFromRequest } from "@/lib/auth";
 import {
   answerCall,
@@ -8,42 +8,44 @@ import {
   endCall,
   getChatCall,
   getUserCallChat,
+  heartbeat,
   pushIce,
+  reofferCall,
   startCall,
-  touchCall,
   type CallRole,
+  type Sdp,
 } from "@/lib/call-store";
+import { pushToUser } from "@/lib/push";
 
-// Опрос состояния звонка: что происходит в моём чате + мои ICE-кандидаты.
+// Опрос состояния звонка: что происходит в моём чате + ICE-кандидаты для меня.
 export async function GET(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) return Response.json({ error: "Требуется вход" }, { status: 401 });
 
   const url = new URL(request.url);
-  // Явный chatId — для активного звонка; без него ищем входящий.
+  // Явный chatId — для текущего звонка; без него ищем входящий.
   const chatId = url.searchParams.get("chatId") ?? (await getUserCallChat(user.id));
   if (!chatId) return Response.json({ call: null, ice: [] });
 
-  const call = await getChatCall(chatId);
+  let call = await getChatCall(chatId);
   if (!call || (call.fromUserId !== user.id && call.toUserId !== user.id)) {
     return Response.json({ call: null, ice: [] });
   }
 
   const role: CallRole = call.fromUserId === user.id ? "from" : "to";
-  // Активный/звонящий линк продлеваем, пока стороны опрашивают.
-  if (call.status === "active" || call.status === "ringing") {
-    void touchCall(chatId, [call.fromUserId, call.toUserId]);
-  }
-  // Каждый тянет кандидаты, отложенные для его роли.
-  const ice = await drainIce(chatId, role);
+  call = await heartbeat(call, role);
+  // Пока принимающий не поднял трубку, его кандидаты ждут на сервере:
+  // сессии, чтобы их применить, у него ещё нет.
+  const ice = call.status === "ringing" && role === "to" ? [] : await drainIce(chatId, role);
   return Response.json({
     call: {
       id: call.id,
       chatId: call.chatId,
       status: call.status,
       role,
+      rev: call.rev,
       endedBy: call.endedBy ?? null,
+      lost: call.lost ?? false,
       offer: role === "to" ? (call.offer ?? null) : null,
       answer: role === "from" ? (call.answer ?? null) : null,
     },
@@ -52,15 +54,14 @@ export async function GET(request: Request) {
 }
 
 type Body = {
-  action?: "start" | "answer" | "decline" | "cancel" | "end" | "ice";
+  action?: "start" | "answer" | "reoffer" | "decline" | "cancel" | "end" | "ice";
   chatId?: string;
-  sdp?: { type: string; sdp: string };
+  sdp?: Sdp;
+  rev?: number;
   candidate?: unknown;
-  role?: CallRole; // роль отправителя: его кандидаты едут противоположной стороне
 };
 
 export async function POST(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) return Response.json({ error: "Требуется вход" }, { status: 401 });
 
@@ -70,38 +71,72 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
-  if (!body.chatId || !body.action) {
+  const chatId = body.chatId;
+  if (!chatId || !body.action) {
     return Response.json({ error: "Нужны action и chatId" }, { status: 400 });
   }
+  const callerName = user.username ? `@${user.username}` : "Kilin";
 
   switch (body.action) {
     case "start": {
       if (!body.sdp) return Response.json({ error: "Нужен offer" }, { status: 400 });
-      const result = await startCall(body.chatId, user.id, body.sdp);
+      const result = await startCall(chatId, user.id, body.sdp);
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });
-      return Response.json({ ok: true, call: { id: result.call.id, chatId: body.chatId } });
+      // Приложение у собеседника может быть свёрнуто: зовём push-уведомлением.
+      after(() =>
+        pushToUser(result.call.toUserId, {
+          title: callerName,
+          body: "📞 Входящий звонок",
+          chatId,
+          tag: `call-${chatId}`,
+          kind: "call",
+        }).catch(() => undefined),
+      );
+      return Response.json({ ok: true, call: { id: result.call.id, chatId } });
     }
     case "answer": {
       if (!body.sdp) return Response.json({ error: "Нужен answer" }, { status: 400 });
-      const result = await answerCall(body.chatId, user.id, body.sdp);
+      const result = await answerCall(chatId, user.id, body.sdp, body.rev ?? 0);
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });
       return Response.json({ ok: true });
     }
+    case "reoffer": {
+      if (!body.sdp) return Response.json({ error: "Нужен offer" }, { status: 400 });
+      const result = await reofferCall(chatId, user.id, body.sdp);
+      if (!result.ok) return Response.json({ error: "Звонок не найден" }, { status: 409 });
+      return Response.json({ ok: true, rev: result.rev });
+    }
     case "decline": {
-      await declineCall(body.chatId, user.id);
+      await declineCall(chatId, user.id);
       return Response.json({ ok: true });
     }
     case "cancel": {
-      await cancelCall(body.chatId, user.id);
+      const result = await cancelCall(chatId, user.id);
+      if (result.ok) {
+        // Тем же tag заменяем «Входящий звонок» в шторке уведомлений.
+        after(() =>
+          pushToUser(result.toUserId, {
+            title: callerName,
+            body: "Пропущенный звонок",
+            chatId,
+            tag: `call-${chatId}`,
+          }).catch(() => undefined),
+        );
+      }
       return Response.json({ ok: true });
     }
     case "end": {
-      await endCall(body.chatId, user.id);
+      await endCall(chatId, user.id);
       return Response.json({ ok: true });
     }
     case "ice": {
-      const senderRole: CallRole = body.role === "to" ? "to" : "from";
-      await pushIce(body.chatId, senderRole === "from" ? "to" : "from", body.candidate);
+      // Кандидат уходит собеседнику. Роль берём из звонка, а не из запроса:
+      // посторонний не подсунет кандидатов в чужой разговор.
+      const call = await getChatCall(chatId);
+      if (!call || call.status === "ended" || (call.fromUserId !== user.id && call.toUserId !== user.id)) {
+        return Response.json({ error: "Звонок не найден" }, { status: 409 });
+      }
+      await pushIce(chatId, call.fromUserId === user.id ? "to" : "from", body.candidate);
       return Response.json({ ok: true });
     }
     default:
