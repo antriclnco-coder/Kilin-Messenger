@@ -1,6 +1,6 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { loadDb, saveDb, type User } from "./db";
+import { loadDb, markSeen, saveDb, transaction, type User } from "./db";
 import {
   isAvatarColor,
   isAvatarDataUrl,
@@ -27,7 +27,7 @@ async function hashPassword(password: string, salt: string): Promise<string> {
   return derived.toString("hex");
 }
 
-export async function createUser(
+export const createUser = transaction(async function createUser(
   email: string,
   password: string,
 ): Promise<User | null> {
@@ -53,7 +53,7 @@ export async function createUser(
   db.users.push(user);
   await saveDb(db);
   return user;
-}
+});
 
 export async function verifyUser(
   email: string,
@@ -72,7 +72,7 @@ export async function verifyUser(
   return user;
 }
 
-export async function createSession(userId: string): Promise<string> {
+export const createSession = transaction(async function createSession(userId: string): Promise<string> {
   const db = await loadDb();
   const token = randomBytes(32).toString("hex");
   db.sessions.push({ token, userId, createdAt: Date.now() });
@@ -82,13 +82,13 @@ export async function createSession(userId: string): Promise<string> {
   );
   await saveDb(db);
   return token;
-}
+});
 
-export async function destroySession(token: string): Promise<void> {
+export const destroySession = transaction(async function destroySession(token: string): Promise<void> {
   const db = await loadDb();
   db.sessions = db.sessions.filter((s) => s.token !== token);
   await saveDb(db);
-}
+});
 
 export async function getUserBySessionToken(
   token: string | undefined,
@@ -112,16 +112,14 @@ export async function getUserFromRequest(request: Request): Promise<User | null>
   return getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
 }
 
+// «Был в сети» пишется мимо базы: это самая частая отметка (каждый опрос),
+// и перезапись всего JSON ради неё затирала бы параллельные изменения.
 export async function touchLastSeen(userId: string): Promise<void> {
-  const db = await loadDb();
-  const user = db.users.find((u) => u.id === userId);
-  if (!user) return;
-  user.lastSeenAt = Date.now();
-  await saveDb(db);
+  await markSeen(userId);
 }
 
 // Обновление профиля. Не переданные поля остаются прежними.
-export async function updateProfile(
+export const updateProfile = transaction(async function updateProfile(
   userId: string,
   patch: {
     bio?: string;
@@ -168,7 +166,7 @@ export async function updateProfile(
 
   await saveDb(db);
   return { ok: true, user };
-}
+});
 
 export async function getUserByUsername(username: string): Promise<User | null> {
   const normalized = username.trim().toLowerCase();
@@ -176,7 +174,7 @@ export async function getUserByUsername(username: string): Promise<User | null> 
   return db.users.find((u) => u.username === normalized) ?? null;
 }
 
-export async function setUserUsername(
+export const setUserUsername = transaction(async function setUserUsername(
   userId: string,
   username: string,
 ): Promise<{ ok: true; user: User } | { ok: false; reason: string }> {
@@ -200,7 +198,7 @@ export async function setUserUsername(
   user.username = normalized;
   await saveDb(db);
   return { ok: true, user };
-}
+});
 
 export async function isUsernameAvailable(username: string): Promise<boolean> {
   const normalized = username.trim().toLowerCase();

@@ -8,6 +8,7 @@
 */
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PauseIcon, PlayIcon } from "@/components/icons";
 
 const BAR_COUNT = 36;
 
@@ -140,14 +141,9 @@ export function VoiceMessage({ src, own }: { src: string; own: boolean }) {
         }`}
       >
         {playing ? (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-            <rect x="6" y="4" width="4" height="16" rx="1.2" />
-            <rect x="14" y="4" width="4" height="16" rx="1.2" />
-          </svg>
+          <PauseIcon size={15} strokeWidth={1.5} />
         ) : (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M8 5.5v13l11-6.5z" />
-          </svg>
+          <PlayIcon size={15} strokeWidth={1.5} />
         )}
       </button>
 

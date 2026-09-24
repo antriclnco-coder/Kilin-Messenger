@@ -1,9 +1,7 @@
-import { cookies } from "next/headers";
 import { touchLastSeen, getUserFromRequest } from "@/lib/auth";
 import { createDm, createGroup, listChats } from "@/lib/chat-store";
 
 export async function GET(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });
@@ -14,7 +12,6 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });

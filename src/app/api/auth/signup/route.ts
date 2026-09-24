@@ -5,6 +5,7 @@ import {
   SESSION_COOKIE,
   SESSION_TTL_MS,
 } from "@/lib/auth";
+import { clientIp, hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD = 8;
@@ -32,6 +33,10 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+
+  // Массовая регистрация: не больше 5 аккаунтов в час с одного адреса.
+  const verdict = await hitRateLimit(`signup:ip:${clientIp(request)}`, 5, 60 * 60);
+  if (!verdict.ok) return tooManyAttempts(verdict.retryAfter);
 
   const user = await createUser(email, password);
   if (!user) {

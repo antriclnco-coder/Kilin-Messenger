@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { EyeIcon, EyeOffIcon } from "@/components/icons";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD = 8;
@@ -20,6 +21,7 @@ export function AuthForm() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [jokeShown, setJokeShown] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const errorId = useId();
@@ -136,11 +138,12 @@ export function AuthForm() {
           className="field"
         />
 
+        <div className="relative">
         <input
           id="password"
           ref={passwordRef}
           name="password"
-          type="password"
+          type={showPassword ? "text" : "password"}
           autoComplete={mode === "signup" ? "new-password" : "current-password"}
           value={password}
           onChange={(event) => {
@@ -152,7 +155,20 @@ export function AuthForm() {
           aria-describedby={error ? errorId : undefined}
           placeholder="Пароль"
           className="field"
+          style={{ paddingRight: "3.25rem" }}
         />
+        {/* Показать пароль: на телефоне опечатку в скрытом поле не видно */}
+        <button
+          type="button"
+          onClick={() => setShowPassword((v) => !v)}
+          aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
+          aria-pressed={showPassword}
+          aria-controls="password"
+          className="press absolute right-2 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+        >
+          {showPassword ? <EyeOffIcon size={20} /> : <EyeIcon size={20} />}
+        </button>
+        </div>
 
         <div className="h-5">
           {error && (

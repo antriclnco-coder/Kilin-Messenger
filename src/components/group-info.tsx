@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Avatar } from "@/components/avatar";
+import { BellIcon, BellOffIcon, LogoutIcon } from "@/components/icons";
 import type { ChatInfo } from "@/lib/chat-store";
 
 const MAX_GROUP_AVATAR_BYTES = 300_000;
@@ -331,9 +332,14 @@ export function GroupInfoPopup({ chatId, onClose, onUpdated, onLeft }: Props) {
                 type="button"
                 onClick={() => void act({ action: info.muted ? "unmute" : "mute" })}
                 disabled={busy}
-                className="w-full rounded-[10px] px-2 py-2 text-left text-[0.85rem] hover:bg-ink/5"
+                className="flex w-full items-center gap-2.5 rounded-[10px] px-2 py-2 text-left text-[0.85rem] hover:bg-ink/5"
               >
-                {info.muted ? "🔔 Включить уведомления" : "🔕 Отключить уведомления"}
+                {info.muted ? (
+                  <BellIcon size={18} className="text-ink-muted" />
+                ) : (
+                  <BellOffIcon size={18} className="text-ink-muted" />
+                )}
+                {info.muted ? "Включить уведомления" : "Отключить уведомления"}
               </button>
               {confirmLeave ? (
                 <div className="mt-1 flex gap-1">
@@ -357,8 +363,9 @@ export function GroupInfoPopup({ chatId, onClose, onUpdated, onLeft }: Props) {
                 <button
                   type="button"
                   onClick={() => setConfirmLeave(true)}
-                  className="w-full rounded-[10px] px-2 py-2 text-left text-[0.85rem] text-danger hover:bg-danger/8"
+                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2 py-2 text-left text-[0.85rem] text-danger hover:bg-danger/8"
                 >
+                  <LogoutIcon size={18} />
                   Покинуть группу
                 </button>
               )}

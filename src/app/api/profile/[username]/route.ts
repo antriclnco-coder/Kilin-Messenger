@@ -1,4 +1,3 @@
-import { cookies } from "next/headers";
 import { getUserByUsername, getUserFromRequest } from "@/lib/auth";
 import { isOnline } from "@/lib/chat-store";
 
@@ -8,7 +7,6 @@ export async function GET(
   { params }: { params: Promise<{ username: string }> },
 ) {
   const { username } = await params;
-  const cookieStore = await cookies();
   const me = await getUserFromRequest(request);
   if (!me) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });

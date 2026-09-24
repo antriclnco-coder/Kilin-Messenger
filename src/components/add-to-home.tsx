@@ -10,6 +10,7 @@
 */
 
 import { useEffect, useState } from "react";
+import { CloseIcon, PlusSquareIcon, ShareIcon } from "@/components/icons";
 
 const STORAGE_KEY = "kilin:add-to-home";
 
@@ -110,9 +111,7 @@ export function AddToHomePrompt() {
             onClick={dismiss}
             className="press -mr-1 -mt-1 flex size-7 shrink-0 items-center justify-center rounded-full bg-ink/8 text-ink-muted hover:text-ink"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-              <path d="M18 6L6 18M6 6l12 12" />
-            </svg>
+            <CloseIcon size={15} strokeWidth={2.2} />
           </button>
         </div>
 
@@ -124,11 +123,7 @@ export function AddToHomePrompt() {
             <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[0.9rem] leading-snug">
               Нажми
               {/* Иконка «Поделиться» из тулбара Safari */}
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink" aria-label="Поделиться">
-                <path d="M12 3v12" />
-                <path d="M8 6.5L12 3l4 3.5" />
-                <path d="M6 10H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-1" />
-              </svg>
+              <ShareIcon size={18} className="shrink-0 text-blue" />
               <span className="font-medium">«Поделиться»</span> внизу в Safari
             </span>
           </li>
@@ -139,10 +134,7 @@ export function AddToHomePrompt() {
             <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[0.9rem] leading-snug">
               Выбери
               {/* Иконка пункта «На экран „Домой“» — квадрат с плюсом */}
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink" aria-label="На экран Домой">
-                <rect x="4" y="4" width="16" height="16" rx="4" />
-                <path d="M12 8.5v7M8.5 12h7" />
-              </svg>
+              <PlusSquareIcon size={18} className="shrink-0 text-ink" />
               <span className="font-medium">«На экран „Домой“»</span>
             </span>
           </li>

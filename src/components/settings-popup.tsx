@@ -9,15 +9,16 @@
 */
 
 import { useEffect, useState } from "react";
+import { AutoThemeIcon, MoonIcon, SunIcon } from "@/components/icons";
 
 type ThemeChoice = "system" | "light" | "dark";
 
 const STORAGE_KEY = "kilin:theme";
 
-const THEME_LABELS: { value: ThemeChoice; label: string; hint: string }[] = [
-  { value: "system", label: "Системная", hint: "как в устройстве" },
-  { value: "light", label: "Светлая", hint: "всегда светлая" },
-  { value: "dark", label: "Тёмная", hint: "всегда тёмная" },
+const THEME_LABELS: { value: ThemeChoice; label: string; hint: string; Icon: typeof SunIcon }[] = [
+  { value: "system", label: "Системная", hint: "как в устройстве", Icon: AutoThemeIcon },
+  { value: "light", label: "Светлая", hint: "всегда светлая", Icon: SunIcon },
+  { value: "dark", label: "Тёмная", hint: "всегда тёмная", Icon: MoonIcon },
 ];
 
 function applyTheme(choice: ThemeChoice) {
@@ -89,13 +90,15 @@ export function SettingsPopup({ onClose }: { onClose: () => void }) {
           {THEME_LABELS.map((option) => (
             <button
               key={option.value}
+              aria-pressed={choice === option.value}
               onClick={() => select(option.value)}
-              className={`press rounded-[12px] px-2 py-2.5 text-center transition-colors ${
+              className={`press flex flex-col items-center justify-start rounded-[12px] px-2 py-2.5 text-center transition-colors ${
                 choice === option.value
                   ? "bg-btn text-white"
                   : "bg-ink/5 text-ink hover:bg-ink/8"
               }`}
             >
+              <option.Icon size={22} className="mb-1.5" />
               <span className="block text-[0.85rem] font-medium">{option.label}</span>
               <span
                 className={`mt-0.5 block text-[0.65rem] ${

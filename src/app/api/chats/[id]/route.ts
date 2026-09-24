@@ -1,4 +1,3 @@
-import { cookies } from "next/headers";
 import { getUserFromRequest } from "@/lib/auth";
 import {
   addGroupMembers,
@@ -14,7 +13,6 @@ type Ctx = { params: Promise<{ id: string }> };
 
 // Информация о чате: для группы — название, аватар, участники, админы.
 export async function GET(request: Request, ctx: Ctx) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });
@@ -30,7 +28,6 @@ export async function GET(request: Request, ctx: Ctx) {
 
 // Действия над чатом: мьют, участники, админы, название/аватар, выход.
 export async function POST(request: Request, ctx: Ctx) {
-  const cookieStore = await cookies();
   const user = await getUserFromRequest(request);
   if (!user) {
     return Response.json({ error: "Требуется вход" }, { status: 401 });

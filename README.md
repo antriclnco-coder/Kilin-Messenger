@@ -1,29 +1,43 @@
 # Kilin Messenger (beta)
 
-Next.js 16 (App Router, Turbopack) + TypeScript + Tailwind 4.
+Веб-мессенджер: личные чаты и группы, фото, видео, голосовые, реакции,
+ответы и пересылка, аудиозвонки (WebRTC), push-уведомления и установка
+на экран «Домой». Next.js 16 (App Router) + TypeScript + Tailwind 4.
 
-The app renders a blank white page. `src/app/page.tsx` returns `null` — that is
-where the page goes.
-
-## Commands
-
-```bash
-npm run dev
-```
+## Команды
 
 ```bash
-npm run build
+npm run dev     # разработка
+npm run build   # сборка
+npm run lint    # ESLint
+./start.sh      # запуск на своём сервере: сайт + Telegram-бот поддержки
 ```
 
-```bash
-npm run lint
-```
+Тестов пока нет.
 
-There is no test runner yet.
+## Где что лежит
 
-## Layout
+- `src/app/chat/chat-client.tsx` — весь интерфейс чата.
+- `src/app/api/*` — API: вход, чаты, сообщения, звонки, push, бот.
+- `src/lib/db.ts` — хранилище: Upstash Redis, если заданы
+  `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`, иначе файл
+  `.data/db.json`. Всё, что меняет базу, идёт через `transaction()`.
+- `src/lib/chat-store.ts`, `auth.ts`, `call-store.ts`, `push.ts` — логика.
+- `src/lib/rate-limit.ts` — ограничение попыток входа и регистрации.
+- `src/components/icons.tsx` — все иконки интерфейса, один скруглённый
+  контурный стиль. Новую иконку добавляйте сюда, а не инлайном в компонент.
+- `src/components/illustrations.tsx` — иллюстрации пустых состояний.
+- `bot/bot.mjs` — Telegram-бот поддержки.
+- `skills/` — правила дизайна; их читают при любой работе с интерфейсом.
 
-- `src/app/layout.tsx` — root layout and page metadata.
-- `src/app/page.tsx` — returns `null`.
-- `src/app/globals.css` — white background, black text. That is all of it.
-- `skills/` — design skills. See `CLAUDE.md`; they are read on any UI work.
+## Переменные окружения
+
+| Переменная | Зачем |
+|---|---|
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | база в Redis (обязательно на Vercel) |
+| `BOT_TOKEN`, `BOT_ADMIN_ID`, `BOT_SECRET` | бот поддержки; `start.sh` кладёт их в `.env` |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | push-уведомления (без них ключи создаются в `.data/`) |
+| `METERED_*`, `CLOUDFLARE_TURN_*` или `TURN_*` | TURN-сервер для звонков через мобильные сети (`src/lib/turn.ts`) |
+
+Секреты в репозиторий не коммитятся: только `.env` на сервере или
+переменные окружения на хостинге.
