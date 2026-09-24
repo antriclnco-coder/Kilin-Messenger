@@ -1,0 +1,855 @@
+import { randomBytes } from "node:crypto";
+import { loadDb, saveDb, type Attachment, type Chat, type Db, type Message, type User } from "./db";
+import {
+  AVATAR_COLORS,
+  isAvatarColor,
+  isAvatarDataUrl,
+  isAvatarEmoji,
+  isAvatarGradientIndex,
+} from "./palette";
+import { SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
+
+export const MAX_MESSAGE_LENGTH = 1000;
+const ONLINE_WINDOW_MS = 60_000; // «в сети», если активен за последнюю минуту
+const REPLY_SNIPPET_LENGTH = 120;
+const MAX_IMAGE_BYTES = 1_500_000; // лимит data-URL фото после сжатия
+const MAX_VIDEO_BYTES = 6_000_000; // лимит data-URL видео
+const MAX_AUDIO_BYTES = 1_500_000; // голосовое: opus/aac ~1.5 МБ хватает на пару минут
+
+// Ограниченный набор реакций: ничего нельзя передать мимо списка.
+const ALLOWED_EMOJI = new Set(["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉"]);
+
+// Проверка вложения: только image/video data-URL в разумном лимите.
+function validateAttachment(
+  a: unknown,
+): { ok: true; value: Attachment } | { ok: false; reason: string } | { ok: true; value: null } {
+  if (a === null || a === undefined) return { ok: true, value: null };
+  if (typeof a !== "object") return { ok: false, reason: "Некорректное вложение" };
+  const { kind, dataUrl, name } = a as Record<string, unknown>;
+  if (kind !== "image" && kind !== "video" && kind !== "audio") {
+    return { ok: false, reason: "Только фото, видео или голосовое" };
+  }
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith(`data:${kind}/`)) {
+    return { ok: false, reason: "Некорректный файл" };
+  }
+  const limit =
+    kind === "image" ? MAX_IMAGE_BYTES : kind === "video" ? MAX_VIDEO_BYTES : MAX_AUDIO_BYTES;
+  if (dataUrl.length > limit) {
+    return {
+      ok: false,
+      reason:
+        kind === "image"
+          ? "Фото слишком большое"
+          : kind === "video"
+            ? "Видео больше 4 МБ"
+            : "Голосовое слишком длинное",
+    };
+  }
+  return {
+    ok: true,
+    value: { kind, dataUrl, name: typeof name === "string" ? name.slice(0, 120) : "файл" },
+  };
+}
+
+export function isAllowedEmoji(emoji: string): boolean {
+  return ALLOWED_EMOJI.has(emoji);
+}
+
+export function isOnline(lastSeenAt: number): boolean {
+  return Date.now() - lastSeenAt < ONLINE_WINDOW_MS;
+}
+
+export type ReactionSummary = { emoji: string; count: number; mine: boolean };
+
+export type ChatSummary = {
+  id: string;
+  kind: "dm" | "group";
+  name: string; // username собеседника или название группы
+  online: boolean;
+  lastSeenAt: number | null;
+  avatar: string | null; // аватарка чата (data-URL): фото собеседника или группы
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+  membersCount: number;
+  muted: boolean; // уведомления этого чата выключены для текущего пользователя
+  typing: string[]; // usernames тех, кто печатает прямо сейчас
+  lastMessage: { text: string; timestamp: number; isOwn: boolean } | null;
+  unread: number;
+};
+
+export type ChatMessageView = {
+  id: string;
+  text: string;
+  timestamp: number;
+  sender: string;
+  senderAvatar: string | null; // аватар отправителя — в группах у каждого свой
+  senderEmoji: string | null;
+  senderColor: string | null;
+  senderGradient: number | null;
+  isOwn: boolean;
+  read: boolean;
+  reactions: ReactionSummary[];
+  reply: { id: string; sender: string; text: string } | null;
+  attachment: Attachment | null;
+  edited: boolean;
+  forwardedFrom: string | null; // username автора оригинала у пересланных
+};
+
+function dmChatId(a: string, b: string): string {
+  return `dm:${[a, b].sort().join(":")}`;
+}
+
+function otherMembers(chat: Chat, userId: string): string[] {
+  return chat.members.filter((id) => id !== userId);
+}
+
+// Аккаунт поддержки: обычный пользователь со служебным id, без пароля.
+// Создаём лениво — при первом списке чатов любого пользователя,
+// и сразу заводим им личный чат. Возвращает true, если что-то создали.
+function ensureSupport(db: Db, userId: string): boolean {
+  let changed = false;
+  if (!db.users.some((u) => u.id === SUPPORT_USER_ID)) {
+    db.users.push({
+      id: SUPPORT_USER_ID,
+      email: "support@kilin.local",
+      passwordHash: "",
+      salt: "",
+      username: SUPPORT_USERNAME,
+      createdAt: Date.now(),
+      lastSeenAt: Date.now(),
+      bio: "Официальный аккаунт Kilin. Напишите вопрос — ответим здесь.",
+      avatar: null,
+      emoji: "🛟",
+      color: "#2563eb",
+      gradient: null,
+    });
+    changed = true;
+  }
+  if (userId !== SUPPORT_USER_ID) {
+    const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
+    if (!db.chats.some((c) => c.id === supportChatId)) {
+      db.chats.push({ id: supportChatId, kind: "dm", members: [userId, SUPPORT_USER_ID] });
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export async function listChats(userId: string): Promise<ChatSummary[]> {
+  const db = await loadDb();
+  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
+  const userById = new Map(db.users.map((u) => [u.id, u]));
+
+  // У каждого есть закреплённый чат с поддержкой.
+  if (ensureSupport(db, userId)) await saveDb(db);
+
+  const now = Date.now();
+  const summaries: ChatSummary[] = [];
+  for (const chat of db.chats) {
+    if (!chat.members.includes(userId)) continue;
+
+    const chatMessages = db.messages
+      .filter((m) => m.chatId === chat.id)
+      .sort((a, b) => a.timestamp - b.timestamp);
+    const last = chatMessages[chatMessages.length - 1] ?? null;
+    const others = otherMembers(chat, userId);
+    const isGroup = chat.kind === "group";
+    const companion = isGroup ? undefined : userById.get(others[0] ?? "");
+
+    // Печатающие: актуальные метки других участников, отсекаем истёкшие.
+    const typing = (chat.typing ?? [])
+      .filter((t) => t.userId !== userId && t.until > now)
+      .map((t) => usernameById.get(t.userId) ?? null)
+      .filter((n): n is string => n !== null);
+
+    summaries.push({
+      id: chat.id,
+      kind: isGroup ? "group" : "dm",
+      name: isGroup ? chat.title ?? "Группа" : usernameById.get(others[0] ?? "") ?? "Пользователь",
+      // Поддержка всегда «в сети».
+      online: companion
+        ? companion.id === SUPPORT_USER_ID ||
+          now - companion.lastSeenAt < ONLINE_WINDOW_MS
+        : false,
+      lastSeenAt: companion?.lastSeenAt || null,
+      avatar: isGroup ? chat.avatar ?? null : companion?.avatar ?? null,
+      emoji: isGroup ? chat.emoji ?? null : companion?.emoji ?? null,
+      color: isGroup ? chat.color ?? null : companion?.color ?? null,
+      gradient: isGroup ? chat.gradient ?? null : companion?.gradient ?? null,
+      membersCount: chat.members.length,
+      muted: (chat.mutedBy ?? []).includes(userId),
+      typing,
+      lastMessage: last
+        ? {
+            text:
+              last.text ||
+              (last.attachment?.kind === "video"
+                ? "🎥 Видео"
+                : last.attachment?.kind === "audio"
+                  ? "🎤 Голосовое сообщение"
+                  : "📷 Фото"),
+            timestamp: last.timestamp,
+            isOwn: last.senderId === userId,
+          }
+        : null,
+      unread: chatMessages.filter(
+        (m) => m.senderId !== userId && !m.readBy.includes(userId),
+      ).length,
+    });
+  }
+
+  return summaries.sort((a, b) => {
+    // Поддержка всегда закреплена сверху списка.
+    const aSupport = a.id === dmChatId(userId, SUPPORT_USER_ID) ? 1 : 0;
+    const bSupport = b.id === dmChatId(userId, SUPPORT_USER_ID) ? 1 : 0;
+    if (aSupport !== bSupport) return bSupport - aSupport;
+    return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
+  });
+}
+
+// Возвращает сообщения чата (помечая прочитанными), плюс кто сейчас печатает.
+export async function getChatMessages(
+  chatId: string,
+  userId: string,
+): Promise<{ messages: ChatMessageView[]; typing: string[] } | null> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) return null;
+
+  const userById = new Map(db.users.map((u) => [u.id, u]));
+  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
+  const others = otherMembers(chat, userId);
+  let changed = false;
+
+  const result = db.messages
+    .filter((m) => m.chatId === chatId)
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .map((m) => {
+      if (m.senderId !== userId && !m.readBy.includes(userId)) {
+        m.readBy.push(userId);
+        changed = true;
+      }
+      const sender = userById.get(m.senderId);
+      return {
+        id: m.id,
+        text: m.text,
+        timestamp: m.timestamp,
+        sender: usernameById.get(m.senderId) ?? "Пользователь",
+        senderAvatar: sender?.avatar ?? null,
+        senderEmoji: sender?.emoji ?? null,
+        senderColor: sender?.color ?? null,
+        senderGradient: sender?.gradient ?? null,
+        isOwn: m.senderId === userId,
+        // Для своих: прочитано, если кто-то из других участников отметился.
+        read: m.senderId === userId ? others.some((id) => m.readBy.includes(id)) : true,
+        reactions: summarizeReactions(m.reactions, userId),
+        reply: resolveReply(db, m.replyTo, usernameById),
+        attachment: m.attachment ?? null,
+        edited: m.edited === true,
+        forwardedFrom: m.forwardedFrom ?? null,
+      };
+    });
+
+  const now = Date.now();
+  const typing = (chat.typing ?? [])
+    .filter((t) => t.userId !== userId && t.until > now)
+    .map((t) => usernameById.get(t.userId) ?? null)
+    .filter((n): n is string => n !== null);
+
+  if (changed) await saveDb(db);
+  return { messages: result, typing };
+}
+
+function summarizeReactions(
+  reactions: { emoji: string; userId: string }[],
+  userId: string,
+): ReactionSummary[] {
+  const byEmoji = new Map<string, ReactionSummary>();
+  for (const r of reactions) {
+    const entry = byEmoji.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false };
+    entry.count += 1;
+    if (r.userId === userId) entry.mine = true;
+    byEmoji.set(r.emoji, entry);
+  }
+  return [...byEmoji.values()];
+}
+
+function resolveReply(
+  db: { messages: Message[]; users: User[] },
+  replyTo: string | undefined,
+  usernameById: Map<string, string | null>,
+): ChatMessageView["reply"] {
+  if (!replyTo) return null;
+  const source = db.messages.find((m) => m.id === replyTo);
+  if (!source) return null;
+  return {
+    id: source.id,
+    sender: usernameById.get(source.senderId) ?? "Пользователь",
+    text:
+      source.text.length > REPLY_SNIPPET_LENGTH
+        ? source.text.slice(0, REPLY_SNIPPET_LENGTH) + "…"
+        : source.text,
+  };
+}
+
+export async function sendMessage(
+  chatId: string,
+  senderId: string,
+  text: string,
+  replyTo?: string,
+  attachment?: unknown,
+  forwardedFrom?: string | null,
+): Promise<
+  | {
+      ok: true;
+      supportChat: boolean;
+      recipients: { id: string; username: string | null; muted: boolean }[];
+    }
+  | { ok: false; reason: string }
+> {
+  const trimmed = text.trim();
+  if (!trimmed && !attachment) return { ok: false, reason: "Пустое сообщение" };
+  if (trimmed.length > MAX_MESSAGE_LENGTH) {
+    return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
+  }
+
+  const checked = validateAttachment(attachment);
+  if (!checked.ok) return checked;
+  const file = checked.value;
+
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(senderId)) {
+    return { ok: false, reason: "Чат не найден" };
+  }
+
+  // Ответ-оригинал должен существовать в этом же чате; иначе просто игнорируем.
+  const validReply =
+    replyTo && db.messages.some((m) => m.id === replyTo && m.chatId === chatId)
+      ? replyTo
+      : undefined;
+
+  db.messages.push({
+    id: randomBytes(10).toString("hex"),
+    chatId,
+    senderId,
+    text: trimmed,
+    timestamp: Date.now(),
+    readBy: [],
+    reactions: [],
+    replyTo: validReply,
+    attachment: file,
+    forwardedFrom: forwardedFrom ?? null,
+  });
+  await saveDb(db);
+  return {
+    ok: true,
+    // Пользователь написал в поддержку — админа надо уведомить в телеграме.
+    supportChat: chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID,
+    // Остальные участники — им уходим в web push. muted — персональный мьют чата.
+    recipients: chat.members
+      .filter((memberId) => memberId !== senderId)
+      .map((memberId) => ({
+        id: memberId,
+        username: db.users.find((u) => u.id === memberId)?.username ?? null,
+        muted: (chat.mutedBy ?? []).includes(memberId),
+      })),
+  };
+}
+
+// Редактирование своего сообщения (текст/подпись).
+export async function editMessage(
+  chatId: string,
+  messageId: string,
+  userId: string,
+  text: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const trimmed = text.trim();
+  if (!trimmed) return { ok: false, reason: "Текст не может быть пустым" };
+  if (trimmed.length > MAX_MESSAGE_LENGTH) {
+    return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
+  }
+
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) {
+    return { ok: false, reason: "Чат не найден" };
+  }
+  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
+  if (!message) return { ok: false, reason: "Сообщение не найдено" };
+  if (message.senderId !== userId) return { ok: false, reason: "Можно править только свои" };
+
+  message.text = trimmed;
+  message.edited = true;
+  await saveDb(db);
+  return { ok: true };
+}
+
+// Удаление своего сообщения — вместе с вложением и реакциями.
+export async function deleteMessage(
+  chatId: string,
+  messageId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) {
+    return { ok: false, reason: "Чат не найден" };
+  }
+  const index = db.messages.findIndex((m) => m.id === messageId && m.chatId === chatId);
+  if (index < 0) return { ok: false, reason: "Сообщение не найдено" };
+  if (db.messages[index].senderId !== userId) {
+    return { ok: false, reason: "Можно удалять только свои" };
+  }
+
+  // Чистим ответ-цитаты, указывающие на удалённое сообщение.
+  db.messages = db.messages.filter((m, i) => i !== index);
+  for (const m of db.messages) {
+    if (m.replyTo === messageId) m.replyTo = undefined;
+  }
+  await saveDb(db);
+  return { ok: true };
+}
+
+// Переключение реакции: поставил — снял. Один человек — одна реакция одного вида.
+export async function toggleReaction(
+  chatId: string,
+  messageId: string,
+  userId: string,
+  emoji: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!isAllowedEmoji(emoji)) return { ok: false, reason: "Неизвестная реакция" };
+
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) {
+    return { ok: false, reason: "Чат не найден" };
+  }
+
+  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
+  if (!message) return { ok: false, reason: "Сообщение не найдено" };
+
+  const existing = message.reactions.findIndex(
+    (r) => r.userId === userId && r.emoji === emoji,
+  );
+  if (existing >= 0) {
+    message.reactions.splice(existing, 1);
+  } else {
+    message.reactions.push({ emoji, userId });
+  }
+  await saveDb(db);
+  return { ok: true };
+}
+
+export async function createDm(
+  userId: string,
+  username: string,
+): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
+  const normalized = username.trim().toLowerCase().replace(/^@/, "");
+
+  const db = await loadDb();
+  const target = db.users.find((u) => u.username === normalized);
+  if (!target) return { ok: false, reason: "Пользователь не найден" };
+  if (target.id === userId) return { ok: false, reason: "Нельзя написать самому себе" };
+
+  const chatId = dmChatId(userId, target.id);
+  if (!db.chats.some((c) => c.id === chatId)) {
+    db.chats.push({ id: chatId, kind: "dm", members: [userId, target.id] });
+    await saveDb(db);
+  }
+  return { ok: true, chatId };
+}
+
+// ---------- Группы ----------
+
+const MAX_GROUP_TITLE = 60;
+const MAX_GROUP_MEMBERS = 50;
+
+export async function createGroup(
+  userId: string,
+  title: string,
+  memberNames: string[],
+): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
+  const trimmed = title.trim();
+  if (!trimmed) return { ok: false, reason: "Введите название группы" };
+  if (trimmed.length > MAX_GROUP_TITLE) {
+    return { ok: false, reason: `Название — не длиннее ${MAX_GROUP_TITLE} символов` };
+  }
+
+  const db = await loadDb();
+  const byUsername = new Map(db.users.map((u) => [u.username, u]));
+  const memberIds = new Set<string>([userId]);
+  for (const raw of memberNames) {
+    const normalized = raw.trim().toLowerCase().replace(/^@/, "");
+    if (!normalized) continue;
+    const user = byUsername.get(normalized);
+    if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
+    memberIds.add(user.id);
+    if (memberIds.size >= MAX_GROUP_MEMBERS) break;
+  }
+
+  const chat: Chat = {
+    id: `grp:${randomBytes(8).toString("hex")}`,
+    kind: "group",
+    members: [...memberIds],
+    title: trimmed,
+    avatar: null,
+    emoji: null,
+    // Дефолтный цвет из палитры, чтобы новая группа не выглядела серой.
+    color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+    gradient: null,
+    adminIds: [userId],
+    createdBy: userId,
+    createdAt: Date.now(),
+    mutedBy: [],
+    typing: [],
+  };
+  db.chats.push(chat);
+  await saveDb(db);
+  return { ok: true, chatId: chat.id };
+}
+
+export type ChatInfo = {
+  id: string;
+  kind: "dm" | "group";
+  title: string;
+  avatar: string | null;
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+  membersCount: number;
+  muted: boolean;
+  isAdmin: boolean;
+  members: {
+    id: string;
+    username: string | null;
+    avatar: string | null;
+    emoji: string | null;
+    color: string | null;
+    gradient: number | null;
+    admin: boolean;
+    online: boolean;
+  }[];
+};
+
+export async function getChatInfo(
+  chatId: string,
+  userId: string,
+): Promise<ChatInfo | null> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) return null;
+
+  const isGroup = chat.kind === "group";
+  const userById = new Map(db.users.map((u) => [u.id, u]));
+  const adminIds = new Set(chat.adminIds ?? []);
+  const others = otherMembers(chat, userId);
+
+  if (isGroup) {
+    return {
+      id: chat.id,
+      kind: "group",
+      title: chat.title ?? "Группа",
+      avatar: chat.avatar ?? null,
+      emoji: chat.emoji ?? null,
+      color: chat.color ?? null,
+      gradient: chat.gradient ?? null,
+      membersCount: chat.members.length,
+      muted: (chat.mutedBy ?? []).includes(userId),
+      isAdmin: adminIds.has(userId),
+      members: chat.members.map((memberId) => {
+        const u = userById.get(memberId);
+        return {
+          id: memberId,
+          username: u?.username ?? null,
+          avatar: u?.avatar ?? null,
+          emoji: u?.emoji ?? null,
+          color: u?.color ?? null,
+          gradient: u?.gradient ?? null,
+          admin: adminIds.has(memberId),
+          online: memberId === SUPPORT_USER_ID || isOnline(u?.lastSeenAt ?? 0),
+        };
+      }),
+    };
+  }
+
+  // Личный чат: вся «инфа» — это профиль собеседника.
+  const companion = userById.get(others[0] ?? "");
+  return {
+    id: chat.id,
+    kind: "dm",
+    title: companion?.username ?? "Пользователь",
+    avatar: companion?.avatar ?? null,
+    emoji: companion?.emoji ?? null,
+    color: companion?.color ?? null,
+    gradient: companion?.gradient ?? null,
+    membersCount: 2,
+    muted: (chat.mutedBy ?? []).includes(userId),
+    isAdmin: false,
+    members: companion
+      ? [
+          {
+            id: companion.id,
+            username: companion.username,
+            avatar: companion.avatar,
+            emoji: companion.emoji,
+            color: companion.color,
+            gradient: companion.gradient,
+            admin: false,
+            online: companion.id === SUPPORT_USER_ID || isOnline(companion.lastSeenAt),
+          },
+        ]
+      : [],
+  };
+}
+
+function requireGroupAdmin(db: Db, chatId: string, userId: string):
+  | { chat: Chat }
+  | { error: string } {
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || chat.kind !== "group") return { error: "Группа не найдена" };
+  if (!chat.members.includes(userId)) return { error: "Вы не участник этой группы" };
+  if (!(chat.adminIds ?? []).includes(userId)) return { error: "Только админ может это сделать" };
+  return { chat };
+}
+
+// Обновление названия и аватарки группы.
+export async function updateGroup(
+  chatId: string,
+  userId: string,
+  patch: { title?: string; avatar?: string | null; emoji?: string | null; color?: string | null; gradient?: number | null },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const found = requireGroupAdmin(db, chatId, userId);
+  if ("error" in found) return { ok: false, reason: found.error };
+  const chat = found.chat;
+
+  if (patch.title !== undefined) {
+    const trimmed = patch.title.trim();
+    if (!trimmed) return { ok: false, reason: "Название не может быть пустым" };
+    if (trimmed.length > MAX_GROUP_TITLE) {
+      return { ok: false, reason: `Название — не длиннее ${MAX_GROUP_TITLE} символов` };
+    }
+    chat.title = trimmed;
+  }
+  if (patch.avatar !== undefined) {
+    if (patch.avatar !== null && !isAvatarDataUrl(patch.avatar)) {
+      return { ok: false, reason: "Файл аватарки слишком большой или не картинка" };
+    }
+    chat.avatar = patch.avatar;
+  }
+  if (patch.emoji !== undefined) {
+    if (patch.emoji !== null && !isAvatarEmoji(patch.emoji)) {
+      return { ok: false, reason: "Такой смайлик нельзя поставить" };
+    }
+    chat.emoji = patch.emoji;
+  }
+  if (patch.color !== undefined) {
+    if (patch.color !== null && !isAvatarColor(patch.color)) {
+      return { ok: false, reason: "Неизвестный цвет" };
+    }
+    chat.color = patch.color;
+  }
+  if (patch.gradient !== undefined) {
+    if (patch.gradient !== null && !isAvatarGradientIndex(patch.gradient)) {
+      return { ok: false, reason: "Неизвестный градиент" };
+    }
+    chat.gradient = patch.gradient;
+  }
+
+  await saveDb(db);
+  return { ok: true };
+}
+
+export async function addGroupMembers(
+  chatId: string,
+  userId: string,
+  usernames: string[],
+): Promise<{ ok: true; added: string[] } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const found = requireGroupAdmin(db, chatId, userId);
+  if ("error" in found) return { ok: false, reason: found.error };
+  const chat = found.chat;
+
+  const byUsername = new Map(db.users.map((u) => [u.username, u]));
+  const added: string[] = [];
+  for (const raw of usernames) {
+    const normalized = raw.trim().toLowerCase().replace(/^@/, "");
+    if (!normalized) continue;
+    const user = byUsername.get(normalized);
+    if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
+    if (!chat.members.includes(user.id)) {
+      if (chat.members.length >= MAX_GROUP_MEMBERS) {
+        return { ok: false, reason: `В группе не больше ${MAX_GROUP_MEMBERS} участников` };
+      }
+      chat.members.push(user.id);
+      added.push(normalized);
+    }
+  }
+
+  if (added.length > 0) await saveDb(db);
+  return { ok: true, added };
+}
+
+export async function removeGroupMember(
+  chatId: string,
+  userId: string,
+  memberId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const found = requireGroupAdmin(db, chatId, userId);
+  if ("error" in found) return { ok: false, reason: found.error };
+  const chat = found.chat;
+
+  if (memberId === userId) return { ok: false, reason: "Себя нельзя выгнать — выйдите из группы" };
+  if (!chat.members.includes(memberId)) return { ok: false, reason: "Участник не найден" };
+
+  chat.members = chat.members.filter((id) => id !== memberId);
+  chat.adminIds = (chat.adminIds ?? []).filter((id) => id !== memberId);
+  chat.typing = (chat.typing ?? []).filter((t) => t.userId !== memberId);
+  await saveDb(db);
+  return { ok: true };
+}
+
+export async function setGroupAdmin(
+  chatId: string,
+  userId: string,
+  memberId: string,
+  admin: boolean,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const found = requireGroupAdmin(db, chatId, userId);
+  if ("error" in found) return { ok: false, reason: found.error };
+  const chat = found.chat;
+
+  if (!chat.members.includes(memberId)) return { ok: false, reason: "Участник не найден" };
+  const adminIds = new Set(chat.adminIds ?? []);
+  if (admin) {
+    adminIds.add(memberId);
+  } else {
+    // Единственного админа разжаловать нельзя — группой кто-то должен управлять.
+    if (memberId === userId && adminIds.size === 1) {
+      return { ok: false, reason: "Нужен хотя бы один админ — сначала назначьте другого" };
+    }
+    adminIds.delete(memberId);
+  }
+  chat.adminIds = [...adminIds];
+  await saveDb(db);
+  return { ok: true };
+}
+
+export async function leaveGroup(
+  chatId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || chat.kind !== "group" || !chat.members.includes(userId)) {
+    return { ok: false, reason: "Группа не найдена" };
+  }
+
+  chat.members = chat.members.filter((id) => id !== userId);
+  chat.adminIds = (chat.adminIds ?? []).filter((id) => id !== userId);
+  chat.typing = (chat.typing ?? []).filter((t) => t.userId !== userId);
+
+  // Последний админ вышел — передаём права первому оставшемуся.
+  if (chat.members.length > 0 && (chat.adminIds ?? []).length === 0) {
+    chat.adminIds = [chat.members[0]];
+  }
+  // Совсем опустела — группа больше не нужна.
+  if (chat.members.length === 0) {
+    db.chats = db.chats.filter((c) => c.id !== chatId);
+    db.messages = db.messages.filter((m) => m.chatId !== chatId);
+  }
+  await saveDb(db);
+  return { ok: true };
+}
+
+// ---------- Мьют, typing, пересылка ----------
+
+export async function setChatMuted(
+  chatId: string,
+  userId: string,
+  muted: boolean,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) {
+    return { ok: false, reason: "Чат не найден" };
+  }
+  const set = new Set(chat.mutedBy ?? []);
+  if (muted) set.add(userId);
+  else set.delete(userId);
+  chat.mutedBy = [...set];
+  await saveDb(db);
+  return { ok: true };
+}
+
+const TYPING_TTL_MS = 5000;
+
+// Отметка «печатаю»: метка живёт TYPING_TTL, клиент продлевает её, пока идёт ввод.
+export async function setTyping(chatId: string, userId: string): Promise<void> {
+  const db = await loadDb();
+  const chat = db.chats.find((c) => c.id === chatId);
+  if (!chat || !chat.members.includes(userId)) return;
+
+  const now = Date.now();
+  const typing = (chat.typing ?? []).filter((t) => t.until > now && t.userId !== userId);
+  typing.push({ userId, until: now + TYPING_TTL_MS });
+  chat.typing = typing;
+  await saveDb(db);
+}
+
+// Пересылка сообщения в другой чат: копия текста/вложения с пометкой автора.
+export async function forwardMessage(
+  userId: string,
+  sourceChatId: string,
+  messageId: string,
+  targetChatId: string,
+): Promise<
+  | { ok: true; recipients: { id: string; username: string | null; muted: boolean }[] }
+  | { ok: false; reason: string }
+> {
+  const db = await loadDb();
+  const source = db.chats.find((c) => c.id === sourceChatId);
+  const target = db.chats.find((c) => c.id === targetChatId);
+  if (!source || !source.members.includes(userId)) {
+    return { ok: false, reason: "Чат с сообщением не найден" };
+  }
+  if (!target || !target.members.includes(userId)) {
+    return { ok: false, reason: "Чат для пересылки не найден" };
+  }
+
+  const message = db.messages.find((m) => m.id === messageId && m.chatId === sourceChatId);
+  if (!message) return { ok: false, reason: "Сообщение не найдено" };
+
+  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
+  const originalAuthor =
+    message.forwardedFrom ?? usernameById.get(message.senderId) ?? null;
+
+  db.messages.push({
+    id: randomBytes(10).toString("hex"),
+    chatId: targetChatId,
+    senderId: userId,
+    text: message.text,
+    timestamp: Date.now(),
+    readBy: [],
+    reactions: [],
+    attachment: message.attachment ?? null,
+    forwardedFrom: originalAuthor,
+  });
+  await saveDb(db);
+  return {
+    ok: true,
+    recipients: target.members
+      .filter((memberId) => memberId !== userId)
+      .map((memberId) => ({
+        id: memberId,
+        username: db.users.find((u) => u.id === memberId)?.username ?? null,
+        muted: (target.mutedBy ?? []).includes(memberId),
+      })),
+  };
+}
+
+export type { Chat, Message, User };

@@ -1,0 +1,2321 @@
+"use client";
+
+import { useState, useRef, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { Markdown } from "./markdown";
+import { Avatar } from "@/components/avatar";
+import { IOSNotifications, type NotifItem } from "@/components/ios-notification";
+import { ProfilePopup } from "@/components/profile-popup";
+import { GroupInfoPopup } from "@/components/group-info";
+import { SettingsPopup } from "@/components/settings-popup";
+import { VoiceMessage } from "@/components/voice-message";
+import { VerifiedBadge } from "@/components/verified";
+import { playChime, primeAudio, vibrate } from "@/lib/notify";
+import { subscribeToPush } from "@/lib/push-client";
+import {
+  acceptCallSession,
+  pollSignal,
+  sendSignal,
+  startCallSession,
+  type CallPhase,
+  type CallSession,
+} from "@/lib/call-client";
+import { CallOverlay } from "@/components/call-overlay";
+import { displayName, isSupportUsername } from "@/lib/support";
+
+const MAX_MESSAGE_LENGTH = 1000;
+const COUNTER_THRESHOLD = 800;
+// Клиент продлевает метку «печатаю» не чаще этого интервала (метка живёт 5с).
+const TYPING_PING_MS = 2500;
+
+export type Me = {
+  username: string;
+  avatar: string | null;
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+};
+
+type ChatSummary = {
+  id: string;
+  kind: "dm" | "group";
+  name: string;
+  online: boolean;
+  lastSeenAt: number | null;
+  avatar: string | null;
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+  membersCount: number;
+  muted: boolean;
+  typing: string[];
+  lastMessage: { text: string; timestamp: number; isOwn: boolean } | null;
+  unread: number;
+};
+
+type ChatMessage = {
+  id: string;
+  text: string;
+  timestamp: number;
+  sender: string;
+  senderAvatar: string | null;
+  senderEmoji: string | null;
+  senderColor: string | null;
+  senderGradient: number | null;
+  isOwn: boolean;
+  read: boolean;
+  reactions: { emoji: string; count: number; mine: boolean }[];
+  reply: { id: string; sender: string; text: string } | null;
+  attachment: Attachment | null;
+  edited: boolean;
+  forwardedFrom: string | null;
+};
+
+// Тот же набор, что на сервере (allowlist в chat-store).
+const QUICK_EMOJI = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉"];
+
+type Attachment = { kind: "image" | "video" | "audio"; dataUrl: string; name: string };
+
+const MAX_IMAGE_DATAURL = 1_500_000; // лимит data-URL фото (согласован с сервером)
+const MAX_VIDEO_FILE = 4 * 1024 * 1024; // файл видео до 4 МБ
+const MAX_AUDIO_DATAURL = 1_500_000; // лимит data-URL голосового (согласован с сервером)
+const MAX_RECORD_SECONDS = 120; // автоотправка на этой отметке
+
+// Safari пишет в mp4/aac, Chromium — в webm/opus; берём что умеет браузер.
+// Safari может врать в isTypeSupported и кидать NotSupportedError на конструкторе,
+// поэтому попытка с mime завёрнута в try — финальный фолбэк это конструктор без опций.
+function createAudioRecorder(stream: MediaStream): MediaRecorder {
+  if (typeof MediaRecorder === "undefined") {
+    throw new Error("no MediaRecorder");
+  }
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/aac"];
+  for (const type of candidates) {
+    try {
+      if (typeof MediaRecorder.isTypeSupported === "function" && !MediaRecorder.isTypeSupported(type)) continue;
+      return new MediaRecorder(stream, { mimeType: type });
+    } catch {
+      // Safari: isTypeSupported сказал «да», конструктор — «нет». Пробуем следующий.
+    }
+  }
+  // Последний шанс: дефолтный кодек браузера (Safari отдаст mp4/aac).
+  return new MediaRecorder(stream);
+}
+
+// Микрофон в standalone-PWA (после «На экран Домой») iOS выдаёт только с 14.3,
+// а по http (открыли по IP в локальной сети) — нигде. Различаем эти случаи,
+// чтобы подсказать пользователю выход, а не «браузер не умеет».
+function micUnavailableReason(): string {
+  if (typeof navigator !== "undefined" && !window.isSecureContext) {
+    return "Микрофону нужен HTTPS — откройте Kilin по защищённому адресу";
+  }
+  const standalone =
+    window.matchMedia?.("(display-mode: standalone)")?.matches ||
+    (navigator as unknown as { standalone?: boolean }).standalone === true;
+  if (standalone) {
+    return "iOS не даёт микрофон на этом экране — откройте Kilin в Safari";
+  }
+  return "Браузер не умеет записывать звук — обновите iOS или браузер";
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+// Таймер записи: просто минуты:секунды, без часовых поясов.
+function formatRecordTime(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function formatTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatMessageTime(ts: number): string {
+  const date = new Date(ts);
+  const now = new Date();
+  const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
+
+  if (diffDays === 0) {
+    return formatTime(ts);
+  } else if (diffDays === 1) {
+    return `Вчера ${formatTime(ts)}`;
+  } else {
+    return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  }
+}
+
+function getDateSeparator(ts: number): string {
+  const date = new Date(ts);
+  const now = new Date();
+  const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
+
+  if (diffDays === 0) return "Сегодня";
+  if (diffDays === 1) return "Вчера";
+  return date.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+}
+
+// «Был(а) в сети» — время показываем в часовом поясе устройства зрителя.
+function formatLastSeen(ts: number | null): string {
+  if (!ts) return "не в сети";
+  const date = new Date(ts);
+  const now = new Date();
+  const time = date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const sameDay = date.toDateString() === now.toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+
+  if (sameDay) return `был(а) в сети в ${time}`;
+  if (date.toDateString() === yesterday.toDateString()) {
+    return `был(а) в сети вчера в ${time}`;
+  }
+  return `был(а) в сети ${date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" })}`;
+}
+
+// «12 участников / 3 участника / 1 участник» для шапки группы.
+function participantsLabel(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod100 >= 12 && mod100 <= 14) return `${count} участников`;
+  if (mod10 === 1) return `${count} участник`;
+  if (mod10 >= 2 && mod10 <= 4) return `${count} участника`;
+  return `${count} участников`;
+}
+
+export default function ChatClient({ me }: { me: Me }) {
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [selectedChat, setSelectedChat] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [message, setMessage] = useState("");
+  const [query, setQuery] = useState("");
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [dmUsername, setDmUsername] = useState("");
+  const [dmError, setDmError] = useState<string | null>(null);
+  const [dmBusy, setDmBusy] = useState(false);
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [popupUser, setPopupUser] = useState<string | null>(null);
+  const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [forwarding, setForwarding] = useState<ChatMessage | null>(null);
+  // Поиск внутри открытого чата: по загруженным сообщениям, без сервера.
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [searchHighlight, setSearchHighlight] = useState<string | null>(null);
+  // Новый чат: вкладка «личный»/«группа» и поля групповой формы.
+  const [newChatTab, setNewChatTab] = useState<"dm" | "group">("dm");
+  const [groupTitle, setGroupTitle] = useState("");
+  const [groupMembers, setGroupMembers] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const atBottomRef = useRef(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const dmInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const router = useRouter();
+
+  // ----- Уведомления о новых сообщениях (стиль iOS) -----
+  const [notifs, setNotifs] = useState<NotifItem[]>([]);
+  const selectedChatRef = useRef<string | null>(null);
+  // Отпечатки чатов с прошлого опроса; null = первый заход, просто запоминаем.
+  const seenRef = useRef<Map<string, { unread: number; key: string }> | null>(null);
+
+  function lastMessageKey(chat: ChatSummary): string {
+    const last = chat.lastMessage;
+    return last ? `${last.timestamp}:${last.text}` : "";
+  }
+
+  const dismissNotif = useCallback((key: string) => {
+    setNotifs((prev) => {
+      const target = prev.find((n) => n.key === key);
+      if (!target || target.leaving) return prev;
+      return prev.map((n) => (n.key === key ? { ...n, leaving: true } : n));
+    });
+    setTimeout(() => {
+      setNotifs((prev) => prev.filter((n) => n.key !== key));
+    }, 300);
+  }, []);
+
+  const pushNotif = useCallback(
+    (item: Omit<NotifItem, "key">) => {
+      const key = `${item.chatId}:${Date.now()}`;
+      setNotifs((prev) => [{ ...item, key }, ...prev].slice(0, 4));
+      playChime();
+      vibrate();
+      // Таб в фоне — системное уведомление вместо баннера.
+      if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+        try {
+          const native = new Notification(`${item.name} · Kilin`, { body: item.body, tag: item.chatId });
+          native.onclick = () => {
+            window.focus();
+            native.close();
+          };
+        } catch {
+          // Браузер не дал показать — баннер уже отрисован.
+        }
+      }
+      const timer = setTimeout(() => dismissNotif(key), 6000);
+      return () => clearTimeout(timer);
+    },
+    [dismissNotif],
+  );
+
+  // Сравниваем список чатов с прошлым опросом: у чата выросло непрочитанное
+  // и последнее сообщение не наше — значит, кто-то написал.
+  const detectIncoming = useCallback(
+    (list: ChatSummary[]) => {
+      const seen = seenRef.current;
+      if (seen === null) {
+        seenRef.current = new Map(
+          list.map((c) => [c.id, { unread: c.unread, key: lastMessageKey(c) }]),
+        );
+        return;
+      }
+      const next = new Map(seen);
+      for (const chat of list) {
+        const last = chat.lastMessage;
+        const key = lastMessageKey(chat);
+        const prev = seen.get(chat.id);
+        const incoming =
+          !!last && !last.isOwn && chat.unread > (prev?.unread ?? 0) && key !== prev?.key;
+        next.set(chat.id, { unread: chat.unread, key });
+        // Мьютнутый чат — без баннеров и звука: счётчик продолжает тикать.
+        if (!incoming || chat.id === selectedChatRef.current || chat.muted) continue;
+        pushNotif({
+          chatId: chat.id,
+          name: displayName(chat.name),
+          verified: !chat.kind || chat.kind === "dm" ? isSupportUsername(chat.name) : false,
+          body: last.text,
+          time: formatTime(last.timestamp),
+          avatar: chat.avatar,
+          emoji: chat.emoji,
+          color: chat.color,
+          gradient: chat.gradient,
+        });
+      }
+      seenRef.current = next;
+    },
+    [pushNotif],
+  );
+
+  const refreshChats = useCallback(async (): Promise<ChatSummary[] | null> => {
+    const response = await fetch("/api/chats");
+    if (response.status === 401) {
+      router.push("/");
+      return null;
+    }
+    if (!response.ok) return null;
+    const data = (await response.json()) as { chats: ChatSummary[] };
+    setChats(data.chats);
+    detectIncoming(data.chats);
+    return data.chats;
+  }, [router, detectIncoming]);
+
+  const loadMessages = useCallback(
+    async (chatId: string, markRead: boolean) => {
+      const response = await fetch(`/api/chats/${chatId}/messages`);
+      if (response.status === 401) {
+        router.push("/");
+        return;
+      }
+      if (!response.ok) return;
+      const data = (await response.json()) as { messages: ChatMessage[]; typing?: string[] };
+      setMessages(data.messages);
+      setTypingUsers(data.typing ?? []);
+      if (markRead) void refreshChats();
+    },
+    [router, refreshChats],
+  );
+
+  // Первая загрузка: список чатов. На десктопе открываем самый свежий,
+  // на мобильном оставляем список, чтобы выбор был осознанным.
+  // Явный выбор через «Написать сообщение» на профиле работает везде.
+  useEffect(() => {
+    void (async () => {
+      const loaded = await refreshChats();
+      if (!loaded) return;
+      const preselect = sessionStorage.getItem("kilin:selectChat");
+      if (preselect && loaded.some((c) => c.id === preselect)) {
+        openChat(preselect);
+        sessionStorage.removeItem("kilin:selectChat");
+        return;
+      }
+      if (loaded.length > 0) {
+        const isDesktop =
+          typeof window !== "undefined" && window.innerWidth >= 768;
+        if (isDesktop) openChat(loaded[0].id);
+      }
+    })();
+  }, [refreshChats]);
+
+  // Опрос списка чатов — новые сообщения и счётчики непрочитанного.
+  useEffect(() => {
+    const timer = setInterval(() => void refreshChats(), 3000);
+    return () => clearInterval(timer);
+  }, [refreshChats]);
+
+  // Опрос сообщений открытого чата. Первый показ снимает непрочитанность на сервере.
+  useEffect(() => {
+    if (!selectedChat) return;
+    const initial = setTimeout(() => void loadMessages(selectedChat, true), 0);
+    const timer = setInterval(() => void loadMessages(selectedChat, false), 2000);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [selectedChat, loadMessages]);
+
+  // Автоскролл вниз при новых сообщениях — только если пользователь и так внизу.
+  const currentMessages = messages;
+
+  // ----- Сворачивание чата: Esc на десктопе, свайп вправо на мобильном -----
+  const [swipeX, setSwipeX] = useState(0);
+  const swipeXRef = useRef(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Единственная точка смены чата: сбрасывает свайп, поиск, typing-состояние
+  // и убирает уведомления открытого чата.
+  function openChat(chatId: string | null) {
+    setSelectedChat(chatId);
+    swipeXRef.current = 0;
+    setSwipeX(0);
+    setTypingUsers([]);
+    setChatSearchOpen(false);
+    setChatSearchQuery("");
+    setSearchHighlight(null);
+    setGroupInfoOpen(false);
+    if (chatId) setNotifs((prev) => prev.filter((n) => n.chatId !== chatId));
+  }
+
+  // Клик по push-уведомлению: service worker постит сообщение с chatId,
+  // а прямые переходы приходят как /chat?chat=<id>.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const chatId = (event.data as { type?: string; chatId?: unknown } | null)?.chatId;
+      if (typeof chatId === "string") openChat(chatId);
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    const fromUrl = new URLSearchParams(window.location.search).get("chat");
+    if (fromUrl) openChat(fromUrl);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
+  // Esc: сначала закрываем редактирование и ответ, потом сам чат.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (editing) {
+        setEditing(null);
+      } else if (replyTo) {
+        setReplyTo(null);
+      } else if (selectedChatRef.current) {
+        openChat(null);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing, replyTo]);
+
+  function handleTouchStart(e: React.TouchEvent) {
+    if (!selectedChat || lightbox) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  }
+
+  // Тянем область чата вправо — она следует за пальцем (до 160px).
+  // Вертикальное движение не трогаем, чтобы не мешать скроллу.
+  function handleTouchMove(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    if (!start) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dy) >= Math.abs(dx)) return;
+    const next = Math.max(0, Math.min(dx, 160));
+    swipeXRef.current = next;
+    setSwipeX(next);
+  }
+
+  function handleTouchEnd() {
+    touchStartRef.current = null;
+    const collapsed = swipeXRef.current > 70;
+    swipeXRef.current = 0;
+    setSwipeX(0);
+    if (collapsed) openChat(null);
+  }
+
+  // Для детекта входящих нужен актуальный открытый чат вне рендера.
+  useEffect(() => {
+    selectedChatRef.current = selectedChat;
+  }, [selectedChat]);
+
+  // Счётчик непрочитанных в заголовке вкладки — как бейдж иконки на iPhone.
+  useEffect(() => {
+    const total = chats.reduce((sum, c) => sum + c.unread, 0);
+    document.title = total > 0 ? `(${total}) Kilin` : "Kilin";
+  }, [chats]);
+
+  // Разрешение на системные уведомления. Просим сразу при заходе — на части
+  // браузеров (macOS Safari, десктопный Chrome) промпт открывается и без жеста.
+  // iOS Safari промпт даёт только по жесту, поэтому дублируем на первом
+  // касании/клавише. Там же «заряжаем» звук (политика автоплея).
+  useEffect(() => {
+    const request = () => {
+      if ("Notification" in window && Notification.permission === "default") {
+        try {
+          void Notification.requestPermission().then((result) => {
+            // Разрешение выдано — сразу заводим push-подписку.
+            if (result === "granted") void subscribeToPush();
+          });
+        } catch {
+          // Промпт без жеста браузер отклонил — попросим на первом касании.
+        }
+      } else if ("Notification" in window && Notification.permission === "granted") {
+        // Разрешение уже было выдано раньше — подписка могла не дожить
+        // (обновление SW, чистка браузера): восстанавливаем.
+        void subscribeToPush();
+      }
+    };
+    const prime = () => {
+      primeAudio();
+      request();
+    };
+    request();
+    window.addEventListener("pointerdown", prime, { once: true });
+    window.addEventListener("keydown", prime, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", prime);
+      window.removeEventListener("keydown", prime);
+    };
+  }, []);
+  useEffect(() => {
+    if (atBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [currentMessages]);
+
+  // Мобильная клавиатура: 100dvh на iOS не уменьшается при её открытии, и
+  // поле ввода остаётся под клавиатурой. Пишем реальную видимую высоту
+  // (visualViewport) в CSS-переменную — раскладка сжимается вслед за ней.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const apply = () => {
+      document.documentElement.style.setProperty("--app-height", `${vv.height}px`);
+    };
+    apply();
+    vv.addEventListener("resize", apply);
+    vv.addEventListener("scroll", apply);
+    return () => {
+      vv.removeEventListener("resize", apply);
+      vv.removeEventListener("scroll", apply);
+      document.documentElement.style.removeProperty("--app-height");
+    };
+  }, []);
+
+  function openProfile(username: string) {
+    // На десктопе профиль всплывает карточкой поверх чата, на мобильном — страницей.
+    if (typeof window !== "undefined" && window.innerWidth >= 768) {
+      setPopupUser(username);
+    } else {
+      router.push(`/profile/${username}`);
+    }
+  }
+
+  function handleScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+    atBottomRef.current = bottom;
+    setAtBottom(bottom);
+  }
+
+  function scrollToMessage(id: string) {
+    document
+      .getElementById(`msg-${id}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  const visibleChats = chats.filter((chat) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      chat.name.toLowerCase().includes(q) ||
+      (chat.lastMessage?.text.toLowerCase().includes(q) ?? false)
+    );
+  });
+  const currentChat = chats.find((c) => c.id === selectedChat);
+
+  async function sendMessage(chatId: string, text: string, withAttachment: Attachment | null, replyId: string | null) {
+    await fetch(`/api/chats/${chatId}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, replyTo: replyId, attachment: withAttachment }),
+    });
+    await loadMessages(chatId, false);
+    void refreshChats();
+  }
+
+  // Метка «печатаю»: продлеваем не чаще TYPING_PING_MS, только при вводе текста.
+  const lastTypingSentRef = useRef(0);
+  function notifyTyping() {
+    if (!selectedChat) return;
+    const now = Date.now();
+    if (now - lastTypingSentRef.current < TYPING_PING_MS) return;
+    lastTypingSentRef.current = now;
+    void fetch(`/api/chats/${selectedChat}/typing`, { method: "POST" });
+  }
+
+  async function toggleMute() {
+    if (!currentChat) return;
+    await fetch(`/api/chats/${currentChat.id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: currentChat.muted ? "unmute" : "mute" }),
+    });
+    await refreshChats();
+  }
+
+  async function handleSendForward(targetChatId: string) {
+    if (!forwarding) return;
+    const sourceChatId = selectedChat;
+    if (!sourceChatId) return;
+    const response = await fetch(
+      `/api/chats/${sourceChatId}/messages/${forwarding.id}/forward`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: targetChatId }),
+      },
+    );
+    const data = (await response.json()) as { error?: string; chatId?: string };
+    setForwarding(null);
+    if (data.chatId) {
+      await refreshChats();
+      openChat(data.chatId);
+    } else {
+      setMediaError(data.error ?? "Не удалось переслать");
+    }
+  }
+
+  async function handleCreateGroup(e: React.FormEvent) {
+    e.preventDefault();
+    if (dmBusy || !groupTitle.trim()) return;
+
+    setDmError(null);
+    setDmBusy(true);
+    try {
+      const response = await fetch("/api/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: groupTitle,
+          members: groupMembers
+            .split(/[,\s]+/)
+            .map((n) => n.trim())
+            .filter(Boolean),
+        }),
+      });
+      const data = (await response.json()) as { error?: string; chatId?: string };
+
+      if (!response.ok || !data.chatId) {
+        setDmError(data.error ?? "Не получилось создать группу");
+        return;
+      }
+      setNewChatOpen(false);
+      setGroupTitle("");
+      setGroupMembers("");
+      setNewChatTab("dm");
+      await refreshChats();
+      openChat(data.chatId);
+    } catch {
+      setDmError("Нет связи с сервером");
+    } finally {
+      setDmBusy(false);
+    }
+  }
+
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    const text = message.trim();
+    if ((!text && !attachment) || !selectedChat) return;
+
+    setMessage("");
+    setReplyTo(null);
+    setAttachment(null);
+    setMediaError(null);
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+    await sendMessage(selectedChat, text, attachment, replyTo?.id ?? null);
+  }
+
+  // ----- Звонки (WebRTC) -----
+  const [callPhase, setCallPhase] = useState<CallPhase>("idle");
+  const [callChatId, setCallChatId] = useState<string | null>(null);
+  const [callMuted, setCallMuted] = useState(false);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [callNote, setCallNote] = useState<string | null>(null);
+  const callSessionRef = useRef<CallSession | null>(null);
+  const incomingOfferRef = useRef<{ type: string; sdp: string } | null>(null);
+  const callPhaseRef = useRef<CallPhase>("idle");
+  const callChatIdRef = useRef<string | null>(null);
+  const ringIntervalRef = useRef<number | null>(null);
+  const callTimerRef = useRef<number | null>(null);
+  const connectingSinceRef = useRef<number>(0);
+  const iceRestartedRef = useRef(false);
+  const activeCallIdRef = useRef<string | null>(null);
+
+  // Зеркала состояния для колбэков вне рендера.
+  useEffect(() => {
+    callPhaseRef.current = callPhase;
+    callChatIdRef.current = callChatId;
+  }, [callPhase, callChatId]);
+
+  const stopRing = () => {
+    if (ringIntervalRef.current) {
+      clearInterval(ringIntervalRef.current);
+      ringIntervalRef.current = null;
+    }
+  };
+
+  const stopCallTimer = () => {
+    if (callTimerRef.current) {
+      clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+  };
+
+  // Полный сброс: закрыть WebRTC, остановить гудки и таймеры.
+  function teardownCall() {
+    callSessionRef.current?.cleanup();
+    callSessionRef.current = null;
+    incomingOfferRef.current = null;
+    stopRing();
+    stopCallTimer();
+    setCallMuted(false);
+    setCallSeconds(0);
+    setCallNote(null);
+  }
+
+  function finishCall() {
+    teardownCall();
+    setCallPhase("idle");
+    setCallChatId(null);
+  }
+
+  // Собеседник подключился по media — соединение установлено.
+  function watchConnection(chatId: string) {
+    const pc = callSessionRef.current?.pc;
+    if (!pc) return;
+    connectingSinceRef.current = Date.now();
+    iceRestartedRef.current = false;
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "connected") {
+        stopRing();
+        setCallPhase("active");
+        setCallNote(null);
+        setCallSeconds(0);
+        stopCallTimer();
+        callTimerRef.current = window.setInterval(
+          () => setCallSeconds((s) => s + 1),
+          1000,
+        );
+      } else if (pc.connectionState === "failed") {
+        if (callPhaseRef.current !== "idle") {
+          setCallNote("Не удалось соединиться — проверьте интернет");
+          void sendSignal({ action: "end", chatId });
+          finishCall();
+        }
+      } else if (pc.connectionState === "closed") {
+        if (callPhaseRef.current !== "idle") {
+          void sendSignal({ action: "end", chatId });
+          finishCall();
+        }
+      }
+    };
+  }
+
+  // Поднять трубку у принимающего.
+  async function acceptIncomingCall() {
+    const chatId = callChatIdRef.current;
+    const offer = incomingOfferRef.current;
+    if (!chatId || !offer) return;
+    stopRing();
+    setCallPhase("connecting");
+    try {
+      const session = await acceptCallSession(offer, chatId, (candidate) => {
+        void sendSignal({ action: "ice", chatId, role: "to", candidate: candidate.toJSON() });
+      });
+      callSessionRef.current = session;
+      activeCallIdRef.current = null;
+      watchConnection(chatId);
+    } catch {
+      setCallNote("Не удалось подключить микрофон");
+      void sendSignal({ action: "decline", chatId });
+      finishCall();
+    }
+  }
+
+  function declineIncomingCall() {
+    const chatId = callChatIdRef.current;
+    if (chatId) void sendSignal({ action: "decline", chatId });
+    finishCall();
+  }
+
+  // Позвонить в текущий чат (кнопка в шапке).
+  async function startOutgoingCall() {
+    if (callPhaseRef.current !== "idle" || !currentChat) return;
+    setCallNote(null);
+    setCallPhase("calling");
+    setCallChatId(currentChat.id);
+    try {
+      const session = await startCallSession(currentChat.id, (candidate) => {
+        void sendSignal({
+          action: "ice",
+          chatId: currentChat.id,
+          role: "from",
+          candidate: candidate.toJSON(),
+        });
+      });
+      callSessionRef.current = session;
+      activeCallIdRef.current = null; // id придёт из сигналинга
+      watchConnection(currentChat.id);
+      // Через 45 секунд без ответа — отмена.
+      window.setTimeout(() => {
+        if (callPhaseRef.current === "calling") {
+          void sendSignal({ action: "cancel", chatId: currentChat.id });
+          finishCall();
+        }
+      }, 45_000);
+    } catch (err) {
+      setCallNote(err instanceof Error ? err.message : "Не удалось позвонить");
+      finishCall();
+    }
+  }
+
+  // Сброс со стороны звонящего или завершение активного разговора.
+  function hangUpCall() {
+    const chatId = callChatIdRef.current;
+    if (chatId) {
+      // Пока гудки — снимаем вызов, после соединения — завершаем.
+      void sendSignal({
+        action: callPhaseRef.current === "calling" ? "cancel" : "end",
+        chatId,
+      });
+    }
+    finishCall();
+  }
+
+  function toggleCallMute() {
+    const next = !callMuted;
+    setCallMuted(next);
+    callSessionRef.current?.setMuted(next);
+  }
+
+  // Универсальный поллинг сигналинга. Не в звонке — ловим входящий (медленно),
+  // в звонке — answer/ICE/финал (быстро).
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      if (!alive) return;
+      const phase = callPhaseRef.current;
+      const chatId = callChatIdRef.current;
+      try {
+        const signal = await pollSignal(phase === "idle" ? null : chatId);
+        if (!alive) return;
+        const call = signal.call;
+
+        if (phase === "idle") {
+          // Входящий звонок, пока мы свободны.
+          if (call && call.role === "to" && call.status === "ringing" && call.offer) {
+            incomingOfferRef.current = call.offer;
+            setCallChatId(call.chatId);
+            setCallPhase("incoming");
+            setCallSeconds(0);
+            vibrate();
+            // Не взяли трубку за 45 секунд — сами снимаем состояние.
+            window.setTimeout(() => {
+              if (callPhaseRef.current === "incoming") {
+                void sendSignal({ action: "decline", chatId: call.chatId });
+                finishCall();
+              }
+            }, 45_000);
+          }
+          return;
+        }
+
+        if (!call || !chatId) return;
+        // Чужой/устаревший звонок не должен ронять текущее окно.
+        if (activeCallIdRef.current && call.id !== activeCallIdRef.current) return;
+        if (!activeCallIdRef.current) activeCallIdRef.current = call.id;
+        const session = callSessionRef.current;
+
+        // ICE-кандидаты от собеседника (ранние — в очередь до remote description).
+        if (session) {
+          for (const candidate of signal.ice) {
+            await session.applyCandidate(candidate).catch(() => undefined);
+          }
+        }
+
+        // Звонящему привезли answer: применяем и достаём кандидатов из очереди.
+        if (
+          call.role === "from" &&
+          call.answer &&
+          session &&
+          session.pc.signalingState === "have-local-offer"
+        ) {
+          await session.pc.setRemoteDescription(new RTCSessionDescription(call.answer as RTCSessionDescriptionInit));
+          await session.flushPendingCandidates();
+          stopRing();
+          setCallPhase("connecting");
+        }
+
+        // Собеседник сбросил/отклонил/вышел из сети.
+        if (call.status === "ended") {
+          if (call.role === "from" && call.endedBy === "to") setCallNote("Звонок отклонён");
+          finishCall();
+          return;
+        }
+
+        // Зависли на «Соединении…»: через 12 секунд перезапускаем ICE,
+        // через 25 — честно сдаёмся, чтобы не висеть вечно.
+        if (callPhaseRef.current === "connecting" && session) {
+          const elapsed = Date.now() - connectingSinceRef.current;
+          if (elapsed > 25_000) {
+            setCallNote("Не удалось соединиться — проверьте интернет");
+            void sendSignal({ action: "end", chatId });
+            finishCall();
+          } else if (elapsed > 12_000 && !iceRestartedRef.current) {
+            iceRestartedRef.current = true;
+            session.pc.restartIce();
+          }
+        }
+      } catch {
+        // Сеть мигнула — следующий тик повторит.
+      }
+    };
+    const interval = window.setInterval(() => void tick(), callPhase === "idle" ? 3000 : 1000);
+    return () => {
+      alive = false;
+      clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callPhase]);
+
+  // Ушли со страницы во время звонка — закрываем микрофон и линию.
+  useEffect(() => {
+    return () => {
+      const chatId = callChatIdRef.current;
+      if (chatId && callPhaseRef.current !== "idle") {
+        void sendSignal({ action: "end", chatId });
+      }
+      callSessionRef.current?.cleanup();
+      stopRing();
+      stopCallTimer();
+    };
+  }, []);
+
+
+  // ----- Голосовые сообщения -----
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recorderMimeRef = useRef<string | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<number | null>(null);
+  const sendVoiceRef = useRef(false); // true = после остановки отправить, false = отменить
+  // Чат и ответ фиксируем на момент старта записи — переключение чата
+  // посреди записи не должно уводить голосовое не туда.
+  const voiceTargetRef = useRef<{ chatId: string; replyId: string | null } | null>(null);
+
+  async function startRecording() {
+    setMediaError(null);
+    if (!selectedChat) return;
+    // iOS должен получить запрос микрофона прямо из жеста пользователя —
+    // никаких await до getUserMedia, иначе Safari молча отклонит его.
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaError(micUnavailableReason());
+      return;
+    }
+    if (typeof MediaRecorder === "undefined") {
+      setMediaError(micUnavailableReason());
+      return;
+    }
+    try {
+      voiceTargetRef.current = { chatId: selectedChat, replyId: replyTo?.id ?? null };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      let recorder: MediaRecorder;
+      try {
+        recorder = createAudioRecorder(stream);
+      } catch {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setMediaError("Браузер не умеет записывать звук — обновите iOS");
+        return;
+      }
+      recorderMimeRef.current = recorder.mimeType || "audio/webm";
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      // Часть версий Safari вызывает onstop раньше последнего ondataavailable —
+      // короткая пауза не даёт потерять хвост записи.
+      recorder.onstop = () => window.setTimeout(() => void finishRecording(), 150);
+      recorder.start(250);
+      recorderRef.current = recorder;
+      sendVoiceRef.current = true;
+      setRecordSeconds(0);
+      setRecording(true);
+      const startedAt = Date.now();
+      recordTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+        setRecordSeconds(elapsed);
+        if (elapsed >= MAX_RECORD_SECONDS) stopRecording(true);
+      }, 250);
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : "";
+      if (name === "NotAllowedError") {
+        // Пользователь (или iOS) отказал: подсказываем, где включить.
+        setMediaError("Нет доступа к микрофону — разрешите его для Safari в Настройках");
+      } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+        setMediaError("Микрофон не найден");
+      } else {
+        setMediaError("Не удалось начать запись — попробуйте ещё раз");
+      }
+    }
+  }
+
+  function stopRecording(send: boolean) {
+    sendVoiceRef.current = send;
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    setRecording(false);
+    recorderRef.current?.stop();
+    recorderRef.current = null;
+  }
+
+  // Микрофон остановился: треки закрываем, при отправке собираем blob → dataURL
+  // и улетает сообщение с вложением.
+  async function finishRecording() {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+
+    const chunks = chunksRef.current;
+    chunksRef.current = [];
+    const target = voiceTargetRef.current;
+    voiceTargetRef.current = null;
+    if (!sendVoiceRef.current || chunks.length === 0 || !target) return;
+
+    try {
+      const blob = new Blob(chunks, { type: recorderMimeRef.current ?? "audio/webm" });
+      const dataUrl = await blobToDataUrl(blob);
+      if (dataUrl.length > MAX_AUDIO_DATAURL) {
+        setMediaError("Голосовое слишком длинное");
+        return;
+      }
+      const ext = blob.type.includes("mp4") ? "m4a" : "webm";
+      await sendMessage(target.chatId, "", { kind: "audio", dataUrl, name: `voice.${ext}` }, target.replyId);
+    } catch {
+      setMediaError("Не удалось сохранить запись");
+    }
+  }
+
+  // Закрыли вкладку во время записи — не оставляем живой микрофон.
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      recorderRef.current?.stop();
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  async function toggleReaction(messageId: string, emoji: string) {
+    if (!selectedChat) return;
+    setMenuFor(null);
+    await fetch(`/api/chats/${selectedChat}/messages/${messageId}/reactions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ emoji }),
+    });
+    await loadMessages(selectedChat, false);
+  }
+
+  // Фото сжимаем canvas'ом, видео берём как есть (с лимитом размера).
+  async function pickAttachment(file: File) {
+    setMediaError(null);
+    if (file.type.startsWith("image/")) {
+      try {
+        const bitmap = await createImageBitmap(file);
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("no ctx");
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        if (dataUrl.length > MAX_IMAGE_DATAURL) {
+          setMediaError("Фото слишком большое даже после сжатия");
+          return;
+        }
+        setAttachment({ kind: "image", dataUrl, name: file.name });
+      } catch {
+        setMediaError("Не удалось прочитать картинку");
+      }
+    } else if (file.type.startsWith("video/")) {
+      if (file.size > MAX_VIDEO_FILE) {
+        setMediaError("Видео — не больше 4 МБ");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () =>
+        setAttachment({ kind: "video", dataUrl: String(reader.result), name: file.name });
+      reader.readAsDataURL(file);
+    } else {
+      setMediaError("Можно прикрепить только фото или видео");
+    }
+  }
+
+  async function saveEdit() {
+    if (!editing || !selectedChat) return;
+    const text = editing.text.trim();
+    if (!text) return;
+    await fetch(`/api/chats/${selectedChat}/messages/${editing.id}/edit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    setEditing(null);
+    await loadMessages(selectedChat, false);
+    void refreshChats();
+  }
+
+  async function removeMessage(messageId: string) {
+    if (!selectedChat) return;
+    setMenuFor(null);
+    setConfirmDelete(false);
+    await fetch(`/api/chats/${selectedChat}/messages/${messageId}/delete`, {
+      method: "POST",
+    });
+    await loadMessages(selectedChat, false);
+    void refreshChats();
+  }
+
+  async function copyMessage(text: string) {
+    setMenuFor(null);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Нет доступа к буферу (старый браузер) — просто закрываем меню.
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      localStorage.removeItem("auth");
+      router.push("/");
+      router.refresh();
+    }
+  }
+
+  async function handleCreateDm(e: React.FormEvent) {
+    e.preventDefault();
+    if (dmBusy || !dmUsername.trim()) return;
+
+    setDmError(null);
+    setDmBusy(true);
+    try {
+      const response = await fetch("/api/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: dmUsername }),
+      });
+      const data = (await response.json()) as { error?: string; chatId?: string };
+
+      if (!response.ok || !data.chatId) {
+        setDmError(data.error ?? "Не получилось создать чат");
+        return;
+      }
+      setNewChatOpen(false);
+      setDmUsername("");
+      await refreshChats();
+      openChat(data.chatId);
+    } catch {
+      setDmError("Нет связи с сервером");
+    } finally {
+      setDmBusy(false);
+    }
+  }
+
+  // Группировка сообщений по дате
+  const groupedMessages: { date: string; messages: ChatMessage[] }[] = [];
+  currentMessages.forEach((msg) => {
+    const separator = getDateSeparator(msg.timestamp);
+    const existing = groupedMessages.find((g) => g.date === separator);
+    if (existing) {
+      existing.messages.push(msg);
+    } else {
+      groupedMessages.push({ date: separator, messages: [msg] });
+    }
+  });
+
+  // Поиск внутри открытого чата — по уже загруженным сообщениям.
+  const chatSearch = chatSearchQuery.trim().toLowerCase();
+  const searchResults =
+    chatSearchOpen && chatSearch
+      ? currentMessages.filter(
+          (m) =>
+            m.text.toLowerCase().includes(chatSearch) ||
+            (m.attachment?.name.toLowerCase().includes(chatSearch) ?? false),
+        )
+      : null;
+
+  // Переход к найденному сообщению: подсветка пузыря на пару секунд.
+  function jumpToMessage(id: string) {
+    setSearchHighlight(id);
+    scrollToMessage(id);
+    window.setTimeout(
+      () => setSearchHighlight((cur) => (cur === id ? null : cur)),
+      1800,
+    );
+  }
+
+  // Авторастинг textarea: высота = содержимое, максимум ~5 строк.
+  function autoResize() {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }
+
+  return (
+    <div
+      className="flex overflow-hidden bg-card"
+      style={{ height: "var(--app-height, 100dvh)" }}
+    >
+      <IOSNotifications
+        items={notifs}
+        onOpen={openChat}
+        onDismiss={dismissNotif}
+      />
+      {popupUser && (
+        <ProfilePopup
+          username={popupUser}
+          onClose={() => setPopupUser(null)}
+          onWrite={(chatId) => {
+            setPopupUser(null);
+            void refreshChats();
+            openChat(chatId);
+          }}
+        />
+      )}
+      {settingsOpen && <SettingsPopup onClose={() => setSettingsOpen(false)} />}
+      {groupInfoOpen && currentChat && (
+        <GroupInfoPopup
+          chatId={currentChat.id}
+          onClose={() => setGroupInfoOpen(false)}
+          onUpdated={() => void refreshChats()}
+          onLeft={() => {
+            void refreshChats();
+            openChat(null);
+          }}
+        />
+      )}
+      {/* Выбор чата для пересылки сообщения */}
+      {forwarding && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
+          <button
+            type="button"
+            aria-label="Отменить пересылку"
+            onClick={() => setForwarding(null)}
+            className="popup-backdrop absolute inset-0 cursor-default bg-ink/25 backdrop-blur-sm"
+          />
+          <div className="popup-enter relative flex max-h-[70vh] w-full max-w-[21rem] flex-col rounded-[24px] bg-card p-4 shadow-[0_24px_80px_rgba(16,20,24,0.28)] ring-1 ring-ink/8">
+            <h2 className="mb-1 px-1 font-display text-[1.05rem] font-semibold tracking-[-0.02em]">
+              Переслать в…
+            </h2>
+            <p className="mb-2 truncate px-1 text-[0.78rem] text-ink-muted">
+              {forwarding.text || forwarding.attachment?.name || "вложение"}
+            </p>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {chats
+                .filter((c) => c.id !== selectedChat)
+                .map((chat) => (
+                  <button
+                    key={chat.id}
+                    onClick={() => void handleSendForward(chat.id)}
+                    className="flex w-full items-center gap-3 rounded-[12px] px-2 py-2 text-left hover:bg-ink/5"
+                  >
+                    <Avatar
+                      username={chat.name}
+                      avatar={chat.avatar}
+                      emoji={chat.emoji}
+                      color={chat.color}
+                      gradient={chat.gradient}
+                      size={36}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[0.9rem]">
+                      {displayName(chat.name)}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Экран звонка поверх всего */}
+      {(() => {
+        const callChat = chats.find((c) => c.id === callChatId) ?? currentChat;
+        return (
+          <CallOverlay
+            phase={callPhase}
+            peerName={callChat ? displayName(callChat.name) : "Абонент"}
+            peerAvatar={{
+              avatar: callChat?.avatar ?? null,
+              emoji: callChat?.emoji ?? null,
+              color: callChat?.color ?? null,
+              gradient: callChat?.gradient ?? null,
+            }}
+            muted={callMuted}
+            seconds={callSeconds}
+            note={callNote}
+            onToggleMute={toggleCallMute}
+            onAccept={() => void acceptIncomingCall()}
+            onDecline={declineIncomingCall}
+            onEnd={hangUpCall}
+          />
+        );
+      })()}
+      {/* Sidebar — на мобильном виден, пока не выбран чат */}
+      <aside
+        className={`${
+          selectedChat ? "hidden md:flex" : "flex"
+        } w-full flex-col border-r border-line/50 md:flex md:w-[22rem]`}
+      >
+        {/* Sidebar header */}
+        <div className="flex items-center justify-between px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))]">
+          <h1 className="font-display text-[1.2rem] font-semibold tracking-[-0.02em]">Kilin</h1>
+          <button
+            aria-label="Новый чат"
+            title="Новый чат"
+            onClick={() => setNewChatOpen((v) => !v)}
+            className="press flex size-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-ink/8 hover:text-ink"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Search */}
+        <div className="px-3 pb-3">
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Поиск"
+            className="w-full rounded-full bg-ink/5 px-4 py-2 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+          />
+        </div>
+
+        {/* Chat list */}
+        <div className="flex-1 overflow-y-auto overscroll-contain px-2">
+          {visibleChats.length === 0 ? (
+            <p className="px-3 py-8 text-center text-[0.85rem] text-ink-muted">
+              {chats.length === 0
+                ? "Пока нет чатов. Нажмите ✏️ и введите @имя пользователя"
+                : "Ничего не найдено"}
+            </p>
+          ) : (
+            visibleChats.map((chat) => (
+              <button
+                key={chat.id}
+                onClick={() => openChat(chat.id)}
+                className={`flex w-full items-start gap-3 rounded-full px-4 py-2.5 text-left transition-colors ${
+                  selectedChat === chat.id ? "bg-ink/8" : "hover:bg-ink/3"
+                }`}
+              >
+                {/* Avatar */}
+                <Avatar
+                  username={chat.name}
+                  avatar={chat.avatar}
+                  emoji={chat.emoji}
+                  color={chat.color}
+                  gradient={chat.gradient}
+                  size={48}
+                  className="mt-0.5"
+                />
+
+                {/* Content */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1">
+                      {chat.kind === "group" && (
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="shrink-0 text-ink-muted"
+                          aria-label="Группа"
+                        >
+                          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                          <circle cx="9" cy="7" r="4" />
+                          <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+                        </svg>
+                      )}
+                      <span className="truncate font-medium">{displayName(chat.name)}</span>
+                      {chat.kind !== "group" && isSupportUsername(chat.name) && (
+                        <VerifiedBadge size={13} />
+                      )}
+                    </span>
+                    <span className="shrink-0 text-[0.75rem] text-ink-muted">
+                      {chat.lastMessage ? formatTime(chat.lastMessage.timestamp) : ""}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-2">
+                    <p className={`truncate text-[0.85rem] ${chat.typing.length > 0 ? "text-blue-deep" : "text-ink-muted"}`}>
+                      {chat.typing.length > 0
+                        ? `${chat.typing.slice(0, 2).map(displayName).join(", ")} печатает…`
+                        : chat.lastMessage
+                          ? `${chat.lastMessage.isOwn ? "Вы: " : ""}${chat.lastMessage.text}`
+                          : "Нет сообщений"}
+                    </p>
+                    {chat.muted && chat.unread > 0 ? (
+                      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-ink-muted text-[0.7rem] font-medium text-card">
+                        {chat.unread}
+                      </span>
+                    ) : chat.unread > 0 ? (
+                      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-blue text-[0.7rem] font-medium text-white">
+                        {chat.unread}
+                      </span>
+                    ) : chat.muted ? (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink-muted" aria-label="Уведомления отключены">
+                        <path d="M13.73 21a2 2 0 0 1-3.46 0M18.63 13A17.9 17.9 0 0 1 18 8M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.33-5M1 1l22 22" />
+                      </svg>
+                    ) : null}
+                  </div>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+
+        {/* New chat dialog */}
+        <div className="relative px-3">
+          {newChatOpen && (
+            <>
+              <button
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-10 cursor-default"
+                onClick={() => setNewChatOpen(false)}
+              />
+              <div className="absolute bottom-full left-3 right-3 z-20 mb-2 rounded-[16px] bg-card p-3 shadow-[0_8px_30px_rgba(16,20,24,0.12)] ring-1 ring-ink/8">
+                {/* Вкладки: личный чат или группа */}
+                <div className="mb-2 grid grid-cols-2 gap-1 rounded-[10px] bg-ink/5 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setNewChatTab("dm")}
+                    className={`rounded-[8px] px-2 py-1 text-[0.8rem] font-medium transition-colors ${
+                      newChatTab === "dm" ? "bg-card text-ink shadow-sm" : "text-ink-muted"
+                    }`}
+                  >
+                    Личный чат
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewChatTab("group")}
+                    className={`rounded-[8px] px-2 py-1 text-[0.8rem] font-medium transition-colors ${
+                      newChatTab === "group" ? "bg-card text-ink shadow-sm" : "text-ink-muted"
+                    }`}
+                  >
+                    Группа
+                  </button>
+                </div>
+                {newChatTab === "dm" ? (
+                <form onSubmit={handleCreateDm} noValidate>
+                  <p className="mb-2 px-1 text-[0.8rem] text-ink-muted">
+                    Имя пользователя — начнём личный чат
+                  </p>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[0.9rem] text-ink-muted">@</span>
+                    <input
+                      ref={dmInputRef}
+                      autoFocus
+                      type="text"
+                      value={dmUsername}
+                      onChange={(e) => {
+                        setDmUsername(e.target.value.toLowerCase());
+                        setDmError(null);
+                      }}
+                      placeholder="username"
+                      className="w-full rounded-[10px] bg-ink/5 py-2 pr-3 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+                      style={{ paddingLeft: "1.6rem" }}
+                    />
+                  </div>
+                  <div className="mt-1.5 h-4 px-1">
+                    {dmError && (
+                      <p role="alert" className="text-[0.75rem] text-danger">
+                        {dmError}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={dmBusy || !dmUsername.trim()}
+                    className="press w-full rounded-[10px] bg-btn px-3 py-2 text-[0.85rem] font-medium text-white disabled:opacity-40"
+                  >
+                    {dmBusy ? "..." : "Начать чат"}
+                  </button>
+                </form>
+                ) : (
+                <form onSubmit={handleCreateGroup} noValidate>
+                  <p className="mb-2 px-1 text-[0.8rem] text-ink-muted">
+                    Название и участники через запятую
+                  </p>
+                  <input
+                    autoFocus
+                    type="text"
+                    value={groupTitle}
+                    onChange={(e) => {
+                      setGroupTitle(e.target.value);
+                      setDmError(null);
+                    }}
+                    placeholder="Название группы"
+                    maxLength={60}
+                    className="w-full rounded-[10px] bg-ink/5 px-3 py-2 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+                  />
+                  <div className="relative mt-1.5">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[0.9rem] text-ink-muted">@</span>
+                    <input
+                      type="text"
+                      value={groupMembers}
+                      onChange={(e) => {
+                        setGroupMembers(e.target.value.toLowerCase());
+                        setDmError(null);
+                      }}
+                      placeholder="username1, username2"
+                      className="w-full rounded-[10px] bg-ink/5 py-2 pr-3 text-base outline-none placeholder:text-ink-muted focus:bg-ink/8"
+                      style={{ paddingLeft: "1.6rem" }}
+                    />
+                  </div>
+                  <div className="mt-1.5 h-4 px-1">
+                    {dmError && (
+                      <p role="alert" className="text-[0.75rem] text-danger">
+                        {dmError}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={dmBusy || !groupTitle.trim()}
+                    className="press w-full rounded-[10px] bg-btn px-3 py-2 text-[0.85rem] font-medium text-white disabled:opacity-40"
+                  >
+                    {dmBusy ? "..." : "Создать группу"}
+                  </button>
+                </form>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Profile */}
+        <div className="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+          {profileOpen && (
+            <>
+              <button
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-10 cursor-default"
+                onClick={() => setProfileOpen(false)}
+              />
+              <div className="absolute bottom-full left-3 right-3 z-20 mb-2 rounded-[16px] bg-card p-2 shadow-[0_8px_30px_rgba(16,20,24,0.12)] ring-1 ring-ink/8">
+                <button
+                  onClick={() => openProfile(me.username)}
+                  className="flex w-full items-center gap-3 rounded-[10px] px-2 py-2 text-left hover:bg-ink/5"
+                >
+                  <Avatar
+                    username={me.username}
+                    avatar={me.avatar}
+                    emoji={me.emoji}
+                    color={me.color}
+                    gradient={me.gradient}
+                    size={36}
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-[0.9rem] font-medium">{me.username}</p>
+                    <p className="truncate text-[0.75rem] text-ink-muted">в сети</p>
+                  </div>
+                </button>
+                <button
+                  onClick={() => openProfile(me.username)}
+                  className="mt-1 w-full rounded-[10px] px-2 py-2 text-left text-[0.85rem] hover:bg-ink/5"
+                >
+                  Мой профиль
+                </button>
+                <button
+                  onClick={() => {
+                    setProfileOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                  className="mt-1 w-full rounded-[10px] px-2 py-2 text-left text-[0.85rem] hover:bg-ink/5"
+                >
+                  Настройки
+                </button>
+                <button
+                  onClick={handleLogout}
+                  className="w-full rounded-[10px] px-2 py-2 text-left text-[0.85rem] text-danger hover:bg-danger/8"
+                >
+                  Выйти из аккаунта
+                </button>
+              </div>
+            </>
+          )}
+          <button
+            onClick={() => setProfileOpen((v) => !v)}
+            className={`flex w-full items-center gap-3 rounded-[14px] px-3 py-2 text-left transition-colors ${
+              profileOpen ? "bg-ink/8" : "hover:bg-ink/3"
+            }`}
+          >
+            <Avatar
+                    username={me.username}
+                    avatar={me.avatar}
+                    emoji={me.emoji}
+                    color={me.color}
+                    gradient={me.gradient}
+                    size={36}
+                  />
+            <span className="truncate text-[0.9rem] font-medium">{me.username}</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main chat area — на мобильном тянется пальцем вправо (сворачивание чата) */}
+      <main
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        style={{
+          transform: swipeX > 0 ? `translateX(${swipeX}px)` : "translateX(0)",
+          transition:
+            swipeX > 0 ? "none" : "transform 240ms cubic-bezier(0.3, 1.1, 0.4, 1)",
+          boxShadow: swipeX > 0 ? "-12px 0 32px rgba(16,20,24,0.12)" : undefined,
+        }}
+        className={`${
+          selectedChat ? "flex" : "hidden md:flex"
+        } relative flex-1 flex-col bg-page`}
+      >
+        {/* Chat header — floating with blur fade */}
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-10">
+          <div className="bg-gradient-to-b from-card via-card/85 to-transparent px-6 pb-8 pt-[max(1rem,env(safe-area-inset-top))] backdrop-blur-[2px] [mask-image:linear-gradient(to_bottom,black_55%,transparent)]">
+            <div className="pointer-events-auto flex items-center gap-3">
+              {currentChat && (
+                <>
+                  <button
+                    aria-label="Назад к чатам"
+                    onClick={() => openChat(null)}
+                    className="-ml-2 flex size-8 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink md:hidden"
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M19 12H5M12 19l-7-7 7-7" />
+                    </svg>
+                  </button>
+                  {/* Аватар и имя: у группы — карточка группы, у личного — профиль */}
+                  <button
+                    onClick={() =>
+                      currentChat.kind === "group" ? setGroupInfoOpen(true) : openProfile(currentChat.name)
+                    }
+                    className="flex min-w-0 flex-1 items-center gap-3 rounded-full p-1 -m-1 transition-colors hover:bg-ink/5"
+                    title={currentChat.kind === "group" ? "О группе" : "Открыть профиль"}
+                  >
+                <Avatar
+                  username={currentChat.name}
+                  avatar={currentChat.avatar}
+                  emoji={currentChat.emoji}
+                  color={currentChat.color}
+                  gradient={currentChat.gradient}
+                  size={40}
+                />
+                <div className="min-w-0 text-left">
+                  <h2 className="flex items-center gap-1.5 truncate font-display text-[1.05rem] font-semibold leading-tight hover:underline">
+                    <span className="truncate">{displayName(currentChat.name)}</span>
+                    {currentChat.kind !== "group" && isSupportUsername(currentChat.name) && (
+                      <VerifiedBadge size={15} />
+                    )}
+                  </h2>
+                  <p className={`truncate text-[0.75rem] ${typingUsers.length > 0 ? "text-blue-deep" : "text-ink-muted"}`}>
+                    {typingUsers.length > 0
+                      ? typingUsers.length > 1
+                        ? `${typingUsers.length} печатают…`
+                        : `${displayName(typingUsers[0])} печатает…`
+                      : currentChat.kind === "group"
+                        ? participantsLabel(currentChat.membersCount)
+                        : currentChat.online
+                          ? "в сети"
+                          : formatLastSeen(currentChat.lastSeenAt)}
+                  </p>
+                </div>
+              </button>
+                  {/* Поиск по сообщениям чата */}
+                  <button
+                    type="button"
+                    aria-label="Поиск в чате"
+                    title="Поиск в чате"
+                    onClick={() => {
+                      setChatSearchOpen((v) => !v);
+                      setChatSearchQuery("");
+                    }}
+                    className={`press flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-ink/8 hover:text-ink ${
+                      chatSearchOpen ? "bg-ink/8 text-ink" : "text-ink-muted"
+                    }`}
+                  >
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="m21 21-4.3-4.3" />
+                    </svg>
+                  </button>
+                  {/* Мьют уведомлений чата */}
+                  <button
+                    type="button"
+                    aria-label={currentChat.muted ? "Включить уведомления" : "Отключить уведомления"}
+                    title={currentChat.muted ? "Включить уведомления" : "Отключить уведомления"}
+                    onClick={() => void toggleMute()}
+                    className={`press flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-ink/8 ${
+                      currentChat.muted ? "text-ink" : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {currentChat.muted ? (
+                      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M13.73 21a2 2 0 0 1-3.46 0M18.63 13A17.9 17.9 0 0 1 18 8M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.33-5M1 1l22 22" />
+                      </svg>
+                    ) : (
+                      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" />
+                      </svg>
+                    )}
+                  </button>
+                  {/* Позвонить — только в личных чатах */}
+                  {currentChat.kind !== "group" && (
+                    <button
+                      type="button"
+                      aria-label="Позвонить"
+                      title="Позвонить"
+                      onClick={() => void startOutgoingCall()}
+                      disabled={callPhase !== "idle"}
+                      className="press flex size-9 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink disabled:opacity-40"
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+                      </svg>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Поле поиска по сообщениям открытого чата */}
+        {currentChat && chatSearchOpen && (
+          <div className="absolute inset-x-0 top-[4.25rem] z-10 px-6">
+            <input
+              autoFocus
+              type="search"
+              value={chatSearchQuery}
+              onChange={(e) => setChatSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setChatSearchOpen(false);
+                  setChatSearchQuery("");
+                }
+              }}
+              placeholder="Поиск по сообщениям"
+              className="w-full rounded-full bg-card px-4 py-2 text-[0.85rem] shadow-[0_4px_16px_rgba(16,20,24,0.12)] ring-1 ring-ink/10 outline-none"
+            />
+          </div>
+        )}
+
+        {/* Messages area */}
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 pt-24 md:px-6"
+        >
+          <div className="mx-auto max-w-[45rem]">
+            {!currentChat ? (
+              <div className="text-center text-[0.85rem] text-ink-muted">
+                Выберите чат или начните новый — ✏️ в левом верхнем углу
+              </div>
+            ) : searchResults ? (
+              <div className="space-y-1">
+                {searchResults.length === 0 ? (
+                  <p className="py-8 text-center text-[0.85rem] text-ink-muted">
+                    По «{chatSearchQuery.trim()}» ничего не найдено
+                  </p>
+                ) : (
+                  searchResults.map((msg) => (
+                    <button
+                      key={msg.id}
+                      onClick={() => jumpToMessage(msg.id)}
+                      className="block w-full rounded-[12px] px-3 py-2 text-left transition-colors hover:bg-ink/5"
+                    >
+                      <span className="flex items-baseline justify-between gap-2 text-[0.7rem] text-ink-muted">
+                        <span>{msg.isOwn ? "Вы" : displayName(msg.sender)}</span>
+                        <span>{formatMessageTime(msg.timestamp)}</span>
+                      </span>
+                      <span className="mt-0.5 block truncate text-[0.85rem]">
+                        {msg.text || msg.attachment?.name || ""}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : groupedMessages.length === 0 ? (
+              <div className="text-center text-[0.85rem] text-ink-muted">
+                Начало переписки
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {groupedMessages.map((group, groupIdx) => (
+                  <div key={groupIdx} className="space-y-2">
+                    {/* Messages */}
+                    {group.messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        id={`msg-${msg.id}`}
+                        className={`group flex items-center gap-1.5 ${
+                          msg.isOwn ? "justify-end" : "justify-start"
+                        }`}
+                      >
+                        {/* Мини-аватар отправителя у входящих сообщений */}
+                        {!msg.isOwn && (
+                          <Avatar
+                            username={msg.sender}
+                            avatar={msg.senderAvatar}
+                            emoji={msg.senderEmoji}
+                            color={msg.senderColor}
+                            gradient={msg.senderGradient}
+                            size={24}
+                            className="mb-5"
+                          />
+                        )}
+                        {/* Пузырь с реакциями */}
+                        <div
+                          className={`flex max-w-[min(75%,30rem)] flex-col ${
+                            msg.isOwn ? "items-end" : "items-start"
+                          }`}
+                        >
+                          <div
+                            className={`w-fit max-w-full px-4 py-2.5 [overflow-wrap:anywhere] ${
+                              msg.isOwn
+                                ? "rounded-[20px] rounded-br-[6px] bg-blue text-white"
+                                : "rounded-[20px] rounded-bl-[6px] bg-ink/5 text-ink"
+                            } ${searchHighlight === msg.id ? "ring-2 ring-blue ring-offset-2 ring-offset-page" : ""}`}
+                          >
+                            {/* В группах подписываем автора у чужих пузырей */}
+                            {!msg.isOwn && currentChat?.kind === "group" && (
+                              <span className="mb-0.5 block text-[0.75rem] font-semibold text-blue-deep">
+                                {displayName(msg.sender)}
+                              </span>
+                            )}
+                            {msg.forwardedFrom && (
+                              <span
+                                className={`mb-0.5 block text-[0.72rem] italic ${
+                                  msg.isOwn ? "text-white/75" : "text-ink-muted"
+                                }`}
+                              >
+                                Переслано от @{msg.forwardedFrom}
+                              </span>
+                            )}
+                            {msg.reply && (
+                              <button
+                                onClick={() => {
+                                  const target = msg.reply;
+                                  if (target) scrollToMessage(target.id);
+                                }}
+                                className={`mb-1.5 block w-full max-w-full rounded-[10px] border-l-[3px] px-2 py-1 text-left text-[0.8rem] leading-snug ${
+                                  msg.isOwn
+                                    ? "border-white/60 bg-white/15 text-white"
+                                    : "border-ink/30 bg-ink/8 text-ink"
+                                }`}
+                              >
+                                <span className="block font-medium">{displayName(msg.reply.sender)}</span>
+                                <span className="block truncate opacity-90">{msg.reply.text}</span>
+                              </button>
+                            )}
+                            {msg.attachment?.kind === "image" && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={msg.attachment.dataUrl}
+                                alt={msg.attachment.name}
+                                onClick={() => {
+                                  const src = msg.attachment?.dataUrl;
+                                  if (src) setLightbox(src);
+                                }}
+                                className="mb-1.5 max-h-64 w-auto cursor-zoom-in rounded-[12px] object-cover"
+                              />
+                            )}
+                            {msg.attachment?.kind === "video" && (
+                              <video
+                                src={msg.attachment.dataUrl}
+                                controls
+                                className="mb-1.5 max-h-64 w-auto rounded-[12px]"
+                              />
+                            )}
+                            {msg.attachment?.kind === "audio" && (
+                              <VoiceMessage src={msg.attachment.dataUrl} own={msg.isOwn} />
+                            )}
+                            <Markdown text={msg.text} own={msg.isOwn} />
+                            <span
+                              className={`mt-1 flex items-center justify-end gap-1 text-[0.7rem] ${
+                                msg.isOwn ? "text-white/70" : "text-ink-muted"
+                              }`}
+                            >
+                              {msg.edited && <span>изменено · </span>}
+                              {formatMessageTime(msg.timestamp)}
+                              {msg.isOwn && (
+                                <svg
+                                  width="15"
+                                  height="15"
+                                  viewBox="0 0 20 20"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.8"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-label={msg.read ? "Прочитано" : "Отправлено"}
+                                >
+                                  {msg.read ? (
+                                    <>
+                                      <path d="M2 11l3.4 3.4L10.8 7" />
+                                      <path d="M9.2 11l3.4 3.4L18 7" />
+                                    </>
+                                  ) : (
+                                    <path d="M4.5 10.5l4 4L15.5 5.5" />
+                                  )}
+                                </svg>
+                              )}
+                            </span>
+                          </div>
+
+                          {/* Реакции */}
+                          {msg.reactions.length > 0 && (
+                            <div className={`mt-1 flex flex-wrap gap-1 ${msg.isOwn ? "justify-end" : "justify-start"}`}>
+                              {msg.reactions.map((r) => (
+                                <button
+                                  key={r.emoji}
+                                  onClick={() => toggleReaction(msg.id, r.emoji)}
+                                  title={r.mine ? "Убрать реакцию" : "Поставить такую же"}
+                                  className={`press flex items-center gap-0.5 rounded-full bg-card px-2 py-0.5 text-[0.75rem] ring-1 ${
+                                    r.mine ? "ring-blue" : "ring-ink/10"
+                                  }`}
+                                >
+                                  <span>{r.emoji}</span>
+                                  {r.count > 1 && (
+                                    <span className="font-medium text-ink">{r.count}</span>
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Кнопка действий */}
+                        <div className="relative shrink-0">
+                          <button
+                            aria-label="Действия с сообщением"
+                            onClick={() => setMenuFor((m) => (m === msg.id ? null : msg.id))}
+                            className={`press flex size-7 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink max-md:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 ${
+                              menuFor === msg.id ? "opacity-100" : ""
+                            }`}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                              <circle cx="5" cy="12" r="1.6" />
+                              <circle cx="12" cy="12" r="1.6" />
+                              <circle cx="19" cy="12" r="1.6" />
+                            </svg>
+                          </button>
+
+                          {/* Меню: реакции + ответ + копирование.
+                              На мобильном — фиксированная панель снизу: absolute-меню
+                              у первых сообщений обрезается контейнером скролла. */}
+                          {menuFor === msg.id && (
+                            <div
+                              className={`max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(env(safe-area-inset-bottom)+5rem)] max-md:z-30 max-md:rounded-[16px] w-max max-md:w-auto rounded-[14px] bg-card p-1.5 shadow-[0_8px_30px_rgba(16,20,24,0.12)] ring-1 ring-ink/8 ${
+                                msg.isOwn ? "md:right-0" : "md:left-0"
+                              } md:absolute md:bottom-full md:z-20 md:mb-1`}
+                            >
+                              <div className="flex gap-0.5">
+                                {QUICK_EMOJI.map((emoji) => (
+                                  <button
+                                    key={emoji}
+                                    onClick={() => toggleReaction(msg.id, emoji)}
+                                    className="press flex size-8 items-center justify-center rounded-full text-[1.05rem] hover:bg-ink/8"
+                                  >
+                                    {emoji}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="mt-1 border-t border-ink/8 pt-1">
+                                <button
+                                  onClick={() => {
+                                    setReplyTo(msg);
+                                    setMenuFor(null);
+                                    requestAnimationFrame(() => textareaRef.current?.focus());
+                                  }}
+                                  className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                >
+                                  Ответить
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setForwarding(msg);
+                                    setMenuFor(null);
+                                  }}
+                                  className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                >
+                                  Переслать
+                                </button>
+                                <button
+                                  onClick={() => copyMessage(msg.text)}
+                                  className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                >
+                                  Копировать
+                                </button>
+                                {msg.isOwn && (
+                                  <>
+                                    <div className="mt-1 border-t border-ink/8 pt-1">
+                                      <button
+                                        onClick={() => {
+                                          setEditing({ id: msg.id, text: msg.text });
+                                          setReplyTo(null);
+                                          setMenuFor(null);
+                                          requestAnimationFrame(() => textareaRef.current?.focus());
+                                        }}
+                                        className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                      >
+                                        Редактировать
+                                      </button>
+                                      {confirmDelete && menuFor === msg.id ? (
+                                        <div className="flex gap-1 px-1 py-1">
+                                          <button
+                                            onClick={() => removeMessage(msg.id)}
+                                            className="flex-1 rounded-[8px] bg-danger/10 px-2 py-1.5 text-[0.8rem] font-medium text-danger hover:bg-danger/20"
+                                          >
+                                            Удалить
+                                          </button>
+                                          <button
+                                            onClick={() => setConfirmDelete(false)}
+                                            className="flex-1 rounded-[8px] px-2 py-1.5 text-[0.8rem] text-ink-muted hover:bg-ink/5"
+                                          >
+                                            Отмена
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          onClick={() => setConfirmDelete(true)}
+                                          className="w-full rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] text-danger hover:bg-danger/8"
+                                        >
+                                          Удалить
+                                        </button>
+                                      )}
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Кнопка «вниз» — появляется, когда ушли от конца переписки */}
+          {!atBottom && (
+            <button
+              type="button"
+              aria-label="Прокрутить вниз"
+              onClick={() => {
+                atBottomRef.current = true;
+                setAtBottom(true);
+                messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+              }}
+              className="press sticky bottom-2 left-full mr-1 flex size-10 items-center justify-center rounded-full bg-card text-ink shadow-[0_4px_16px_rgba(16,20,24,0.15)] ring-1 ring-ink/8"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 5v14M19 12l-7 7-7-7" />
+              </svg>
+            </button>
+          )}
+        </div>
+
+        {/* Полноэкранный просмотр фото */}
+        {lightbox && (
+          <button
+            type="button"
+            aria-label="Закрыть просмотр"
+            onClick={() => setLightbox(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-6"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={lightbox} alt="Фото" className="max-h-full max-w-full rounded-[12px]" />
+          </button>
+        )}
+
+        {/* Оверлей закрывает меню сообщений по клику мимо */}
+        {menuFor && (
+          <button
+            aria-hidden
+            tabIndex={-1}
+            className="fixed inset-0 z-10 cursor-default"
+            onClick={() => setMenuFor(null)}
+          />
+        )}
+
+        {/* Input area — снизу учитываем «домашнюю полоску» iPhone */}
+        <div className="px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4 md:px-6">
+          <form onSubmit={handleSend} className="mx-auto max-w-[45rem]">
+            {editing && (
+              <div className="mb-2 rounded-[12px] bg-ink/5 px-3 py-2">
+                <p className="mb-1 text-[0.75rem] font-medium text-ink-muted">Редактирование</p>
+                <textarea
+                  autoFocus
+                  rows={2}
+                  value={editing.text}
+                  onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                  maxLength={MAX_MESSAGE_LENGTH}
+                  className="w-full resize-none bg-transparent text-base leading-[1.4] outline-none"
+                />
+                <div className="mt-1 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(null)}
+                    className="rounded-[8px] px-2 py-1 text-[0.8rem] text-ink-muted hover:text-ink"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveEdit}
+                    disabled={!editing.text.trim()}
+                    className="rounded-[8px] bg-btn px-3 py-1 text-[0.8rem] font-medium text-white disabled:opacity-40"
+                  >
+                    Сохранить
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {attachment && (
+              <div className="mb-2 flex items-center gap-2 rounded-[12px] bg-ink/5 px-3 py-2">
+                {attachment.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={attachment.dataUrl} alt={attachment.name} className="size-10 rounded-[8px] object-cover" />
+                ) : (
+                  <video src={attachment.dataUrl} className="size-10 rounded-[8px] object-cover" />
+                )}
+                <span className="min-w-0 flex-1 truncate text-[0.8rem]">{attachment.name}</span>
+                <button
+                  type="button"
+                  aria-label="Убрать вложение"
+                  onClick={() => setAttachment(null)}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+            )}
+
+            {replyTo && (
+              <div className="mb-2 flex items-center gap-2 rounded-[12px] bg-ink/5 px-3 py-2">
+                <div className="min-w-0 flex-1 text-[0.8rem]">
+                  <span className="block font-medium">Ответ {replyTo.sender}</span>
+                  <span className="block truncate text-ink-muted">{replyTo.text}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Отменить ответ"
+                  onClick={() => setReplyTo(null)}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+            )}
+            <div className="relative flex items-end gap-1">
+              {!recording && (
+                <button
+                  type="button"
+                  aria-label="Прикрепить фото или видео"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="press flex size-10 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                  </svg>
+                </button>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void pickAttachment(file);
+                  e.target.value = "";
+                }}
+              />
+              {recording ? (
+                <div className="flex h-[46px] flex-1 items-center gap-3 rounded-[24px] bg-field px-4">
+                  {/* Панель записи вместо поля: красный пульс, таймер, отмена и отправка */}
+                  <span className="relative flex size-3">
+                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-danger opacity-60" />
+                    <span className="relative inline-flex size-3 rounded-full bg-danger" />
+                  </span>
+                  <span className="text-[0.9rem] tabular-nums text-ink">
+                    {formatRecordTime(recordSeconds)}
+                  </span>
+                  <span className="hidden text-[0.8rem] text-ink-muted sm:block">
+                    запись голосового…
+                  </span>
+                  <span className="flex-1" />
+                  <button
+                    type="button"
+                    aria-label="Отменить запись"
+                    onClick={() => stopRecording(false)}
+                    className="press flex size-9 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                      <path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-9 0l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Отправить голосовое"
+                    onClick={() => stopRecording(true)}
+                    className="press flex size-10 items-center justify-center rounded-full bg-btn text-white"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 19V5M5 12l7-7 7 7" />
+                    </svg>
+                  </button>
+                </div>
+              ) : (
+              <>
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={message}
+                onChange={(e) => {
+                  setMessage(e.target.value);
+                  autoResize();
+                  notifyTyping();
+                }}
+                onKeyDown={(e) => {
+                  // Enter отправляет, Shift+Enter переносит строку
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                placeholder={currentChat ? "Сообщение..." : "Выберите чат"}
+                disabled={!currentChat}
+                maxLength={MAX_MESSAGE_LENGTH}
+                className="composer-textarea max-h-32 w-full resize-none rounded-[24px] border-none bg-field py-3 pl-5 pr-14 text-base leading-[1.4] outline-none transition-all focus:bg-card focus:shadow-[0_0_0_1px_rgba(16,20,24,0.1)] disabled:opacity-60"
+              />
+              {message.trim() || attachment ? (
+                <button
+                  type="submit"
+                  disabled={!currentChat}
+                  className="press absolute bottom-[3px] right-[3px] flex size-10 items-center justify-center rounded-full bg-btn text-white disabled:opacity-40"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 19V5M5 12l7-7 7 7" />
+                  </svg>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="Записать голосовое"
+                  disabled={!currentChat}
+                  onClick={() => void startRecording()}
+                  className="press absolute bottom-[3px] right-[3px] flex size-10 items-center justify-center rounded-full text-ink-muted hover:bg-ink/10 hover:text-ink disabled:opacity-40"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="9" y="3" width="6" height="11" rx="3" />
+                    <path d="M5 11a7 7 0 0 0 14 0" />
+                    <path d="M12 18v3" />
+                  </svg>
+                </button>
+              )}
+              </>
+              )}
+            </div>
+            <div className="flex h-5 items-start justify-between gap-2 pt-1">
+              <span className="text-[0.75rem] text-danger">{mediaError}</span>
+              <span className="flex-1" />
+              {message.length > COUNTER_THRESHOLD && (
+                <span
+                  className={`text-[0.75rem] ${
+                    message.length >= MAX_MESSAGE_LENGTH ? "text-danger" : "text-ink-muted"
+                  }`}
+                >
+                  {message.length} / {MAX_MESSAGE_LENGTH}
+                </span>
+              )}
+            </div>
+          </form>
+        </div>
+      </main>
+    </div>
+  );
+}
