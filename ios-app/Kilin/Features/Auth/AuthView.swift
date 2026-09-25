@@ -3,124 +3,150 @@ import SwiftUI
 struct AuthView: View {
     @Environment(AppModel.self) private var app
 
-    @State private var createAccount = false
     @State private var email = ""
     @State private var password = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var errorCount = 0
+    @State private var modeToggles = 0
     @State private var showServer = false
     @FocusState private var focus: Field?
 
     enum Field { case email, password }
 
+    private var createAccount: Bool { app.signUpMode }
+
     private var canSubmit: Bool {
         email.contains("@") && password.count >= (createAccount ? 8 : 1) && !busy
     }
 
+    /// Сколько символов пароля не хватает при регистрации (0 — хватает).
+    private var missingPasswordChars: Int {
+        createAccount && !password.isEmpty ? max(0, 8 - password.count) : 0
+    }
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                KilinBackdrop()
+        ScrollView {
+            VStack(spacing: 28) {
+                header
+                form
+                    .shake(errorCount)
+                    .staggeredAppear(2)
 
-                ScrollView {
-                    VStack(spacing: 28) {
-                        header
-                        form
-                        Button {
-                            Task { await submit() }
-                        } label: {
-                            Group {
-                                if busy {
-                                    ProgressView()
-                                } else {
-                                    Text(createAccount ? "Создать аккаунт" : "Войти")
-                                        .fontWeight(.semibold)
-                                }
-                            }
-                            .foregroundStyle(Color(.systemBackground))
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.glassProminent)
-                        .tint(.primary)
-                        .controlSize(.extraLarge)
-                        .disabled(!canSubmit)
+                Button {
+                    Task { await submit() }
+                } label: {
+                    PrimaryButtonLabel(title: createAccount ? "Создать аккаунт" : "Войти", busy: busy)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(.primary)
+                .controlSize(.extraLarge)
+                .disabled(!canSubmit)
+                .animation(.snappy, value: canSubmit)
+                .staggeredAppear(3)
 
-                        Button(createAccount ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться") {
-                            withAnimation(.snappy) {
-                                createAccount.toggle()
-                                error = nil
-                            }
-                        }
-                        .buttonStyle(.glass)
+                Button(createAccount ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться") {
+                    withAnimation(.spring(duration: 0.5, bounce: 0.25)) {
+                        app.signUpMode.toggle()
+                        error = nil
                     }
-                    .padding(24)
-                    .frame(maxWidth: 480)
-                    .frame(maxWidth: .infinity)
+                    modeToggles += 1
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .buttonStyle(.glass)
+                .contentTransition(.interpolate)
+                .staggeredAppear(4)
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Сервер", systemImage: "server.rack") { showServer = true }
-                }
-            }
-            .sheet(isPresented: $showServer) {
-                ServerSettingsView()
-                    .presentationDetents([.medium])
-            }
-            .onAppear {
-                if !AppConfig.isServerConfigured { showServer = true }
-            }
+            .padding(24)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .overlay(alignment: .topTrailing) {
+            GlassIconButton(systemImage: "server.rack", label: "Сервер") { showServer = true }
+                .padding(.trailing, 16)
+                .padding(.top, 4)
         }
         .tint(.primary)
+        .sensoryFeedback(.error, trigger: errorCount)
+        .sensoryFeedback(.selection, trigger: modeToggles)
+        .sheet(isPresented: $showServer) {
+            ServerSettingsView()
+                .presentationDetents([.medium])
+        }
+        .onAppear {
+            if !AppConfig.isServerConfigured { showServer = true }
+        }
     }
 
     private var header: some View {
         VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 44, weight: .semibold))
-                .foregroundStyle(Color(.systemBackground))
-                .frame(width: 88, height: 88)
-                .glassEffect(.regular.tint(.primary), in: .rect(cornerRadius: 24))
-                .accessibilityHidden(true)
+            KilinLogo(size: 88, bounce: modeToggles)
             Text("Kilin")
                 .font(.largeTitle.weight(.bold))
-            Text(createAccount ? "Создайте аккаунт — это минута" : "Мессенджер для своих")
-                .font(.headline)
-                .foregroundStyle(.secondary)
+                .staggeredAppear(0)
+            // Подзаголовок сменяется «выталкиванием» снизу.
+            ZStack {
+                Text(createAccount ? "Создайте аккаунт — это минута" : "Мессенджер для своих")
+                    .id(createAccount)
+                    .transition(.push(from: .bottom))
+            }
+            .font(.headline)
+            .foregroundStyle(.secondary)
+            .clipped()
+            .staggeredAppear(1)
         }
         .padding(.top, 40)
     }
 
     private var form: some View {
         VStack(spacing: 12) {
-            TextField("Почта", text: $email)
-                .textContentType(.emailAddress)
-                .keyboardType(.emailAddress)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($focus, equals: .email)
-                .submitLabel(.next)
-                .onSubmit { focus = .password }
-                .padding(16)
-                .background(.background.opacity(0.8), in: .rect(cornerRadius: 16))
+            OnboardingField(systemImage: "envelope", focused: focus == .email) {
+                TextField("Почта", text: $email)
+                    .textContentType(.emailAddress)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .email)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .password }
+            }
 
-            SecureField(createAccount ? "Пароль (от 8 символов)" : "Пароль", text: $password)
-                .textContentType(createAccount ? .newPassword : .password)
-                .focused($focus, equals: .password)
-                .submitLabel(.go)
-                .onSubmit { Task { await submit() } }
-                .padding(16)
-                .background(.background.opacity(0.8), in: .rect(cornerRadius: 16))
+            OnboardingField(systemImage: "lock", focused: focus == .password) {
+                SecureField(createAccount ? "Пароль (от 8 символов)" : "Пароль", text: $password)
+                    .textContentType(createAccount ? .newPassword : .password)
+                    .focused($focus, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await submit() } }
+            }
+
+            if missingPasswordChars > 0 {
+                Text("Ещё \(missingPasswordChars) \(Self.symbolsWord(missingPasswordChars))")
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText(countsDown: true))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             if let error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)
+                    .symbolEffect(.bounce, value: errorCount)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .animation(.snappy, value: missingPasswordChars)
+        .animation(.snappy, value: error)
+    }
+
+    private static func symbolsWord(_ count: Int) -> String {
+        let mod10 = count % 10, mod100 = count % 100
+        if mod10 == 1 && mod100 != 11 { return "символ" }
+        if (2...4).contains(mod10) && !(12...14).contains(mod100) { return "символа" }
+        return "символов"
     }
 
     private func submit() async {
@@ -136,6 +162,7 @@ struct AuthView: View {
             )
         } catch {
             withAnimation { self.error = error.localizedDescription }
+            errorCount += 1
         }
     }
 }
@@ -193,6 +220,8 @@ struct UsernameView: View {
     @State private var status: Status = .idle
     @State private var busy = false
     @State private var error: String?
+    @State private var errorCount = 0
+    @FocusState private var focused: Bool
 
     enum Status: Equatable {
         case idle, checking, available, taken(String)
@@ -202,10 +231,14 @@ struct UsernameView: View {
         username.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "@", with: "")
     }
 
+    private var canSave: Bool { status == .available && !busy }
+
     var body: some View {
-        ZStack {
-            KilinBackdrop()
+        ScrollView {
             VStack(spacing: 24) {
+                KilinLogo(size: 64)
+                    .padding(.top, 56)
+
                 VStack(spacing: 10) {
                     Text("Выберите имя")
                         .font(.largeTitle.weight(.bold))
@@ -214,56 +247,102 @@ struct UsernameView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
+                .staggeredAppear(0)
 
-                HStack {
-                    Text("@").foregroundStyle(.secondary)
-                    TextField("username", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textContentType(.username)
-                    statusIcon
-                }
-                .padding(16)
-                .background(.background.opacity(0.8), in: .rect(cornerRadius: 16))
+                VStack(spacing: 10) {
+                    OnboardingField(systemImage: "at", focused: focused, highlighted: status == .available) {
+                        TextField("username", text: $username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textContentType(.username)
+                            .focused($focused)
+                            .submitLabel(.continue)
+                            .onSubmit { Task { await save() } }
+                        statusIcon
+                    }
+                    .shake(errorCount)
 
-                if case .taken(let reason) = status {
-                    Text(reason).font(.footnote.weight(.medium))
+                    Group {
+                        if case .taken(let reason) = status {
+                            Text(reason)
+                        } else if let error {
+                            Text(error)
+                        } else if status == .available {
+                            Text("@\(normalized) свободно")
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                if let error {
-                    Text(error).font(.footnote.weight(.medium))
-                }
+                .animation(.snappy, value: status)
+                .animation(.snappy, value: error)
+                .staggeredAppear(1)
 
                 Button {
                     Task { await save() }
                 } label: {
-                    Group {
-                        if busy { ProgressView() } else { Text("Продолжить").fontWeight(.semibold) }
-                    }
-                    .foregroundStyle(Color(.systemBackground))
-                    .frame(maxWidth: .infinity)
+                    PrimaryButtonLabel(title: "Продолжить", busy: busy)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(.primary)
                 .controlSize(.extraLarge)
-                .disabled(status != .available || busy)
+                .disabled(!canSave)
+                .animation(.snappy, value: canSave)
+                .staggeredAppear(2)
 
                 Button("Выйти") { Task { await app.logout() } }
                     .buttonStyle(.glass)
+                    .staggeredAppear(3)
             }
             .padding(24)
             .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         .tint(.primary)
+        .sensoryFeedback(trigger: status) { _, new in
+            new == .available ? .success : nil
+        }
+        .sensoryFeedback(.error, trigger: errorCount)
         .task(id: normalized) { await check() }
+        .task {
+            // Клавиатура — после того как экран «приземлился».
+            try? await Task.sleep(for: .milliseconds(700))
+            focused = true
+        }
     }
 
-    @ViewBuilder
+    /// Крутилка → галочка или крестик; значки сменяют друг друга с «прыжком».
     private var statusIcon: some View {
+        ZStack {
+            switch status {
+            case .checking:
+                ProgressView()
+                    .transition(.scale.combined(with: .opacity))
+            case .available, .taken:
+                Image(systemName: status == .available ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    .foregroundStyle(status == .available ? Color.primary : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: status)
+                    .transition(.scale.combined(with: .opacity))
+            case .idle:
+                EmptyView()
+            }
+        }
+        .frame(width: 24, height: 24)
+        .animation(.spring(duration: 0.4, bounce: 0.45), value: status)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(statusLabel)
+    }
+
+    private var statusLabel: String {
         switch status {
-        case .checking: ProgressView()
-        case .available: Image(systemName: "checkmark.circle.fill").foregroundStyle(.primary)
-        case .taken: Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-        case .idle: EmptyView()
+        case .idle: ""
+        case .checking: "Проверяем имя"
+        case .available: "Имя свободно"
+        case .taken(let reason): reason
         }
     }
 
@@ -278,20 +357,27 @@ struct UsernameView: View {
         guard !Task.isCancelled else { return }
         do {
             let result = try await app.api.usernameAvailable(name)
+            // Пока шёл запрос, имя могли изменить — ответ уже не про него.
+            guard !Task.isCancelled else { return }
             status = result.available ? .available : .taken(result.reason ?? "Имя занято")
+        } catch is CancellationError {
         } catch {
+            guard !Task.isCancelled else { return }
             status = .taken(error.localizedDescription)
         }
     }
 
     private func save() async {
+        guard canSave else { return }
         busy = true
+        error = nil
         defer { busy = false }
         do {
             try await app.chooseUsername(normalized)
             await app.push.requestAuthorization()
         } catch {
             self.error = error.localizedDescription
+            errorCount += 1
         }
     }
 }

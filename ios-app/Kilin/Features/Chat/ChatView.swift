@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var store: ChatStore
     @State private var atBottom = true
@@ -10,10 +11,11 @@ struct ChatView: View {
     @State private var forwarding: Message?
     @State private var reporting: Message?
     @State private var deleting: Message?
-    @State private var showStrangerNotice = true
+    @State private var strangerDismissed: Bool
 
     init(chatId: String, app: AppModel) {
         _store = State(initialValue: ChatStore(chatId: chatId, api: app.api, myUsername: app.myUsername))
+        _strangerDismissed = State(initialValue: LocalCache.isStrangerDismissed(chatId))
     }
 
     private var chat: ChatSummary? { app.chatList.chat(store.chatId) }
@@ -21,6 +23,12 @@ struct ChatView: View {
     private var isBlocked: Bool {
         guard let chat, chat.isPersonal else { return false }
         return app.blocked.contains(chat.name)
+    }
+    /// Памятка «пишет вам впервые»: пока не закрыли и пока собеседник
+    /// не заблокирован (тогда вместо поля ввода — своя плашка).
+    private var showsStrangerNotice: Bool {
+        guard let chat, chat.stranger, chat.isPersonal else { return false }
+        return !strangerDismissed && !isBlocked
     }
 
     var body: some View {
@@ -32,13 +40,6 @@ struct ChatView: View {
                             Task { await store.loadEarlier() }
                         }
                         .buttonStyle(.glass)
-                        .padding(.vertical, 12)
-                    }
-
-                    if let chat, chat.stranger, showStrangerNotice {
-                        StrangerNotice(chat: chat, blocked: isBlocked) {
-                            showStrangerNotice = false
-                        }
                         .padding(.vertical, 12)
                     }
 
@@ -93,16 +94,28 @@ struct ChatView: View {
             }
             .animation(.snappy, value: atBottom)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isBlocked, let chat {
-                    BlockedComposer(username: chat.name)
-                } else if store.error == "Чат не найден" {
-                    EmptyView()
-                } else {
-                    ComposerView(store: store, isGroup: isGroup)
+                VStack(spacing: 0) {
+                    if isBlocked, let chat {
+                        BlockedComposer(username: chat.name)
+                    } else if store.error == "Чат не найден" {
+                        EmptyView()
+                    } else {
+                        // Памятка — над полем ввода, как в веб-версии: в начале
+                        // длинной ленты её было не видно.
+                        if showsStrangerNotice, let chat {
+                            StrangerNotice(chat: chat, onDismiss: dismissStranger)
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 8)
+                                .transition(strangerTransition)
+                        }
+                        ComposerView(store: store, isGroup: isGroup)
+                    }
                 }
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35), value: showsStrangerNotice)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.impact(weight: .light), trigger: strangerDismissed) { _, new in new }
         .toolbar { toolbarContent }
         // В чате таб-бар не нужен: он наезжал на панель ввода и ленту.
         .toolbar(.hidden, for: .tabBar)
@@ -229,6 +242,20 @@ struct ChatView: View {
         }
     }
 
+    /// Выезжает снизу, уходит — чуть сжимаясь к полю ввода.
+    private var strangerTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: .bottom).combined(with: .opacity),
+            removal: .scale(scale: 0.92, anchor: .bottom).combined(with: .opacity)
+        )
+    }
+
+    private func dismissStranger() {
+        LocalCache.dismissStranger(store.chatId)
+        strangerDismissed = true
+    }
+
     private func openInfo() {
         guard let chat else { return }
         if chat.kind == .group {
@@ -332,44 +359,138 @@ struct DayHeader: View {
 }
 
 /// Памятка о чате с незнакомцем (App Store 1.2: пожаловаться и заблокировать).
+/// Стеклянная карточка над полем ввода — тот же слой, что баннеры «Ответ на…».
 private struct StrangerNotice: View {
     @Environment(AppModel.self) private var app
     var chat: ChatSummary
-    var blocked: Bool
-    var onClose: () -> Void
+    var onDismiss: () -> Void
+
     @State private var reporting = false
+    @State private var confirmBlock = false
+    @State private var appeared = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            AvatarView(name: chat.displayName, style: chat.style, size: 56)
-            Text("\(chat.displayName) нет в ваших контактах")
-                .font(.headline)
-            if let since = chat.memberSince {
-                Text(Formatters.memberSince(since))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text("Не переходите по подозрительным ссылкам и не сообщайте коды из СМС.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            HStack {
-                Button(blocked ? "Разблокировать" : "Заблокировать", role: .destructive) {
-                    Task { await app.setBlocked(chat.name, !blocked) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "hand.raised.circle.fill")
+                    .font(.title2)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Color.accentColor)
+                    .symbolEffect(.bounce, value: appeared)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(Text(chat.displayName).fontWeight(.semibold)) пишет вам впервые")
+                        .font(.subheadline)
+                    Text(details)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("Не переходите по незнакомым ссылкам и никому не сообщайте коды из СМС, пароли и данные карт.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                Button("Пожаловаться") { reporting = true }
-                Button("Всё в порядке", action: onClose)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+
+            // В одну строку, а если не влезает (узкий экран, крупный шрифт) —
+            // «Понятно» переносится вниз на всю ширину.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    blockButton
+                    reportButton
+                    Spacer(minLength: 0)
+                    okButton(fullWidth: false)
+                }
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        blockButton
+                        reportButton
+                        Spacer(minLength: 0)
+                    }
+                    okButton(fullWidth: true)
+                }
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .accessibilityElement(children: .contain)
+        .task { appeared = true }
+        .confirmationDialog("Заблокировать @\(chat.name)?", isPresented: $confirmBlock, titleVisibility: .visible) {
+            Button("Заблокировать", role: .destructive) {
+                Task { await app.setBlocked(chat.name, true) }
+            }
+        } message: {
+            Text("Пользователь не сможет писать вам и звонить.")
+        }
         .sheet(isPresented: $reporting) {
             ReportView(chatId: chat.id, messageId: nil, username: chat.name)
                 .environment(app)
                 .presentationDetents([.medium])
+        }
+    }
+
+    private var details: String {
+        var text = "Вы раньше не переписывались, общих групп нет."
+        if let since = chat.memberSince {
+            text += " " + Formatters.memberSince(since).replacingOccurrences(of: "в Kilin", with: "В Kilin") + "."
+        }
+        return text
+    }
+
+    private var blockButton: some View {
+        Button("Заблокировать") { confirmBlock = true }
+            .buttonStyle(NoticeButtonStyle(kind: .destructive))
+    }
+
+    private var reportButton: some View {
+        Button("Пожаловаться") { reporting = true }
+            .buttonStyle(NoticeButtonStyle(kind: .secondary))
+    }
+
+    private func okButton(fullWidth: Bool) -> some View {
+        Button("Понятно", action: onDismiss)
+            .buttonStyle(NoticeButtonStyle(kind: .primary, fullWidth: fullWidth))
+    }
+}
+
+/// Кнопки памятки: плотные капсулы без стекла (стекло не кладём на стекло)
+/// с лёгким «нажатием».
+private struct NoticeButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary, destructive }
+
+    var kind: Kind
+    var fullWidth = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: !fullWidth, vertical: false)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 36)
+            .foregroundStyle(foreground)
+            .background(background, in: .capsule)
+            .contentShape(.capsule)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+
+    private var foreground: Color {
+        switch kind {
+        case .primary: .white
+        case .secondary: .primary
+        case .destructive: .red
+        }
+    }
+
+    private var background: Color {
+        switch kind {
+        case .primary: .accentColor
+        case .secondary: Color.primary.opacity(0.08)
+        case .destructive: Color.red.opacity(0.12)
         }
     }
 }

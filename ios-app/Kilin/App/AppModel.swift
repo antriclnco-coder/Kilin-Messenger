@@ -28,6 +28,8 @@ final class AppModel {
     var notice: String?
     /// Только что выбрал имя — показать шаг «Настройте профиль».
     var needsProfileSetup = false
+    /// Экран входа в режиме регистрации (шаг 1 из 3 в индикаторе).
+    var signUpMode = false
 
     let api: APIClient
     let chatList: ChatListStore
@@ -151,8 +153,12 @@ final class AppModel {
         Keychain.sessionToken = nil
         chatList.reset()
         calls.stopWatching()
+        // История звонков живёт в памяти — без этого следующий аккаунт
+        // на устройстве увидел бы чужие звонки.
+        calls.history.clear()
         me = nil
         needsProfileSetup = false
+        signUpMode = false
         blocked = []
         chatPath = []
         selectedTab = .chats

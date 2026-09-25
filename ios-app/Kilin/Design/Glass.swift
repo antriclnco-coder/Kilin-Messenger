@@ -50,26 +50,68 @@ struct GlassBanner<Content: View>: View {
 }
 
 /// Мягкий анимированный фон экранов входа — контентный слой, не стекло.
+/// Каждый шаг регистрации (`step`) сдвигает светлые пятна градиента:
+/// фон один на все шаги и плавно перетекает вслед за сменой экрана.
 struct KilinBackdrop: View {
+    var step: Int
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+
+    // Переход между шагами считаем сами: внутри TimelineView кадр
+    // перерисовывается постоянно и обычная анимация сбрасывалась бы.
+    @State private var from: Double
+    @State private var to: Double
+    @State private var changedAt = Date.distantPast
+
+    private static let shiftDuration: TimeInterval = 1.4
+
+    init(step: Int = 0) {
+        self.step = step
+        _from = State(initialValue: Double(step))
+        _to = State(initialValue: Double(step))
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
             let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
             let wobble = Float(sin(t / 3) * 0.12)
+            let s = reduceMotion ? Float(step) : Float(shift(at: context.date))
             MeshGradient(
                 width: 3,
                 height: 3,
-                points: [
-                    [0, 0], [0.5, 0], [1, 0],
-                    [0, 0.5], [0.5 + wobble, 0.5 - wobble], [1, 0.5],
-                    [0, 1], [0.5, 1], [1, 1],
-                ],
+                points: Self.points(wobble: wobble, shift: s),
                 colors: meshColors
             )
             .ignoresSafeArea()
         }
+        .onChange(of: step) { _, newStep in
+            let now = Date()
+            from = shift(at: now)
+            to = Double(newStep)
+            changedAt = now
+        }
+    }
+
+    /// Текущее смещение: от прежнего шага к новому с плавным торможением.
+    private func shift(at date: Date) -> Double {
+        let progress = min(1, max(0, date.timeIntervalSince(changedAt) / Self.shiftDuration))
+        let eased = 1 - pow(1 - progress, 3)
+        return from + (to - from) * eased
+    }
+
+    private static func points(wobble: Float, shift s: Float) -> [SIMD2<Float>] {
+        let top: Float = 0.5 + 0.2 * sin(s * 1.1)
+        let bottom: Float = 0.5 - 0.2 * sin(s * 0.9)
+        let left: Float = 0.5 + 0.15 * sin(s * 0.8)
+        let right: Float = 0.5 - 0.15 * sin(s * 1.4)
+        let centerX: Float = 0.5 + wobble + 0.16 * sin(s * 1.9)
+        let centerY: Float = 0.5 - wobble - 0.12 * sin(s * 1.3)
+        return [
+            SIMD2<Float>(0, 0), SIMD2<Float>(top, 0), SIMD2<Float>(1, 0),
+            SIMD2<Float>(0, left), SIMD2<Float>(centerX, centerY), SIMD2<Float>(1, right),
+            SIMD2<Float>(0, 1), SIMD2<Float>(bottom, 1), SIMD2<Float>(1, 1),
+        ]
     }
 
     /// Монохромный фон входа: мягкие оттенки серого, в тёмной теме — почти чёрный.

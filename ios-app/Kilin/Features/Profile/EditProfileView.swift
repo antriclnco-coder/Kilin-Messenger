@@ -170,66 +170,86 @@ struct ProfileSetupView: View {
     @Environment(AppModel.self) private var app
     @State private var draft = ProfileDraft()
     @State private var editingAvatar = false
+    @State private var errorCount = 0
 
     var body: some View {
-        ZStack {
-            KilinBackdrop()
-            ScrollView {
-                VStack(spacing: 24) {
-                    VStack(spacing: 10) {
-                        Text("Настройте профиль")
-                            .font(.largeTitle.weight(.bold))
-                        Text("Фото, смайлик или фон и пара слов о себе. Всё можно поменять потом в настройках.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(.top, 40)
-
-                    VStack(spacing: 10) {
-                        EditableAvatar(name: app.myUsername, style: draft.style, size: 120) { editingAvatar = true }
-                        Text("@\(app.myUsername)")
-                            .font(.headline)
-                    }
-
-                    BioField(draft: draft)
-
-                    if let error = draft.error {
-                        Text(error).font(.footnote.weight(.medium))
-                    }
-
-                    Button {
-                        Task {
-                            let saved = draft.hasChanges ? await draft.save(app: app) : true
-                            if saved { app.finishProfileSetup() }
-                        }
-                    } label: {
-                        Group {
-                            if draft.busy { ProgressView() } else { Text("Начать общение").fontWeight(.semibold) }
-                        }
-                        .foregroundStyle(Color(.systemBackground))
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(.primary)
-                    .controlSize(.extraLarge)
-                    .disabled(draft.busy)
-
-                    Button("Пропустить") { app.finishProfileSetup() }
-                        .buttonStyle(.glass)
+        ScrollView {
+            VStack(spacing: 24) {
+                VStack(spacing: 10) {
+                    Text("Настройте профиль")
+                        .font(.largeTitle.weight(.bold))
+                    Text("Фото, смайлик или фон и пара слов о себе. Всё можно поменять потом в настройках.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .padding(24)
-                .frame(maxWidth: 480)
-                .frame(maxWidth: .infinity)
+                .padding(.top, 56)
+                .staggeredAppear(0)
+
+                VStack(spacing: 10) {
+                    // Аватар «подпрыгивает», когда его поменяли в редакторе.
+                    EditableAvatar(name: app.myUsername, style: draft.style, size: 120) { editingAvatar = true }
+                        .popOnChange(of: draft.style)
+                    Text("@\(app.myUsername)")
+                        .font(.headline)
+                }
+                .staggeredAppear(1)
+
+                BioField(draft: draft)
+                    .staggeredAppear(2)
+
+                if let error = draft.error {
+                    Label(error, systemImage: "exclamationmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .shake(errorCount)
+                }
+
+                Button {
+                    Task { await finish() }
+                } label: {
+                    PrimaryButtonLabel(title: "Начать общение", busy: draft.busy)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(.primary)
+                .controlSize(.extraLarge)
+                .disabled(draft.busy)
+                .staggeredAppear(3)
+
+                Button("Пропустить") { complete() }
+                    .buttonStyle(.glass)
+                    .staggeredAppear(4)
             }
-            .scrollDismissesKeyboard(.interactively)
+            .padding(24)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+            .animation(.snappy, value: draft.error)
         }
+        .scrollDismissesKeyboard(.interactively)
         .tint(.primary)
+        .sensoryFeedback(.error, trigger: errorCount)
         .onAppear { draft.load(from: app.me) }
         .sheet(isPresented: $editingAvatar) {
             AvatarEditorView(name: app.myUsername, initial: draft.style) { style in
                 draft.style = style
             }
         }
+    }
+
+    private func finish() async {
+        let saved = draft.hasChanges ? await draft.save(app: app) : true
+        if saved {
+            complete()
+        } else {
+            errorCount += 1
+        }
+    }
+
+    /// Экран сразу уходит, поэтому вибрацию запускаем напрямую —
+    /// модификатор на исчезающем экране мог бы не сработать.
+    private func complete() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        app.finishProfileSetup()
     }
 }
