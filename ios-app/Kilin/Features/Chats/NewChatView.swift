@@ -61,19 +61,26 @@ struct NewChatView: View {
         let text = query.trimmingCharacters(in: .whitespaces)
         guard text.count >= 2 else {
             results = []
+            searching = false
             return
         }
         searching = true
-        defer { searching = false }
         try? await Task.sleep(for: .milliseconds(300))
+        // Отменённый поиск ничего не трогает: индикатором и результатами
+        // уже распоряжается поиск по новому запросу.
         guard !Task.isCancelled else { return }
         do {
-            results = try await app.api.searchUsers(text)
+            let found = try await app.api.searchUsers(text)
+            guard !Task.isCancelled else { return }
+            results = found
             error = nil
         } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
+        searching = false
     }
 }
 

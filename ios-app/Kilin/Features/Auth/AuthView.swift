@@ -278,8 +278,12 @@ struct UsernameView: View {
         guard !Task.isCancelled else { return }
         do {
             let result = try await app.api.usernameAvailable(name)
+            // Пока шёл запрос, имя могли изменить — ответ уже не про него.
+            guard !Task.isCancelled else { return }
             status = result.available ? .available : .taken(result.reason ?? "Имя занято")
+        } catch is CancellationError {
         } catch {
+            guard !Task.isCancelled else { return }
             status = .taken(error.localizedDescription)
         }
     }

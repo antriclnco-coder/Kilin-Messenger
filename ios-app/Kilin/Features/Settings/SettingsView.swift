@@ -213,6 +213,9 @@ struct DeleteAccountView: View {
             try await app.api.deleteAccount(password: password)
             app.accountDeleted()
         } catch {
+            // Аккаунт остался (например, неверный пароль) — токены push
+            // уже сняты, регистрируем их обратно, иначе уведомления пропадут.
+            await app.push.registerIfAllowed()
             self.error = error.localizedDescription
         }
     }

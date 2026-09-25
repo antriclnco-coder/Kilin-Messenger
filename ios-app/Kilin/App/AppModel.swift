@@ -151,6 +151,9 @@ final class AppModel {
         Keychain.sessionToken = nil
         chatList.reset()
         calls.stopWatching()
+        // История звонков живёт в памяти — без этого следующий аккаунт
+        // на устройстве увидел бы чужие звонки.
+        calls.history.clear()
         me = nil
         needsProfileSetup = false
         blocked = []

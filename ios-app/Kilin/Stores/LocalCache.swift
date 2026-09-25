@@ -10,13 +10,18 @@ enum LocalCache {
         return url
     }()
 
+    /// Запись и очистка — строго по очереди: иначе старый снимок мог лечь
+    /// поверх нового, а запись, начатая до выхода, — вернуть в кэш данные
+    /// прошлого аккаунта уже после очистки.
+    private static let queue = DispatchQueue(label: "app.kilin.cache", qos: .utility)
+
     private static func file(_ name: String) -> URL {
         folder.appendingPathComponent(APIClient.segment(name) + ".json")
     }
 
     static func save<T: Encodable>(_ value: T, as name: String) {
         let url = file(name)
-        DispatchQueue.global(qos: .utility).async {
+        queue.async {
             if let data = try? JSONEncoder().encode(value) {
                 try? data.write(to: url, options: .atomic)
             }
@@ -29,9 +34,14 @@ enum LocalCache {
     }
 
     static func clearAll() {
-        try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = self.folder
+        queue.async {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
         MediaStore.clearDiskCache()
+        AppConfig.sharedDefaults.removeObject(forKey: draftsKey)
+        AppConfig.sharedDefaults.removeObject(forKey: strangersKey)
     }
 
     // Черновики по чатам.
@@ -46,5 +56,19 @@ enum LocalCache {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         drafts[chatId] = trimmed.isEmpty ? nil : text
         AppConfig.sharedDefaults.set(drafts, forKey: draftsKey)
+    }
+
+    // Чаты, где памятку о незнакомце закрыли кнопкой «Понятно» (как в веб-версии).
+    private static let strangersKey = "kilin.strangerOk"
+
+    static func isStrangerDismissed(_ chatId: String) -> Bool {
+        AppConfig.sharedDefaults.stringArray(forKey: strangersKey)?.contains(chatId) ?? false
+    }
+
+    static func dismissStranger(_ chatId: String) {
+        var ids = AppConfig.sharedDefaults.stringArray(forKey: strangersKey) ?? []
+        guard !ids.contains(chatId) else { return }
+        ids.append(chatId)
+        AppConfig.sharedDefaults.set(ids, forKey: strangersKey)
     }
 }

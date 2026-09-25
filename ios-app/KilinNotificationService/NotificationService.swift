@@ -8,6 +8,7 @@ import UIKit
 final class NotificationService: UNNotificationServiceExtension {
     private var contentHandler: ((UNNotificationContent) -> Void)?
     private var bestAttempt: UNMutableNotificationContent?
+    private let lock = NSLock()
 
     override func didReceive(
         _ request: UNNotificationRequest,
@@ -15,14 +16,14 @@ final class NotificationService: UNNotificationServiceExtension {
     ) {
         self.contentHandler = contentHandler
         guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
-            contentHandler(request.content)
+            finish(request.content)
             return
         }
         bestAttempt = content
 
         let info = content.userInfo
         guard let chatId = info["chatId"] as? String, !chatId.isEmpty else {
-            contentHandler(content)
+            finish(content)
             return
         }
         content.threadIdentifier = chatId
@@ -67,17 +68,25 @@ final class NotificationService: UNNotificationServiceExtension {
         interaction.donate { _ in
             do {
                 let updated = try content.updating(from: intent)
-                contentHandler(updated)
+                self.finish(updated)
             } catch {
-                contentHandler(content)
+                self.finish(content)
             }
         }
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let contentHandler, let bestAttempt {
-            contentHandler(bestAttempt)
-        }
+        if let bestAttempt { finish(bestAttempt) }
+    }
+
+    /// Отдать уведомление системе ровно один раз: donate и истечение времени
+    /// приходят с разных потоков и могли вызвать обработчик дважды.
+    private func finish(_ content: UNNotificationContent) {
+        lock.lock()
+        let handler = contentHandler
+        contentHandler = nil
+        lock.unlock()
+        handler?(content)
     }
 
     private func cachedChats() -> [ChatSummary]? {
