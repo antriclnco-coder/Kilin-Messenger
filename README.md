@@ -37,6 +37,13 @@ npm run lint    # ESLint
 - `src/lib/apns.ts` — push для iOS (APNs, HTTP/2 + ключ .p8), в том числе
   VoIP-push для входящих звонков.
 - `src/lib/moderation.ts` — блокировки и жалобы (`/api/block`, `/api/report`).
+- `src/lib/chat-extras.ts` — отложенные и закреплённые сообщения, поиск по
+  чату, расшифровки голосовых, закреплённые чаты и папки.
+- `src/app/api/events/route.ts` — поток мгновенных обновлений (SSE). На своём
+  сервере за nginx нужен `proxy_buffering off` для `/api/events` (сервер и так
+  шлёт `X-Accel-Buffering: no`).
+- `src/instrumentation.ts` — фоновая доставка отложенных сообщений
+  (на своём сервере; на Vercel — при обращениях клиентов).
 
 ## Переменные окружения
 

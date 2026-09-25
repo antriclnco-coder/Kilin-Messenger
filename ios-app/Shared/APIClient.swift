@@ -303,8 +303,8 @@ extension APIClient {
     }
 
     // Чаты
-    func chats() async throws -> [ChatSummary] {
-        try await send("GET", "/api/chats", as: ChatsResponse.self).chats
+    func chats() async throws -> ChatsResponse {
+        try await send("GET", "/api/chats", as: ChatsResponse.self)
     }
 
     func createDM(username: String) async throws -> String {
@@ -336,13 +336,54 @@ extension APIClient {
         return try await send("GET", "/api/chats/\(Self.segment(chatId))/messages", query: query, as: MessagesResponse.self)
     }
 
-    func sendMessage(_ chatId: String, text: String, replyTo: String?, attachment: OutgoingAttachment?) async throws -> String? {
+    /// clientId не даёт серверу создать дубль при повторе; sendAt в будущем —
+    /// сообщение становится отложенным.
+    func sendMessage(
+        _ chatId: String,
+        text: String,
+        replyTo: String?,
+        attachment: OutgoingAttachment?,
+        clientId: String? = nil,
+        sendAt: Date? = nil
+    ) async throws -> SendResponse {
         var body: [String: Any] = ["text": text]
         if let replyTo { body["replyTo"] = replyTo }
+        if let clientId { body["clientId"] = clientId }
+        if let sendAt { body["sendAt"] = (sendAt.timeIntervalSince1970 * 1000).rounded() }
         if let attachment {
             body["attachment"] = ["kind": attachment.kind.rawValue, "dataUrl": attachment.dataURL, "name": attachment.name]
         }
-        return try await send("POST", "/api/chats/\(Self.segment(chatId))/messages", body: body, as: SendResponse.self).id
+        return try await send("POST", "/api/chats/\(Self.segment(chatId))/messages", body: body, as: SendResponse.self)
+    }
+
+    func setPinned(_ chatId: String, _ messageId: String, pinned: Bool) async throws {
+        try await send("POST", messagePath(chatId, messageId, "pin"), body: ["pinned": pinned])
+    }
+
+    func saveTranscript(_ chatId: String, _ messageId: String, text: String) async throws {
+        try await send("POST", messagePath(chatId, messageId, "transcript"), body: ["text": text])
+    }
+
+    func search(_ chatId: String, query: String) async throws -> [SearchHit] {
+        try await send(
+            "GET", "/api/chats/\(Self.segment(chatId))/search",
+            query: [URLQueryItem(name: "q", value: query)], as: SearchResponse.self
+        ).results
+    }
+
+    func sendScheduledNow(_ chatId: String, _ scheduledId: String) async throws {
+        try await send("POST", "/api/chats/\(Self.segment(chatId))/scheduled/\(Self.segment(scheduledId))", body: ["action": "sendNow"])
+    }
+
+    func cancelScheduled(_ chatId: String, _ scheduledId: String) async throws {
+        try await send("DELETE", "/api/chats/\(Self.segment(chatId))/scheduled/\(Self.segment(scheduledId))")
+    }
+
+    func saveFolders(_ folders: [ChatFolder]) async throws -> [ChatFolder] {
+        let body: [[String: Any]] = folders.map {
+            ["id": $0.id, "name": $0.name, "emoji": $0.emoji ?? NSNull(), "chatIds": $0.chatIds]
+        }
+        return try await send("PUT", "/api/folders", body: ["folders": body], as: FoldersResponse.self).folders
     }
 
     private func messagePath(_ chatId: String, _ messageId: String, _ action: String) -> String {

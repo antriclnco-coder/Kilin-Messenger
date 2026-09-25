@@ -22,7 +22,14 @@ final class ChatStore {
     private(set) var typing: [String] = []
     private(set) var loaded = false
     private(set) var total = 0
+    /// Закреплённые (последнее закреплённое — первым) и свои отложенные.
+    private(set) var pinned: [PinnedMessage] = []
+    private(set) var scheduled: [ScheduledMessage] = []
+    /// Голосовые, которые сейчас расшифровываются.
+    private(set) var transcribing: Set<String> = []
     var error: String?
+    /// Короткое подтверждение («Отправим завтра в 9:00»).
+    var notice: String?
 
     var replyTo: Message?
     var editing: Message?
@@ -39,6 +46,7 @@ final class ChatStore {
 
     private var limit = 200
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var listenTask: Task<Void, Never>?
     @ObservationIgnored private var lastTypingSent = Date.distantPast
     @ObservationIgnored private var prepared = false
     /// Номер последнего запроса ленты: ответ более раннего запроса,
@@ -69,6 +77,9 @@ final class ChatStore {
             messages = cached
             loaded = true
         }
+        // Неотправленное с прошлого раза — снова в ленте, с часиками.
+        let queued = Outbox.shared.items(for: chatId).map { Outbox.shared.message(for: $0, sender: myUsername) }
+        if !queued.isEmpty { pending = queued }
     }
 
     var hasEarlier: Bool { total > messages.count }
@@ -80,14 +91,36 @@ final class ChatStore {
         sections = ChatTimeline.sections(merged, stableIds: stableIds)
     }
 
-    // MARK: Опрос
+    // MARK: Обновление
 
+    /// Пока жив поток событий, лента обновляется по сигналу сервера, а опрос
+    /// лишь подстраховывает (раз в 20 с). Без потока — раз в 2 с, как раньше.
     func start() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(for: .seconds(2))
+                let live = AppModel.shared.realtime.isConnected
+                try? await Task.sleep(for: .seconds(live ? 20 : 2))
+            }
+        }
+        listenTask = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor [weak self] in
+                    for await _ in NotificationCenter.default.notifications(named: .kilinRealtimeChange) {
+                        await self?.refresh()
+                    }
+                }
+                group.addTask { @MainActor [weak self] in
+                    for await note in NotificationCenter.default.notifications(named: .kilinOutboxDelivered) {
+                        self?.outboxDelivered(note.userInfo)
+                    }
+                }
+                group.addTask { @MainActor [weak self] in
+                    for await note in NotificationCenter.default.notifications(named: .kilinOutboxFailed) {
+                        self?.outboxFailed(note.userInfo)
+                    }
+                }
             }
         }
     }
@@ -95,6 +128,8 @@ final class ChatStore {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        listenTask?.cancel()
+        listenTask = nil
     }
 
     func refresh() async {
@@ -110,6 +145,10 @@ final class ChatStore {
                 LocalCache.save(Array(response.messages.suffix(80)), as: "messages-\(chatId)")
             }
             if response.typing != typing { typing = response.typing }
+            let freshPinned = response.pinned ?? []
+            if freshPinned != pinned { pinned = freshPinned }
+            let freshScheduled = response.scheduled ?? []
+            if freshScheduled != scheduled { scheduled = freshScheduled }
             let known = Set(messages.map(\.id))
             if pending.contains(where: { $0.delivery == .sent && known.contains($0.id) }) {
                 pending.removeAll { $0.delivery == .sent && known.contains($0.id) }
@@ -161,64 +200,165 @@ final class ChatStore {
         enqueue(text: caption, reply: reply, attachment: attachment)
     }
 
+    /// Сообщение уходит в очередь на диске (Outbox): она досылает его сама,
+    /// даже если сети сейчас нет или приложение закроют.
     private func enqueue(text: String, reply: Message?, attachment: OutgoingAttachment?) {
-        let preview = reply.map {
-            ReplyPreview(id: $0.id, sender: $0.sender, text: $0.previewText, attachment: $0.attachment?.kind)
-        }
-        var message = Message(
-            pendingId: "local-" + UUID().uuidString,
-            text: text,
-            sender: myUsername,
-            reply: preview,
-            attachmentKind: attachment?.kind,
-            localURL: attachment?.localURL
-        )
-        message.delivery = .sending
-        withAnimation(.snappy) { pending.append(message) }
-        Task { await deliver(message.id, text: text, replyTo: reply?.id, attachment: attachment) }
+        let item = Outbox.shared.enqueue(chatId: chatId, text: text, reply: reply, attachment: attachment)
+        withAnimation(.snappy) { pending.append(Outbox.shared.message(for: item, sender: myUsername)) }
     }
 
-    @ObservationIgnored private var outgoingAttachments: [String: OutgoingAttachment] = [:]
-
-    private func deliver(_ localId: String, text: String, replyTo: String?, attachment: OutgoingAttachment?) async {
-        if let attachment { outgoingAttachments[localId] = attachment }
-        do {
-            let serverId = try await api.sendMessage(chatId, text: text, replyTo: replyTo, attachment: attachment)
-            outgoingAttachments[localId] = nil
-            if let index = pending.firstIndex(where: { $0.id == localId }) {
-                if let serverId {
-                    if let local = pending[index].localAttachmentURL {
-                        MediaStore.shared.adopt(local, messageId: serverId)
-                    }
-                    stableIds[serverId] = localId
-                    pending[index].id = serverId
-                }
-                pending[index].delivery = .sent
-            }
-            await refresh()
-            // Сервер не вернул id — найти копию в ленте не по чему; после
-            // обновления она уже пришла с сервера, локальную убираем, иначе
-            // сообщение висело бы дважды.
-            if serverId == nil {
+    private func outboxDelivered(_ info: [AnyHashable: Any]?) {
+        guard let info, info["chatId"] as? String == chatId, let localId = info["localId"] as? String,
+              let index = pending.firstIndex(where: { $0.id == localId })
+        else { return }
+        if let serverId = info["serverId"] as? String {
+            stableIds[serverId] = localId
+            pending[index].id = serverId
+            pending[index].delivery = .sent
+            Task { await refresh() }
+        } else {
+            // Сервер не вернул id — найти копию в ленте не по чему: обновляем
+            // ленту и убираем черновик, иначе сообщение висело бы дважды.
+            Task {
+                await refresh()
                 pending.removeAll { $0.id == localId }
             }
-        } catch {
-            if let index = pending.firstIndex(where: { $0.id == localId }) {
-                pending[index].delivery = .failed(error.localizedDescription)
-            }
         }
+    }
+
+    private func outboxFailed(_ info: [AnyHashable: Any]?) {
+        guard let info, info["chatId"] as? String == chatId, let localId = info["localId"] as? String,
+              let index = pending.firstIndex(where: { $0.id == localId })
+        else { return }
+        pending[index].delivery = .failed(info["reason"] as? String ?? "Сервер не принял сообщение")
     }
 
     func retry(_ message: Message) {
         guard let index = pending.firstIndex(where: { $0.id == message.id }) else { return }
         pending[index].delivery = .sending
-        let attachment = outgoingAttachments[message.id]
-        Task { await deliver(message.id, text: message.text, replyTo: message.reply?.id, attachment: attachment) }
+        Outbox.shared.retry(message.id)
     }
 
     func discard(_ message: Message) {
-        outgoingAttachments[message.id] = nil
+        Outbox.shared.discard(message.id)
         withAnimation { pending.removeAll { $0.id == message.id } }
+    }
+
+    // MARK: Отложенные
+
+    /// Текст из поля (или вложение с подписью) — отправить в выбранное время.
+    func schedule(at date: Date, attachment: OutgoingAttachment? = nil) async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || attachment != nil else { return }
+        guard text.count <= Palette.maxMessageLength else {
+            error = "Сообщение длиннее \(Palette.maxMessageLength) символов"
+            return
+        }
+        let reply = replyTo
+        draft = ""
+        replyTo = nil
+        do {
+            let response = try await api.sendMessage(
+                chatId, text: text, replyTo: reply?.id, attachment: attachment,
+                clientId: UUID().uuidString, sendAt: date
+            )
+            let when = response.sendAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? date
+            notice = "Отправим \(Formatters.scheduleStamp(when))"
+        } catch {
+            // Не ушло — возвращаем текст в поле, а не теряем молча.
+            if draft.isEmpty { draft = text }
+            replyTo = replyTo ?? reply
+            self.error = error.localizedDescription
+        }
+        await refresh()
+    }
+
+    func sendScheduledNow(_ item: ScheduledMessage) async {
+        withAnimation { scheduled.removeAll { $0.id == item.id } }
+        await mutate { try await api.sendScheduledNow(chatId, item.id) }
+    }
+
+    func cancelScheduled(_ item: ScheduledMessage) async {
+        withAnimation { scheduled.removeAll { $0.id == item.id } }
+        await mutate { try await api.cancelScheduled(chatId, item.id) }
+    }
+
+    // MARK: Закреплённые
+
+    func isPinned(_ message: Message) -> Bool {
+        pinned.contains { $0.id == message.id }
+    }
+
+    func setPinned(_ message: Message, _ value: Bool) async {
+        if value {
+            let preview = PinnedMessage(
+                id: message.id, text: message.previewText, sender: message.sender,
+                attachment: message.attachment?.kind, timestamp: message.timestamp
+            )
+            withAnimation(.snappy) { pinned.insert(preview, at: 0) }
+        } else {
+            withAnimation(.snappy) { pinned.removeAll { $0.id == message.id } }
+        }
+        await mutate { try await api.setPinned(chatId, message.id, pinned: value) }
+    }
+
+    /// Открепить по id: сообщения может не быть в загруженной части ленты.
+    func unpin(_ messageId: String) async {
+        withAnimation(.snappy) { pinned.removeAll { $0.id == messageId } }
+        await mutate { try await api.setPinned(chatId, messageId, pinned: false) }
+    }
+
+    // MARK: Поиск и переход к сообщению
+
+    func search(_ query: String) async throws -> [SearchHit] {
+        try await api.search(chatId, query: query)
+    }
+
+    /// Догружает ленту так, чтобы в ней оказалось сообщение, после которого
+    /// ещё `fromEnd` сообщений. Возвращает, получилось ли.
+    func ensureLoaded(fromEnd: Int) async -> Bool {
+        if fromEnd < messages.count { return true }
+        limit = max(limit, fromEnd + 50)
+        await refresh()
+        return fromEnd < messages.count
+    }
+
+    /// То же по id: догружает ранние сообщения, пока не найдёт (закрепы, цитаты).
+    func ensureLoaded(messageId: String) async -> Bool {
+        var attempts = 0
+        while !messages.contains(where: { $0.id == messageId }), hasEarlier, attempts < 10 {
+            attempts += 1
+            await loadEarlier()
+        }
+        return messages.contains { $0.id == messageId }
+    }
+
+    /// Id строки ленты для сообщения: у своих подтверждённых он локальный.
+    func rowId(for messageId: String) -> String? {
+        for day in sections {
+            if let row = day.rows.first(where: { $0.message.id == messageId }) { return row.id }
+        }
+        return nil
+    }
+
+    // MARK: Расшифровка голосовых
+
+    /// Распознаёт голосовое на iPhone и сохраняет текст на сервере —
+    /// его увидят все участники, и в веб-версии тоже.
+    func transcribe(_ message: Message) async {
+        guard message.attachment?.kind == .audio, !transcribing.contains(message.id) else { return }
+        transcribing.insert(message.id)
+        defer { transcribing.remove(message.id) }
+        do {
+            let file = try await MediaStore.shared.file(for: message)
+            let text = try await Transcriber.transcribe(url: file)
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                withAnimation(.snappy) { messages[index].transcript = text }
+            }
+            await mutate { try await api.saveTranscript(chatId, message.id, text: text) }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     // MARK: Действия с сообщениями

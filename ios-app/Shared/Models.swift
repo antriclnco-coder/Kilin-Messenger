@@ -84,6 +84,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var unread: Int
     var stranger: Bool
     var memberSince: Double?
+    /// Закреплён вверху списка (общий для веба и iOS, хранится на сервере).
+    var pinned: Bool
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -103,6 +105,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
         stranger = try c.decodeIfPresent(Bool.self, forKey: .stranger) ?? false
         memberSince = try c.decodeIfPresent(Double.self, forKey: .memberSince)
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
@@ -159,6 +162,8 @@ struct Message: Codable, Identifiable, Hashable {
     var attachment: AttachmentInfo?
     var edited: Bool
     var forwardedFrom: String?
+    /// Расшифровка голосового — её делает iPhone и сохраняет на сервере.
+    var transcript: String?
 
     // Только на устройстве: неотправленные сообщения и локальный файл вложения.
     var delivery: DeliveryState = .sent
@@ -166,7 +171,7 @@ struct Message: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, text, timestamp, sender, senderAvatar, senderEmoji, senderColor, senderGradient
-        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom
+        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom, transcript
     }
 
     init(from decoder: Decoder) throws {
@@ -186,6 +191,7 @@ struct Message: Codable, Identifiable, Hashable {
         attachment = try? c.decodeIfPresent(AttachmentInfo.self, forKey: .attachment)
         edited = try c.decodeIfPresent(Bool.self, forKey: .edited) ?? false
         forwardedFrom = try c.decodeIfPresent(String.self, forKey: .forwardedFrom)
+        transcript = try c.decodeIfPresent(String.self, forKey: .transcript)
     }
 
     /// Черновик своего сообщения, пока сервер его не подтвердил.
@@ -374,13 +380,25 @@ struct UsernameAvailability: Decodable {
     var reason: String?
 }
 
-struct ChatsResponse: Decodable { var chats: [ChatSummary] }
+struct ChatsResponse: Decodable {
+    var chats: [ChatSummary]
+    var folders: [ChatFolder]?
+}
 struct MessagesResponse: Decodable {
     var messages: [Message]
     var typing: [String]
     var total: Int?
+    var pinned: [PinnedMessage]?
+    var scheduled: [ScheduledMessage]?
 }
-struct SendResponse: Decodable { var id: String? }
+/// id — сообщение ушло; scheduledId — стало отложенным.
+struct SendResponse: Decodable {
+    var id: String?
+    var scheduledId: String?
+    var sendAt: Double?
+}
+struct FoldersResponse: Decodable { var folders: [ChatFolder] }
+struct SearchResponse: Decodable { var results: [SearchHit] }
 struct CreateChatResponse: Decodable { var chatId: String }
 struct ChatInfoResponse: Decodable { var chat: ChatInfo }
 struct ProfileResponse: Decodable { var profile: MyProfile }
@@ -396,3 +414,47 @@ struct StartCallResponse: Decodable {
 }
 struct ReofferResponse: Decodable { var rev: Int? }
 struct BlockedResponse: Decodable { var usernames: [String] }
+
+// MARK: - Закрепы, отложенные, поиск, папки
+
+/// Закреплённое сообщение для плашки над лентой.
+struct PinnedMessage: Codable, Identifiable, Hashable {
+    var id: String
+    var text: String
+    var sender: String
+    var attachment: AttachmentKind?
+    var timestamp: Double
+}
+
+/// Своё отложенное сообщение в открытом чате.
+struct ScheduledMessage: Codable, Identifiable, Hashable {
+    var id: String
+    var text: String
+    var sendAt: Double
+    var attachment: AttachmentKind?
+    var replyTo: String?
+
+    var date: Date { Date(timeIntervalSince1970: sendAt / 1000) }
+}
+
+/// Совпадение поиска по всей истории чата. fromEnd — сколько сообщений
+/// после найденного: по нему видно, сколько догрузить, чтобы до него дойти.
+struct SearchHit: Codable, Identifiable, Hashable {
+    var id: String
+    var text: String
+    var sender: String
+    var isOwn: Bool
+    var timestamp: Double
+    var attachment: AttachmentKind?
+    var fromEnd: Int
+
+    var date: Date { Date(timeIntervalSince1970: timestamp / 1000) }
+}
+
+/// Папка чатов (общая с веб-версией).
+struct ChatFolder: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var emoji: String?
+    var chatIds: [String]
+}

@@ -32,6 +32,8 @@
 	<string>Микрофон нужен для звонков и голосовых сообщений.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Камера нужна, чтобы снять фото или видео и отправить его в чат.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Распознавание речи превращает голосовые сообщения в текст. Если iPhone умеет распознавать язык сам, запись никуда не отправляется.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Разрешите сохранять фото и видео из чатов в вашу медиатеку.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>

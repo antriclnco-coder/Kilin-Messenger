@@ -35,6 +35,8 @@ final class AppModel {
     let chatList: ChatListStore
     let calls: CallManager
     let push: PushManager
+    /// Поток мгновенных обновлений с сервера.
+    let realtime: RealtimeClient
 
     private(set) var isActive = true
 
@@ -44,6 +46,7 @@ final class AppModel {
         chatList = ChatListStore(api: api)
         calls = CallManager(api: api)
         push = PushManager(api: api)
+        realtime = RealtimeClient(api: api)
         me = LocalCache.load(MyProfile.self, from: "me")
         MediaStore.shared.api = api
 
@@ -63,6 +66,7 @@ final class AppModel {
     // MARK: Сессия
 
     func bootstrap() async {
+        Keychain.migrateToSharedGroupIfNeeded()
         guard Keychain.sessionToken != nil else {
             phase = .signedOut
             return
@@ -123,8 +127,11 @@ final class AppModel {
     }
 
     private func didSignIn() {
+        realtime.start()
         chatList.start()
         calls.startWatching()
+        Outbox.shared.attach(api: api)
+        Task { await Outbox.shared.flush() }
         Task {
             await push.registerIfAllowed()
             await loadBlocked()
@@ -151,6 +158,8 @@ final class AppModel {
 
     private func resetLocalState() {
         Keychain.sessionToken = nil
+        realtime.stop()
+        Outbox.shared.clear()
         chatList.reset()
         calls.stopWatching()
         // История звонков живёт в памяти — без этого следующий аккаунт
@@ -175,9 +184,13 @@ final class AppModel {
         isActive = active
         guard phase == .signedIn else { return }
         if active {
+            realtime.start()
             chatList.start()
             calls.startWatching()
+            Task { await Outbox.shared.flush() }
         } else {
+            // В фоне поток не держим: iOS всё равно его оборвёт, новое приходит push.
+            realtime.stop()
             chatList.stop()
             calls.stopWatching()
         }
@@ -191,7 +204,12 @@ final class AppModel {
     }
 
     func handleDeepLink(_ url: URL) {
-        // kilin://chat/<chatId>
+        // kilin://chats — список чатов (виджет), kilin://chat/<chatId> — чат.
+        if url.scheme == "kilin", url.host == "chats" {
+            selectedTab = .chats
+            chatPath = []
+            return
+        }
         guard url.scheme == "kilin", url.host == "chat" else { return }
         let id = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if let decoded = id.removingPercentEncoding, !decoded.isEmpty { openChat(decoded) }
