@@ -1,4 +1,4 @@
-import { isUsernameAvailable, USERNAME_PATTERN } from "@/lib/auth";
+import { getUserFromRequest, isUsernameAvailable, USERNAME_PATTERN } from "@/lib/auth";
 
 export async function GET(request: Request) {
   const username = new URL(request.url).searchParams.get("u") ?? "";
@@ -10,7 +10,9 @@ export async function GET(request: Request) {
     );
   }
 
-  const available = await isUsernameAvailable(normalized);
+  // Вошедшему пользователю его собственный логин показываем свободным.
+  const me = await getUserFromRequest(request);
+  const available = await isUsernameAvailable(normalized, me?.id);
   return Response.json({
     available,
     reason: available ? null : "Это имя уже занято",

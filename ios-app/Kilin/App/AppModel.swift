@@ -33,6 +33,7 @@ final class AppModel {
 
     let api: APIClient
     let chatList: ChatListStore
+    let contacts: ContactsStore
     let calls: CallManager
     let push: PushManager
     /// Поток мгновенных обновлений с сервера.
@@ -44,6 +45,7 @@ final class AppModel {
         let api = APIClient()
         self.api = api
         chatList = ChatListStore(api: api)
+        contacts = ContactsStore(api: api)
         calls = CallManager(api: api)
         push = PushManager(api: api)
         realtime = RealtimeClient(api: api)
@@ -78,7 +80,7 @@ final class AppModel {
             phase = .signedOut
         } catch {
             // Нет сети — открываемся из кэша, если он есть.
-            if let me, me.username != nil {
+            if let me, !me.needsSetup {
                 phase = .signedIn
                 didSignIn()
             } else {
@@ -96,8 +98,8 @@ final class AppModel {
         applyProfile(profile)
     }
 
-    func chooseUsername(_ username: String) async throws {
-        try await api.setUsername(username)
+    func saveIdentity(username: String, firstName: String, lastName: String, phone: String?) async throws {
+        try await api.setIdentity(username: username, firstName: firstName, lastName: lastName, phone: phone)
         let profile = try await api.myProfile()
         needsProfileSetup = true
         applyProfile(profile)
@@ -110,7 +112,7 @@ final class AppModel {
     private func applyProfile(_ profile: MyProfile) {
         me = profile
         LocalCache.save(profile, as: "me")
-        if profile.username == nil {
+        if profile.needsSetup {
             phase = .needsUsername
         } else {
             let wasSignedIn = phase == .signedIn
@@ -161,6 +163,7 @@ final class AppModel {
         realtime.stop()
         Outbox.shared.clear()
         chatList.reset()
+        contacts.reset()
         calls.stopWatching()
         // История звонков живёт в памяти — без этого следующий аккаунт
         // на устройстве увидел бы чужие звонки.

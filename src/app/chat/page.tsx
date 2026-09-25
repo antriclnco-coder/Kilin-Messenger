@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
-import { getUserBySessionToken, SESSION_COOKIE } from "@/lib/auth";
+import { getUserBySessionToken, needsSetup, SESSION_COOKIE } from "@/lib/auth";
+import { fullName } from "@/lib/phone";
 import ChatClient from "./chat-client";
 
 export default async function ChatPage() {
@@ -9,7 +10,7 @@ export default async function ChatPage() {
   if (!user) {
     redirect("/");
   }
-  if (!user.username) {
+  if (!user.username || needsSetup(user)) {
     redirect("/onboarding");
   }
 
@@ -17,6 +18,7 @@ export default async function ChatPage() {
     <ChatClient
       me={{
         username: user.username,
+        fullName: fullName(user.firstName, user.lastName) || null,
         avatar: user.avatar,
         emoji: user.emoji,
         color: user.color,

@@ -269,8 +269,14 @@ extension APIClient {
         try await send("GET", "/api/auth/username/available", query: [URLQueryItem(name: "u", value: username)], as: UsernameAvailability.self)
     }
 
-    func setUsername(_ username: String) async throws {
-        try await send("POST", "/api/auth/username", body: ["username": username])
+    /// Шаг «Как вас зовут»: логин, имя, фамилия и номер (nil — без номера).
+    func setIdentity(username: String, firstName: String, lastName: String, phone: String?) async throws {
+        try await send("POST", "/api/auth/username", body: [
+            "username": username,
+            "firstName": firstName,
+            "lastName": lastName,
+            "phone": phone ?? NSNull(),
+        ])
     }
 
     // Профиль
@@ -278,8 +284,18 @@ extension APIClient {
         try await send("GET", "/api/profile", as: ProfileResponse.self).profile
     }
 
-    func updateProfile(bio: String? = nil, style: AvatarStyle? = nil) async throws {
+    /// Не переданные поля остаются прежними. phone: .some(nil) — убрать номер.
+    func updateProfile(
+        firstName: String? = nil,
+        lastName: String? = nil,
+        phone: String?? = nil,
+        bio: String? = nil,
+        style: AvatarStyle? = nil
+    ) async throws {
         var body: [String: Any] = [:]
+        if let firstName { body["firstName"] = firstName }
+        if let lastName { body["lastName"] = lastName }
+        if let phone { body["phone"] = phone ?? NSNull() }
         if let bio { body["bio"] = bio }
         if let style {
             body["avatar"] = style.avatar ?? NSNull()
@@ -300,6 +316,23 @@ extension APIClient {
 
     func searchUsers(_ query: String) async throws -> [UserSearchResult] {
         try await send("GET", "/api/users/search", query: [URLQueryItem(name: "q", value: query)], as: UsersResponse.self).users
+    }
+
+    // Контакты
+    func contacts() async throws -> [Contact] {
+        try await send("GET", "/api/contacts", as: ContactsResponse.self).contacts
+    }
+
+    func addContact(username: String) async throws -> Contact {
+        try await send("POST", "/api/contacts", body: ["username": username], as: ContactResponse.self).contact
+    }
+
+    func addContact(phone: String) async throws -> Contact {
+        try await send("POST", "/api/contacts", body: ["phone": phone], as: ContactResponse.self).contact
+    }
+
+    func removeContact(username: String) async throws {
+        try await send("DELETE", "/api/contacts", body: ["username": username])
     }
 
     // Чаты

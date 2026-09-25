@@ -25,7 +25,7 @@ struct RootView: View {
                 case .signedOut:
                     AuthView()
                 case .needsUsername:
-                    UsernameView()
+                    IdentityView()
                 case .signedIn:
                     if app.needsProfileSetup {
                         ProfileSetupView()

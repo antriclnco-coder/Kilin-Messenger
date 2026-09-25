@@ -71,6 +71,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var id: String
     var kind: ChatKind
     var name: String
+    /// «Имя Фамилия» собеседника в личном чате, если он их указал.
+    var fullName: String?
     var online: Bool
     var lastSeenAt: Double?
     var avatar: String?
@@ -92,6 +94,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         id = try c.decode(String.self, forKey: .id)
         kind = try c.decodeIfPresent(ChatKind.self, forKey: .kind) ?? .dm
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Чат"
+        fullName = try c.decodeIfPresent(String.self, forKey: .fullName)
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
         lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
         avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
@@ -111,7 +114,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
     var isSupport: Bool { kind == .dm && name == SupportAccount.username }
     var isSaved: Bool { kind == .saved }
-    var displayName: String { isSupport ? SupportAccount.displayName : name }
+    var displayName: String { isSupport ? SupportAccount.displayName : fullName ?? name }
     /// Личный чат с настоящим человеком: можно позвонить, открыть профиль.
     var isPersonal: Bool { kind == .dm && !isSupport }
 }
@@ -224,6 +227,7 @@ struct Message: Codable, Identifiable, Hashable {
 struct ChatMember: Codable, Identifiable, Hashable {
     var id: String
     var username: String?
+    var fullName: String?
     var avatar: String?
     var emoji: String?
     var color: String?
@@ -233,8 +237,8 @@ struct ChatMember: Codable, Identifiable, Hashable {
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
     var displayName: String {
-        guard let username else { return "Пользователь" }
-        return username == SupportAccount.username ? SupportAccount.displayName : username
+        guard let username else { return fullName ?? "Пользователь" }
+        return username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username
     }
 }
 
@@ -256,6 +260,12 @@ struct ChatInfo: Codable, Hashable {
 
 struct MyProfile: Codable, Hashable {
     var username: String?
+    var firstName: String
+    var lastName: String
+    /// Свой номер в формате +79161234567.
+    var phone: String?
+    /// Пора пройти шаг «Как вас зовут»: нет логина или имени.
+    var needsSetup: Bool
     var bio: String
     var avatar: String?
     var emoji: String?
@@ -275,16 +285,28 @@ struct MyProfile: Codable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         username = try c.decodeIfPresent(String.self, forKey: .username)
+        firstName = try c.decodeIfPresent(String.self, forKey: .firstName) ?? ""
+        lastName = try c.decodeIfPresent(String.self, forKey: .lastName) ?? ""
+        phone = try c.decodeIfPresent(String.self, forKey: .phone)
+        // Старый сервер поля не знает: тогда достаточно логина.
+        needsSetup = try c.decodeIfPresent(Bool.self, forKey: .needsSetup) ?? (username == nil)
         bio = try c.decodeIfPresent(String.self, forKey: .bio) ?? ""
         avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
         emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
         color = try c.decodeIfPresent(String.self, forKey: .color)
         gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
     }
+
+    var fullName: String? { PersonName.full(firstName, lastName) }
+    /// Как показывать себя: имя или логин.
+    var displayName: String { fullName ?? username ?? "" }
 }
 
 struct PublicProfile: Codable, Hashable {
     var username: String
+    var fullName: String?
+    /// Номер виден, только если владелец добавил вас в контакты.
+    var phone: String?
     var bio: String
     var avatar: String?
     var emoji: String?
@@ -293,13 +315,50 @@ struct PublicProfile: Codable, Hashable {
     var memberSince: Double?
     var online: Bool
     var lastSeenAt: Double?
+    /// Вы добавили этого человека в контакты.
+    var isContact: Bool
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        username = try c.decode(String.self, forKey: .username)
+        fullName = try c.decodeIfPresent(String.self, forKey: .fullName)
+        phone = try c.decodeIfPresent(String.self, forKey: .phone)
+        bio = try c.decodeIfPresent(String.self, forKey: .bio) ?? ""
+        avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
+        memberSince = try c.decodeIfPresent(Double.self, forKey: .memberSince)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
+        isContact = try c.decodeIfPresent(Bool.self, forKey: .isContact) ?? false
+    }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : username }
+    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username }
+}
+
+/// Человек из «Контактов».
+struct Contact: Codable, Identifiable, Hashable {
+    var username: String
+    var fullName: String?
+    /// Номер виден, только если он сам добавил вас в контакты.
+    var phone: String?
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var online: Bool
+    var lastSeenAt: Double?
+
+    var id: String { username }
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username }
 }
 
 struct UserSearchResult: Codable, Identifiable, Hashable {
     var username: String
+    var fullName: String?
     var avatar: String?
     var emoji: String?
     var color: String?
@@ -308,7 +367,7 @@ struct UserSearchResult: Codable, Identifiable, Hashable {
 
     var id: String { username }
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : username }
+    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username }
 }
 
 // MARK: - Звонки
@@ -407,6 +466,8 @@ struct PublicProfileResponse: Decodable {
     var profile: PublicProfile
 }
 struct UsersResponse: Decodable { var users: [UserSearchResult] }
+struct ContactsResponse: Decodable { var contacts: [Contact] }
+struct ContactResponse: Decodable { var contact: Contact }
 struct IceServersResponse: Decodable { var iceServers: [IceServerDTO] }
 struct StartCallResponse: Decodable {
     struct Started: Decodable { var id: String }

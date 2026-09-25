@@ -10,7 +10,9 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Avatar } from "@/components/avatar";
+import { UserPlusIcon } from "@/components/icons";
 import { VerifiedBadge } from "@/components/verified";
+import { formatPhone } from "@/lib/phone";
 import { displayName, isSupportUsername } from "@/lib/support";
 import type { ProfileData } from "@/app/profile/[username]/profile-view";
 
@@ -35,6 +37,7 @@ export function ProfilePopup({ username, onClose, onWrite }: Props) {
   const [data, setData] = useState<{ profile: ProfileData; own: boolean } | null>(null);
   const [failed, setFailed] = useState(false);
   const [dmBusy, setDmBusy] = useState(false);
+  const [contactBusy, setContactBusy] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
@@ -61,6 +64,28 @@ export function ProfilePopup({ username, onClose, onWrite }: Props) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // Добавить в контакты или убрать: кнопка меняется сразу, при ошибке — обратно.
+  async function toggleContact() {
+    if (contactBusy || !data) return;
+    const next = !data.profile.isContact;
+    const setContact = (value: boolean) =>
+      setData((d) => (d ? { ...d, profile: { ...d.profile, isContact: value } } : d));
+    setContactBusy(true);
+    setContact(next);
+    try {
+      const response = await fetch("/api/contacts", {
+        method: next ? "POST" : "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: data.profile.username }),
+      });
+      if (!response.ok) throw new Error(String(response.status));
+    } catch {
+      setContact(!next);
+    } finally {
+      setContactBusy(false);
+    }
+  }
 
   async function handleWrite() {
     if (dmBusy || !data) return;
@@ -108,7 +133,7 @@ export function ProfilePopup({ username, onClose, onWrite }: Props) {
                 size={88}
               />
               <h2 className="mt-3 flex items-center gap-1.5 font-display text-[1.25rem] font-semibold tracking-[-0.02em]">
-                <span className="truncate">{displayName(data.profile.username)}</span>
+                <span className="truncate">{displayName(data.profile.username, data.profile.fullName)}</span>
                 {isSupportUsername(data.profile.username) && <VerifiedBadge size={16} />}
               </h2>
               <p className="text-[0.85rem] text-ink-muted">
@@ -120,8 +145,25 @@ export function ProfilePopup({ username, onClose, onWrite }: Props) {
               </p>
             </div>
 
+            <dl className="mt-5 space-y-3 rounded-[14px] bg-ink/4 px-4 py-3">
+              <div>
+                <dt className="text-[0.7rem] font-medium uppercase tracking-wide text-ink-muted">Логин</dt>
+                <dd className="text-[0.9rem]">@{data.profile.username}</dd>
+              </div>
+              {data.profile.phone && (
+                <div>
+                  <dt className="text-[0.7rem] font-medium uppercase tracking-wide text-ink-muted">Телефон</dt>
+                  <dd className="text-[0.9rem] tabular-nums">
+                    <a href={`tel:${data.profile.phone}`} className="link">
+                      {formatPhone(data.profile.phone)}
+                    </a>
+                  </dd>
+                </div>
+              )}
+            </dl>
+
             {data.profile.bio && (
-              <div className="mt-5 rounded-[14px] bg-ink/4 px-4 py-3">
+              <div className="mt-2 rounded-[14px] bg-ink/4 px-4 py-3">
                 <h3 className="mb-0.5 text-[0.7rem] font-medium uppercase tracking-wide text-ink-muted">
                   О себе
                 </h3>
@@ -149,6 +191,20 @@ export function ProfilePopup({ username, onClose, onWrite }: Props) {
                   }`}
                 >
                   {dmBusy ? "Открываем…" : "Написать сообщение"}
+                </button>
+              )}
+              {!data.own && !isSupportUsername(data.profile.username) && (
+                <button
+                  onClick={toggleContact}
+                  disabled={contactBusy}
+                  className={`press mt-2 flex w-full items-center justify-center gap-2 rounded-control px-6 py-3 text-[0.95rem] ${
+                    data.profile.isContact
+                      ? "text-ink-muted hover:text-danger"
+                      : "bg-ink/5 font-medium hover:bg-ink/8"
+                  }`}
+                >
+                  {!data.profile.isContact && <UserPlusIcon size={19} />}
+                  {data.profile.isContact ? "Удалить из контактов" : "Добавить в контакты"}
                 </button>
               )}
             </div>

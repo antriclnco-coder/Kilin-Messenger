@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Новый чат: поиск людей по имени или создание группы.
+/// Новый чат: контакты, поиск людей по имени или логину, создание группы.
 struct NewChatView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -21,6 +21,20 @@ struct NewChatView: View {
                         }
                     } label: {
                         Label("Создать группу", systemImage: "person.3")
+                    }
+                }
+
+                if query.count < 2 && !app.contacts.contacts.isEmpty {
+                    Section("Контакты") {
+                        ForEach(app.contacts.contacts) { contact in
+                            Button {
+                                dismiss()
+                                Task { await app.startChat(with: contact.username) }
+                            } label: {
+                                ContactRow(contact: contact)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
 
@@ -46,7 +60,7 @@ struct NewChatView: View {
             }
             .navigationTitle("Новый чат")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Имя пользователя")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Имя или логин")
             .textInputAutocapitalization(.never)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -54,6 +68,7 @@ struct NewChatView: View {
                 }
             }
             .task(id: query) { await search() }
+            .task { await app.contacts.load() }
         }
     }
 

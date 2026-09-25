@@ -1,6 +1,6 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { loadDb, markSeen, saveDb, transaction, type User } from "./db";
+import { loadDb, markSeen, saveDb, transaction, type Db, type User } from "./db";
 import {
   isAvatarColor,
   isAvatarDataUrl,
@@ -8,6 +8,7 @@ import {
   isAvatarGradientIndex,
   MAX_BIO_LENGTH,
 } from "./palette";
+import { cleanName, MAX_NAME_LENGTH, normalizePhone } from "./phone";
 
 const scrypt = (password: string, salt: string, keylen: number) =>
   new Promise<Buffer>((resolve, reject) =>
@@ -42,6 +43,9 @@ export const createUser = transaction(async function createUser(
     salt,
     passwordHash: await hashPassword(password, salt),
     username: null,
+    firstName: "",
+    lastName: "",
+    phone: null,
     createdAt: Date.now(),
     lastSeenAt: Date.now(),
     bio: "",
@@ -122,6 +126,9 @@ export async function touchLastSeen(userId: string): Promise<void> {
 export const updateProfile = transaction(async function updateProfile(
   userId: string,
   patch: {
+    firstName?: string;
+    lastName?: string;
+    phone?: string | null;
     bio?: string;
     avatar?: string | null;
     emoji?: string | null;
@@ -132,6 +139,11 @@ export const updateProfile = transaction(async function updateProfile(
   const db = await loadDb();
   const user = db.users.find((u) => u.id === userId);
   if (!user) return { ok: false, reason: "Сессия недействительна" };
+
+  const names = applyNames(user, patch);
+  if (!names.ok) return names;
+  const phone = applyPhone(db, user, patch.phone);
+  if (!phone.ok) return phone;
 
   if (patch.bio !== undefined) {
     if (patch.bio.length > MAX_BIO_LENGTH) {
@@ -168,17 +180,66 @@ export const updateProfile = transaction(async function updateProfile(
   return { ok: true, user };
 });
 
+// Пользователю пора пройти шаг «Как вас зовут»: нет логина или имени.
+// Старые аккаунты без имени проходят его один раз после входа.
+export function needsSetup(user: User): boolean {
+  return user.username === null || !user.firstName;
+}
+
+type Verdict = { ok: true } | { ok: false; reason: string };
+
+function applyNames(user: User, patch: { firstName?: string; lastName?: string }): Verdict {
+  if (patch.firstName !== undefined) {
+    const first = cleanName(String(patch.firstName));
+    if (!first) return { ok: false, reason: "Введите имя" };
+    if (first.length > MAX_NAME_LENGTH) {
+      return { ok: false, reason: `Имя — не длиннее ${MAX_NAME_LENGTH} символов` };
+    }
+    user.firstName = first;
+  }
+  if (patch.lastName !== undefined) {
+    const last = cleanName(String(patch.lastName ?? ""));
+    if (last.length > MAX_NAME_LENGTH) {
+      return { ok: false, reason: `Фамилия — не длиннее ${MAX_NAME_LENGTH} символов` };
+    }
+    user.lastName = last;
+  }
+  return { ok: true };
+}
+
+// Номер: null или "" — убрать, иначе России, Украины или Беларуси
+// и не занятый другим аккаунтом.
+function applyPhone(db: Db, user: User, phone: string | null | undefined): Verdict {
+  if (phone === undefined) return { ok: true };
+  if (phone === null || String(phone).trim() === "") {
+    user.phone = null;
+    return { ok: true };
+  }
+  const normalized = normalizePhone(String(phone));
+  if (!normalized) {
+    return { ok: false, reason: "Номер не подходит: нужен российский, украинский или белорусский" };
+  }
+  if (db.users.some((u) => u.phone === normalized && u.id !== user.id)) {
+    return { ok: false, reason: "Этот номер уже привязан к другому аккаунту" };
+  }
+  user.phone = normalized;
+  return { ok: true };
+}
+
 export async function getUserByUsername(username: string): Promise<User | null> {
   const normalized = username.trim().toLowerCase();
   const db = await loadDb();
   return db.users.find((u) => u.username === normalized) ?? null;
 }
 
-export const setUserUsername = transaction(async function setUserUsername(
+// Шаг регистрации «Как вас зовут»: логин, имя (обязательно), фамилия
+// и номер (по желанию). Имя можно не передавать — так делают старые
+// клиенты, которые знают только логин.
+export const setUserIdentity = transaction(async function setUserIdentity(
   userId: string,
-  username: string,
+  identity: { username: string; firstName?: string; lastName?: string; phone?: string | null },
 ): Promise<{ ok: true; user: User } | { ok: false; reason: string }> {
-  const normalized = username.trim().toLowerCase();
+  const normalized = identity.username.trim().toLowerCase().replace(/^@/, "");
 
   if (!USERNAME_PATTERN.test(normalized)) {
     return { ok: false, reason: "3–20 символов: латиница, цифры и _" };
@@ -194,6 +255,11 @@ export const setUserUsername = transaction(async function setUserUsername(
 
   const user = db.users.find((u) => u.id === userId);
   if (!user) return { ok: false, reason: "Сессия недействительна" };
+
+  const names = applyNames(user, identity);
+  if (!names.ok) return names;
+  const phone = applyPhone(db, user, identity.phone);
+  if (!phone.ok) return phone;
 
   user.username = normalized;
   await saveDb(db);
@@ -245,17 +311,20 @@ export const deleteAccount = transaction(async function deleteAccount(
     (m) => m.senderId !== userId && !removedChats.has(m.chatId),
   );
   db.userPrefs = (db.userPrefs ?? []).filter((p) => p.userId !== userId);
+  db.contacts = (db.contacts ?? []).filter((c) => c.userId !== userId && c.contactId !== userId);
   await saveDb(db);
   return { ok: true };
 });
 
-export async function isUsernameAvailable(username: string): Promise<boolean> {
+// Свободен ли логин. Свой собственный — свободен: старый аккаунт
+// проходит шаг «Как вас зовут» с уже выбранным логином.
+export async function isUsernameAvailable(username: string, selfId?: string): Promise<boolean> {
   const normalized = username.trim().toLowerCase();
   if (!USERNAME_PATTERN.test(normalized) || RESERVED_USERNAMES.has(normalized)) {
     return false;
   }
   const db = await loadDb();
-  return !db.users.some((u) => u.username === normalized);
+  return !db.users.some((u) => u.username === normalized && u.id !== selfId);
 }
 
 export { SESSION_COOKIE, SESSION_TTL_MS, USERNAME_PATTERN };

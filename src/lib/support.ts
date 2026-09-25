@@ -12,7 +12,12 @@ export function isSupportUsername(username: string | null | undefined): boolean 
   return username === SUPPORT_USERNAME;
 }
 
-// Как показывать имя пользователя в интерфейсе.
-export function displayName(username: string | null | undefined): string {
-  return isSupportUsername(username) ? SUPPORT_DISPLAY_NAME : username ?? "Пользователь";
+// Как показывать человека в интерфейсе: «Имя Фамилия», если он их указал,
+// иначе логин.
+export function displayName(
+  username: string | null | undefined,
+  fullName?: string | null,
+): string {
+  if (isSupportUsername(username)) return SUPPORT_DISPLAY_NAME;
+  return fullName || username || "Пользователь";
 }

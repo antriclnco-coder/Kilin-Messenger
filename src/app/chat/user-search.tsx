@@ -7,6 +7,7 @@ import { displayName, isSupportUsername } from "@/lib/support";
 
 export type PersonResult = {
   username: string;
+  fullName: string | null;
   avatar: string | null;
   emoji: string | null;
   color: string | null;
@@ -22,7 +23,7 @@ export function normalizeUsernameQuery(query: string): string {
   return query.trim().toLowerCase().replace(/^@/, "");
 }
 
-// Люди по имени — с задержкой на ввод. Ответ устаревшего запроса
+// Люди по логину, имени или фамилии — с задержкой на ввод. Ответ устаревшего запроса
 // отбрасывается: его отменяет следующий.
 export function useUserSearch(query: string): { people: PersonResult[]; loading: boolean } {
   const q = normalizeUsernameQuery(query);
@@ -79,7 +80,7 @@ export function PersonRow({
       />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1">
-          <span className="truncate font-medium">{displayName(person.username)}</span>
+          <span className="truncate font-medium">{displayName(person.username, person.fullName)}</span>
           {isSupportUsername(person.username) && <VerifiedBadge size={13} />}
         </span>
         <span className="block truncate text-[0.8rem] text-ink-muted">

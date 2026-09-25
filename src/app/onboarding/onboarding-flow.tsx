@@ -5,19 +5,19 @@ import { useRouter } from "next/navigation";
 import { AvatarEditor } from "@/components/avatar-editor";
 import { ArrowLeftIcon } from "@/components/icons";
 import type { AvatarValue } from "@/lib/palette";
-import { UsernameForm } from "./username-form";
+import { IdentityForm, type Identity } from "./identity-form";
 
-type Step = "username" | "avatar";
+type Step = "identity" | "avatar";
 
-export function OnboardingFlow() {
-  const [step, setStep] = useState<Step>("username");
+export function OnboardingFlow({ initial }: { initial: Identity }) {
+  const [step, setStep] = useState<Step>("identity");
+  const [identity, setIdentity] = useState<Identity>(initial);
   const [value, setValue] = useState<AvatarValue>({
     avatar: null,
     emoji: null,
     color: null,
     gradient: null,
   });
-  const [username, setUsername] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
@@ -47,11 +47,12 @@ export function OnboardingFlow() {
     }
   }
 
-  if (step === "username") {
+  if (step === "identity") {
     return (
-      <UsernameStep
-        onDone={(name) => {
-          setUsername(name);
+      <IdentityStep
+        initial={identity}
+        onDone={(next) => {
+          setIdentity(next);
           setStep("avatar");
         }}
       />
@@ -62,7 +63,7 @@ export function OnboardingFlow() {
     <div>
       <button
         type="button"
-        onClick={() => setStep("username")}
+        onClick={() => setStep("identity")}
         className="link mb-6 inline-flex items-center gap-1 text-[0.85rem]"
       >
         <ArrowLeftIcon size={16} />
@@ -77,7 +78,7 @@ export function OnboardingFlow() {
       </p>
 
       <AvatarEditor
-        username={username}
+        username={identity.username}
         value={value}
         onChange={setValue}
       />
@@ -109,17 +110,17 @@ export function OnboardingFlow() {
   );
 }
 
-// Шаг логина — самостоятельный компонент, дальше ведёт onDone.
-function UsernameStep({ onDone }: { onDone: (username: string) => void }) {
+// Шаг «Как вас зовут» — самостоятельный компонент, дальше ведёт onDone.
+function IdentityStep({ initial, onDone }: { initial: Identity; onDone: (identity: Identity) => void }) {
   return (
     <div>
       <h1 className="mb-2 font-display text-[1.5rem] font-semibold tracking-[-0.02em]">
-        Придумайте имя
+        Как вас зовут?
       </h1>
       <p className="mb-8 text-[0.85rem] text-ink-muted">
-        Под ним вас будут видеть другие в Kilin.
+        Имя увидят собеседники в чатах. Фамилию и телефон можно не указывать.
       </p>
-      <UsernameForm onDone={onDone} />
+      <IdentityForm initial={initial} onDone={onDone} />
     </div>
   );
 }

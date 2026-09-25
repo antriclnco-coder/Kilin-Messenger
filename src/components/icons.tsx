@@ -344,6 +344,27 @@ export function UserIcon(props: IconProps) {
   );
 }
 
+export function UserPlusIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="10" cy="8" r="3.75" />
+      <path d="M2.5 20a7.5 7.5 0 0 1 12.2-5.8" />
+      <path d="M19 14v6M16 17h6" />
+    </Icon>
+  );
+}
+
+// Записная книжка — раздел «Контакты».
+export function ContactsIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="5" y="3" width="14.5" height="18" rx="2.5" />
+      <circle cx="12.25" cy="10" r="2.5" />
+      <path d="M8.5 17a3.9 3.9 0 0 1 7.5 0M3 7.5h2.5M3 12h2.5M3 16.5h2.5" />
+    </Icon>
+  );
+}
+
 export function UsersIcon(props: IconProps) {
   return (
     <Icon {...props}>

@@ -119,11 +119,14 @@
 | `POST /api/auth/signin` | `{email, password}` | `{ok, needsUsername, session}`; 401 — неверно |
 | `POST /api/auth/logout` | — | `{ok}`. **Сервер читает токен только из cookie:** отправь заголовок `Cookie: kilin_session=<token>`, иначе сессия на сервере не удалится |
 | `GET /api/auth/username/available?u=<name>` | — | `{available, reason: string\|null}` |
-| `POST /api/auth/username` | `{username}` — `^[a-z0-9_]{3,20}$`, зарезервированы admin, support, moderator, kilin | `{ok, username}` |
-| `GET /api/profile` | — | `{profile: {username, bio, avatar, emoji, color, gradient}}` |
-| `POST /api/profile` | любые из `{bio (≤280), avatar, emoji, color, gradient}`; `null` — сбросить | `{ok}` |
-| `GET /api/profile/<username>` | — | `{own, profile: {username, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt}}` |
-| `GET /api/users/search?q=<text>` | ≥ 2 символа, `@` в начале можно | `{users: [{username, avatar, emoji, color, gradient, online}]}` (до 8) |
+| `POST /api/auth/username` | `{username, firstName, lastName?, phone?}` — логин `^[a-z0-9_]{3,20}$` (зарезервированы admin, support, moderator, kilin), имя обязательно (≤40), фамилия и номер по желанию. Номер — Россия (+7, 10 цифр), Украина (+380, 9), Беларусь (+375, 9), уникален | `{ok, username}` |
+| `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient}}`; `needsSetup` — нет логина или имени, показать шаг «Как вас зовут» |
+| `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤280), avatar, emoji, color, gradient}`; `null` — сбросить | `{ok}` |
+| `GET /api/profile/<username>` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, isContact}}`; `phone` — только если владелец добавил вас в контакты |
+| `GET /api/users/search?q=<text>` | ≥ 2 символа, `@` в начале можно; ищет по логину, имени и фамилии | `{users: [{username, fullName, avatar, emoji, color, gradient, online}]}` (до 8) |
+| `GET /api/contacts` | — | `{contacts: [{username, firstName, lastName, fullName, phone, avatar, emoji, color, gradient, online, lastSeenAt}]}` |
+| `POST /api/contacts` | `{username}` или `{phone}` (по номеру — 30 в час) | `{ok, contact}`; 404 — не нашли |
+| `DELETE /api/contacts` | `{username}` | `{ok}` |
 
 После входа: если `needsUsername == true` — онбординг выбора имени
 (проверка доступности с debounce 300 мс), иначе — главный экран.

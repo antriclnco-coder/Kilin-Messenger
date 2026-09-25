@@ -17,6 +17,7 @@ struct ProfileView: View {
     @State private var shared: [Message] = []
     @State private var tab: SharedTab = .media
     @State private var viewerMessage: Message?
+    @State private var contactBusy = false
 
     private var dmChat: ChatSummary? {
         app.chatList.chats.first { $0.kind == .dm && $0.name == username }
@@ -140,25 +141,34 @@ struct ProfileView: View {
     private var actions: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                actionButton("чат", systemImage: "bubble.left.fill") {
+                actionButton("Написать", systemImage: "bubble.left.fill") {
                     Task { await app.startChat(with: username) }
                 }
                 if !isSupport && !isBlocked {
-                    actionButton("звонок", systemImage: "phone.fill") { call() }
+                    actionButton("Позвонить", systemImage: "phone.fill") { call() }
                 }
                 if let dmChat {
-                    actionButton(dmChat.muted ? "звук" : "без звука", systemImage: dmChat.muted ? "bell.slash.fill" : "bell.fill") {
+                    actionButton(dmChat.muted ? "Включить звук" : "Выключить звук", systemImage: dmChat.muted ? "bell.slash.fill" : "bell.fill") {
                         Task { await app.chatList.setMuted(dmChat.id, !dmChat.muted) }
                     }
                 }
                 ShareLink(item: profileLink) {
-                    actionLabel("поделиться", systemImage: "square.and.arrow.up")
+                    actionLabel("Поделиться профилем", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
 
                 if !isSupport {
                     Menu {
+                        if let profile {
+                            Button(
+                                profile.isContact ? "Удалить из контактов" : "Добавить в контакты",
+                                systemImage: profile.isContact ? "person.crop.circle.badge.minus" : "person.crop.circle.badge.plus"
+                            ) {
+                                Task { await toggleContact() }
+                            }
+                            .disabled(contactBusy)
+                        }
                         Button(isBlocked ? "Разблокировать" : "Заблокировать", systemImage: "hand.raised.fill", role: isBlocked ? nil : .destructive) {
                             if isBlocked {
                                 Task { await app.setBlocked(username, false) }
@@ -170,7 +180,7 @@ struct ProfileView: View {
                             reporting = true
                         }
                     } label: {
-                        actionLabel("ещё", systemImage: "ellipsis")
+                        actionLabel("Ещё", systemImage: "ellipsis")
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
@@ -188,19 +198,37 @@ struct ProfileView: View {
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
     }
 
+    /// Только значок: смысл понятен и без подписи. Подпись остаётся
+    /// для VoiceOver и Voice Control.
     private func actionLabel(_ title: String, systemImage: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: systemImage)
-                .font(.system(size: 19, weight: .medium))
-                .frame(height: 24)
-            Text(title)
-                .font(.caption2.weight(.medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+        Image(systemName: systemImage)
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(.tint)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .contentShape(.rect)
+            .accessibilityLabel(title)
+    }
+
+    /// Контакт добавляется сразу, при ошибке кнопка возвращается как была.
+    private func toggleContact() async {
+        guard var current = profile, !contactBusy else { return }
+        contactBusy = true
+        defer { contactBusy = false }
+        let adding = !current.isContact
+        current.isContact = adding
+        profile = current
+        do {
+            if adding {
+                try await app.contacts.add(username: username)
+            } else {
+                try await app.contacts.remove(username: username)
+            }
+            error = nil
+        } catch {
+            current.isContact = !adding
+            profile = current
+            self.error = error.localizedDescription
         }
-        .foregroundStyle(.tint)
-        .frame(maxWidth: .infinity, minHeight: 58)
-        .contentShape(.rect)
     }
 
     private func call() {
@@ -220,6 +248,19 @@ struct ProfileView: View {
 
     private var infoCard: some View {
         VStack(spacing: 0) {
+            if let phone = profile?.phone, let callURL = URL(string: "tel:\(phone)") {
+                infoRow("мобильный") {
+                    Link(PhoneCountry.display(phone), destination: callURL)
+                        .foregroundStyle(.tint)
+                        .monospacedDigit()
+                }
+                .contextMenu {
+                    Button("Скопировать", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = phone
+                    }
+                }
+                Divider().padding(.leading, 16)
+            }
             infoRow("имя пользователя") {
                 HStack {
                     Text("@\(username)").foregroundStyle(.tint)

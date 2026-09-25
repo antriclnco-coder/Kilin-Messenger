@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import {
   createSession,
+  needsSetup,
   SESSION_COOKIE,
   SESSION_TTL_MS,
   verifyUser,
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
   // `session` — для нативного приложения (оно не видит HttpOnly Set-Cookie).
   return Response.json({
     ok: true,
-    needsUsername: user.username === null,
+    needsUsername: needsSetup(user),
     session: token,
   });
 }
