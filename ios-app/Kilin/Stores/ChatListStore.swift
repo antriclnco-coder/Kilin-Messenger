@@ -1,18 +1,21 @@
 import SwiftUI
 import UserNotifications
+import WidgetKit
 
-/// Список чатов. Сервер не держит постоянных соединений, поэтому пока
-/// приложение на экране — опрос раз в 3 секунды; в фоне — только push.
+/// Список чатов и папки. Пока приложение на экране, список обновляется по
+/// сигналу потока событий (RealtimeClient), а опрос подстраховывает: раз в
+/// 30 секунд при живом потоке, раз в 3 — без него. В фоне — только push.
 @MainActor
 @Observable
 final class ChatListStore {
     private(set) var chats: [ChatSummary] = []
+    private(set) var folders: [ChatFolder] = []
     private(set) var loaded = false
     var error: String?
 
     private let api: APIClient
     @ObservationIgnored private var pollTask: Task<Void, Never>?
-    private static let interval: Duration = .seconds(3)
+    @ObservationIgnored private var listenTask: Task<Void, Never>?
 
     init(api: APIClient) {
         self.api = api
@@ -20,6 +23,7 @@ final class ChatListStore {
             chats = cached
             loaded = true
         }
+        folders = LocalCache.load([ChatFolder].self, from: "folders") ?? []
     }
 
     var totalUnread: Int {
@@ -32,10 +36,16 @@ final class ChatListStore {
 
     func refresh() async {
         do {
-            let fresh = try await api.chats()
+            let response = try await api.chats()
+            let fresh = response.chats
             if fresh != chats {
                 withAnimation(.snappy) { chats = fresh }
                 LocalCache.save(fresh, as: "chats")
+                updateWidget()
+            }
+            if let freshFolders = response.folders, freshFolders != folders {
+                withAnimation(.snappy) { folders = freshFolders }
+                LocalCache.save(freshFolders, as: "folders")
             }
             loaded = true
             error = nil
@@ -51,7 +61,13 @@ final class ChatListStore {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(for: Self.interval)
+                let live = AppModel.shared.realtime.isConnected
+                try? await Task.sleep(for: .seconds(live ? 30 : 3))
+            }
+        }
+        listenTask = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .kilinRealtimeChange) {
+                await self?.refresh()
             }
         }
     }
@@ -59,12 +75,83 @@ final class ChatListStore {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        listenTask?.cancel()
+        listenTask = nil
     }
 
     func reset() {
         stop()
         chats = []
+        folders = []
         loaded = false
+        WidgetSnapshot.clear()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    // MARK: Закреплённые чаты и папки
+
+    func setPinned(_ chatId: String, _ pinned: Bool) async {
+        if let index = chats.firstIndex(where: { $0.id == chatId }) {
+            withAnimation(.snappy) { chats[index].pinned = pinned }
+        }
+        do {
+            try await api.chatAction(chatId, action: pinned ? "pin" : "unpin")
+        } catch {
+            self.error = error.localizedDescription
+        }
+        await refresh()
+    }
+
+    /// Весь список папок уходит на сервер целиком (он общий с веб-версией).
+    func saveFolders(_ next: [ChatFolder]) async throws {
+        let saved = try await api.saveFolders(next)
+        withAnimation(.snappy) { folders = saved }
+        LocalCache.save(saved, as: "folders")
+    }
+
+    func toggle(_ chatId: String, in folderId: String) async {
+        let next = folders.map { folder -> ChatFolder in
+            guard folder.id == folderId else { return folder }
+            var copy = folder
+            if copy.chatIds.contains(chatId) {
+                copy.chatIds.removeAll { $0 == chatId }
+            } else {
+                copy.chatIds.append(chatId)
+            }
+            return copy
+        }
+        folders = next
+        do {
+            try await saveFolders(next)
+        } catch {
+            self.error = error.localizedDescription
+            await refresh()
+        }
+    }
+
+    // MARK: Виджет
+
+    private func updateWidget() {
+        let top = chats.prefix(6).map { chat in
+            WidgetSnapshot.Chat(
+                id: chat.id,
+                name: chat.displayName,
+                emoji: chat.emoji,
+                color: chat.color,
+                gradient: chat.gradient,
+                unread: chat.unread,
+                muted: chat.muted,
+                pinned: chat.pinned,
+                lastText: chat.lastMessage.map { $0.text.isEmpty ? ($0.attachment?.label ?? "") : $0.text } ?? "",
+                lastAt: chat.lastMessage?.timestamp
+            )
+        }
+        WidgetSnapshot(
+            totalUnread: totalUnread,
+            chats: Array(top),
+            updatedAt: Date().timeIntervalSince1970 * 1000
+        ).save()
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// Чат открыли — счётчик гасим сразу, не дожидаясь опроса.

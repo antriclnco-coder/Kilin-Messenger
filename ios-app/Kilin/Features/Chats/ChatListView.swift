@@ -1,16 +1,40 @@
 import SwiftUI
 
+/// Быстрые фильтры над списком и свои папки (общие с веб-версией).
+enum ChatFilter: Hashable {
+    case all, unread, personal, groups
+    case folder(String)
+}
+
 struct ChatListView: View {
     @Environment(AppModel.self) private var app
     @State private var showNewChat = false
     @State private var filter = ""
+    @State private var chatFilter: ChatFilter = .all
+    @State private var editingFolders = false
+
+    private var activeFolder: ChatFolder? {
+        guard case .folder(let id) = chatFilter else { return nil }
+        return app.chatList.folders.first { $0.id == id }
+    }
 
     private var chats: [ChatSummary] {
         let all = app.chatList.chats
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !query.isEmpty else { return all }
-        return all.filter {
-            $0.displayName.lowercased().contains(query) || ($0.lastMessage?.text.lowercased().contains(query) ?? false)
+        // Во время поиска фильтр не действует: ищем по всем чатам.
+        guard query.isEmpty else {
+            return all.filter {
+                $0.displayName.lowercased().contains(query) || ($0.lastMessage?.text.lowercased().contains(query) ?? false)
+            }
+        }
+        switch chatFilter {
+        case .all: return all
+        case .unread: return all.filter { $0.unread > 0 }
+        case .personal: return all.filter { $0.kind == .dm }
+        case .groups: return all.filter { $0.kind == .group }
+        case .folder:
+            guard let folder = activeFolder else { return all }
+            return all.filter { folder.chatIds.contains($0.id) }
         }
     }
 
@@ -28,6 +52,47 @@ struct ChatListView: View {
                 NewChatView()
                     .environment(app)
             }
+            .sheet(isPresented: $editingFolders) {
+                FolderEditorView()
+                    .environment(app)
+            }
+            .onChange(of: app.chatList.folders) { _, folders in
+                // Папку удалили (здесь или в вебе) — возвращаемся ко всем чатам.
+                if case .folder(let id) = chatFilter, !folders.contains(where: { $0.id == id }) {
+                    chatFilter = .all
+                }
+            }
+    }
+
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                FilterChip(title: "Все", selected: chatFilter == .all) { chatFilter = .all }
+                FilterChip(
+                    title: "Непрочитанные",
+                    count: app.chatList.chats.filter { $0.unread > 0 && !$0.muted }.count,
+                    selected: chatFilter == .unread
+                ) { chatFilter = .unread }
+                FilterChip(title: "Личные", selected: chatFilter == .personal) { chatFilter = .personal }
+                FilterChip(title: "Группы", selected: chatFilter == .groups) { chatFilter = .groups }
+                ForEach(app.chatList.folders) { folder in
+                    FilterChip(
+                        title: [folder.emoji, folder.name].compactMap { $0 }.joined(separator: " "),
+                        count: app.chatList.chats.filter { folder.chatIds.contains($0.id) && $0.unread > 0 && !$0.muted }.count,
+                        selected: chatFilter == .folder(folder.id)
+                    ) { chatFilter = .folder(folder.id) }
+                }
+                Button("Папки", systemImage: "folder.badge.gearshape") { editingFolders = true }
+                    .labelStyle(.iconOnly)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 32)
+                    .accessibilityLabel("Настроить папки")
+            }
+            .padding(.horizontal, ChatRow.inset)
+            .padding(.vertical, 4)
+        }
+        .animation(.snappy, value: chatFilter)
     }
 
     @ViewBuilder
@@ -45,6 +110,21 @@ struct ChatListView: View {
             } else {
                 ProgressView("Загрузка…")
             }
+        } else if chats.isEmpty && filter.isEmpty && chatFilter != .all {
+            List {
+                filterBar
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                ContentUnavailableView(
+                    chatFilter == .unread ? "Всё прочитано" : "Здесь пока пусто",
+                    systemImage: chatFilter == .unread ? "checkmark.message" : "folder",
+                    description: Text(activeFolder != nil
+                        ? "Добавьте чаты в папку: долгое нажатие на чат → «В папку»."
+                        : "Подходящих чатов пока нет.")
+                )
+                .listRowSeparator(.hidden)
+            }
+            .listStyle(.plain)
         } else if chats.isEmpty {
             if filter.isEmpty {
                 ContentUnavailableView {
@@ -60,6 +140,11 @@ struct ChatListView: View {
             }
         } else {
             List {
+                if filter.isEmpty {
+                    filterBar
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                }
                 ForEach(chats) { chat in
                     // Ссылка прозрачная — без системной стрелки справа.
                     ChatRow(chat: chat, showsDivider: chat.id != chats.last?.id)
@@ -78,6 +163,12 @@ struct ChatListView: View {
                         .tint(.indigo)
                     }
                     .swipeActions(edge: .leading) {
+                        Button {
+                            Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
+                        } label: {
+                            Label(chat.pinned ? "Открепить" : "Закрепить", systemImage: chat.pinned ? "pin.slash" : "pin")
+                        }
+                        .tint(.orange)
                         if chat.unread > 0 {
                             Button {
                                 app.chatList.markRead(chat.id)
@@ -89,6 +180,22 @@ struct ChatListView: View {
                         }
                     }
                     .contextMenu {
+                        Button(chat.pinned ? "Открепить" : "Закрепить вверху", systemImage: chat.pinned ? "pin.slash" : "pin") {
+                            Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
+                        }
+                        Menu("В папку", systemImage: "folder") {
+                            ForEach(app.chatList.folders) { folder in
+                                Toggle(isOn: Binding(
+                                    get: { folder.chatIds.contains(chat.id) },
+                                    set: { _ in Task { await app.chatList.toggle(chat.id, in: folder.id) } }
+                                )) {
+                                    Text([folder.emoji, folder.name].compactMap { $0 }.joined(separator: " "))
+                                }
+                            }
+                            Button(app.chatList.folders.isEmpty ? "Создать папку…" : "Настроить папки…", systemImage: "folder.badge.plus") {
+                                editingFolders = true
+                            }
+                        }
                         Button(chat.muted ? "Включить звук" : "Без звука", systemImage: chat.muted ? "bell" : "bell.slash") {
                             Task { await app.chatList.setMuted(chat.id, !chat.muted) }
                         }
@@ -140,6 +247,13 @@ struct ChatRow: View {
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                                 .accessibilityLabel("Без звука")
+                        }
+                        if chat.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(45))
+                                .accessibilityLabel("Закреплён")
                         }
                     }
                     .layoutPriority(1)
@@ -311,5 +425,38 @@ private struct TicksShape: Shape {
             path.addLine(to: p(14.6, 2.6))
         }
         return path
+    }
+}
+
+/// Капсула фильтра над списком чатов: выбранная — залита акцентом.
+struct FilterChip: View {
+    var title: String
+    var count = 0
+    var selected: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title).lineLimit(1)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(selected ? AnyShapeStyle(Color.white.opacity(0.25)) : AnyShapeStyle(.tint), in: .capsule)
+                        .foregroundStyle(.white)
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .foregroundStyle(selected ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
+            .background(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(0.07)), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(count > 0 ? "непрочитанных: \(count)" : "")
     }
 }

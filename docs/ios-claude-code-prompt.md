@@ -294,11 +294,37 @@ relay-кандидата + 300 мс), отправить SDP целиком (non
 - `POST /api/block` / `DELETE /api/block` `{username}`;
   `GET /api/block` → `{usernames: []}`.
 
+### Добавлено позже (сентябрь 2026): общие для веба и iOS
+
+- `GET /api/events` — поток Server-Sent Events. `event: ready` при
+  подключении, `event: change` при любом изменении данных (сами данные не
+  приходят — клиент перечитывает список и открытый чат), `: ping` раз в
+  15 с. Соединение живёт до 5 мин (на Vercel — 50 с), клиент переподключается.
+- `POST /api/chats/:id/messages` принимает ещё `clientId` (8–64 символа
+  `[A-Za-z0-9_.:-]`: повтор с тем же clientId не создаёт дубль и вернёт
+  тот же `id`) и `sendAt` (мс; в будущем, минимум +20 с — сообщение
+  отложено: ответ `{ok, scheduledId, sendAt}`).
+- `GET .../messages` отдаёт ещё `pinned: [{id,text,sender,attachment,timestamp}]`
+  (последнее закреплённое первым) и `scheduled: [{id,text,sendAt,attachment,replyTo}]`
+  (только свои). У сообщения — `transcript: string|null`.
+- `POST /api/chats/:id/scheduled/:sid` `{action:"sendNow"}` или
+  `{action:"reschedule", sendAt}`; `DELETE` — отменить.
+- `POST /api/chats/:id/messages/:mid/pin` `{pinned}` — в группе только админ.
+- `POST /api/chats/:id/messages/:mid/transcript` `{text}` — расшифровка
+  голосового (делает iOS на устройстве, видят все участники).
+- `GET /api/chats/:id/search?q=` → `{results: [{id,text,sender,isOwn,timestamp,attachment,fromEnd}]}`,
+  новые первыми; `fromEnd` — сколько сообщений после найденного.
+- `GET /api/chats` отдаёт ещё `folders: [{id,name,emoji,chatIds}]`, у чата —
+  `pinned: bool`. `POST /api/chats/:id` `{action:"pin"|"unpin"}`; папки —
+  `GET/PUT /api/folders` `{folders}` (весь список целиком, до 10 папок).
+
 ## 3. Синхронизация
 
-Живых соединений сервер не держит — синхронизация опросом, но за
-протоколом `SyncTransport`, чтобы позже заменить на WebSocket без
-переделки экранов.
+Основной путь — поток `/api/events` (см. выше): по сигналу `change`
+перечитываются список чатов и открытый чат. Опрос остался запасным:
+при живом потоке список — раз в 30 с, чат — раз в 20 с; без потока —
+как раньше, раз в 3 и 2 с. Неотправленные сообщения — в очереди на диске
+(`Outbox`), с `clientId` против дублей.
 
 - Список чатов: раз в 3 с, пока открыт главный экран и приложение
   активно.

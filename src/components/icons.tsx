@@ -282,6 +282,46 @@ export function BookmarkIcon(props: IconProps) {
   );
 }
 
+export function PinIcon(props: IconProps) {
+  // Закреплённое сообщение или чат: канцелярская кнопка.
+  return (
+    <Icon {...props}>
+      <path d="M9.25 3.75h5.5l-.75 5.5 3.25 3.25v1.25H6.75V12.5L10 9.25l-.75-5.5Z" />
+      <path d="M12 13.75v6.5" />
+    </Icon>
+  );
+}
+
+export function ClockIcon(props: IconProps) {
+  // Отложенная отправка.
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </Icon>
+  );
+}
+
+export function FolderIcon(props: IconProps) {
+  // Папки чатов.
+  return (
+    <Icon {...props}>
+      <path d="M3.75 7.25a2 2 0 0 1 2-2h3.6l2 2.25h6.9a2 2 0 0 1 2 2v7.75a2 2 0 0 1-2 2H5.75a2 2 0 0 1-2-2v-10Z" />
+    </Icon>
+  );
+}
+
+export function TextLinesIcon(props: IconProps) {
+  // Расшифровка голосового в текст.
+  return (
+    <Icon {...props}>
+      <path d="M5 7h14" />
+      <path d="M5 12h14" />
+      <path d="M5 17h8.5" />
+    </Icon>
+  );
+}
+
 export function ShieldIcon(props: IconProps) {
   // Памятка о безопасности: пишет незнакомый человек.
   return (

@@ -8,6 +8,7 @@ import {
   setGroupAdmin,
   updateGroup,
 } from "@/lib/chat-store";
+import { setChatPinned } from "@/lib/chat-extras";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -26,7 +27,7 @@ export async function GET(request: Request, ctx: Ctx) {
   return Response.json({ chat: info });
 }
 
-// Действия над чатом: мьют, участники, админы, название/аватар, выход.
+// Действия над чатом: мьют, закрепление, участники, админы, название/аватар, выход.
 export async function POST(request: Request, ctx: Ctx) {
   const user = await getUserFromRequest(request);
   if (!user) {
@@ -57,6 +58,10 @@ export async function POST(request: Request, ctx: Ctx) {
     case "mute":
     case "unmute":
       result = await setChatMuted(id, user.id, body.action === "mute");
+      break;
+    case "pin":
+    case "unpin":
+      result = await setChatPinned(id, user.id, body.action === "pin");
       break;
     case "update":
       result = await updateGroup(id, user.id, {

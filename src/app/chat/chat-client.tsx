@@ -17,10 +17,13 @@ import {
   BellIcon,
   BellOffIcon,
   BookmarkIcon,
+  CheckIcon,
+  ClockIcon,
   CloseIcon,
   ComposeIcon,
   CopyIcon,
   EditIcon,
+  FolderIcon,
   ForwardIcon,
   LogoutIcon,
   MessageStatusIcon,
@@ -29,11 +32,13 @@ import {
   PaperclipIcon,
   PhoneIcon,
   PhotoIcon,
+  PinIcon,
   ReplyIcon,
   SearchIcon,
   SendIcon,
   SettingsIcon,
   ShieldIcon,
+  TextLinesIcon,
   TrashIcon,
   UserIcon,
   UsersIcon,
@@ -62,6 +67,10 @@ import {
 import { CallOverlay } from "@/components/call-overlay";
 import { displayName, isSupportUsername } from "@/lib/support";
 import { normalizeUsernameQuery, PersonRow, useUserSearch } from "./user-search";
+import { useRealtime } from "@/lib/realtime-client";
+import { clearOutbox, newClientId, readOutbox, writeOutbox, type OutboxItem } from "@/lib/outbox";
+import { formatSendAt, SchedulePicker } from "@/components/schedule-picker";
+import { FolderEditor, type ChatFolder } from "@/components/folder-editor";
 
 const MAX_MESSAGE_LENGTH = 1000;
 const COUNTER_THRESHOLD = 800;
@@ -99,7 +108,39 @@ type ChatSummary = {
   unread: number;
   stranger: boolean;
   memberSince: number | null;
+  pinned?: boolean;
 };
+
+// Закреплённое сообщение — для плашки над лентой.
+type PinnedMessage = {
+  id: string;
+  text: string;
+  sender: string;
+  attachment: Attachment["kind"] | null;
+  timestamp: number;
+};
+
+// Своё отложенное сообщение в открытом чате.
+type ScheduledMessage = {
+  id: string;
+  text: string;
+  sendAt: number;
+  attachment: Attachment["kind"] | null;
+  replyTo: string | null;
+};
+
+// Совпадение поиска по всей истории чата (сервер).
+type SearchHit = {
+  id: string;
+  text: string;
+  sender: string;
+  isOwn: boolean;
+  timestamp: number;
+  attachment: Attachment["kind"] | null;
+};
+
+// Быстрые фильтры над списком чатов; своя папка — "folder:<id>".
+type ChatFilter = "all" | "unread" | "dm" | "group" | `folder:${string}`;
 
 type ChatMessage = {
   id: string;
@@ -117,6 +158,7 @@ type ChatMessage = {
   attachment: AttachmentView | null;
   edited: boolean;
   forwardedFrom: string | null;
+  transcript?: string | null; // расшифровка голосового (делает iOS-приложение)
   // Ещё летит на сервер: показываем сразу, с часиками вместо галочки.
   pending?: boolean;
 };
@@ -376,6 +418,31 @@ export default function ChatClient({ me }: { me: Me }) {
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState("");
   const [searchHighlight, setSearchHighlight] = useState<string | null>(null);
+  // Результаты поиска по всей истории с сервера (с расшифровками голосовых).
+  const [serverHits, setServerHits] = useState<{ query: string; hits: SearchHit[] } | null>(null);
+  // Закреплённые и свои отложенные сообщения открытого чата.
+  const [pinnedMessages, setPinnedMessages] = useState<PinnedMessage[]>([]);
+  const [pinnedIndex, setPinnedIndex] = useState(0);
+  const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessage[]>([]);
+  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
+  // Папки и быстрые фильтры списка чатов.
+  const [folders, setFolders] = useState<ChatFolder[]>([]);
+  const [chatFilter, setChatFilter] = useState<ChatFilter>("all");
+  const [folderEditor, setFolderEditor] = useState<{ folderId: string | null } | null>(null);
+  // Меню чата в списке (правый клик / долгое нажатие): закрепить, в папку.
+  const [chatMenu, setChatMenu] = useState<{ chatId: string; left: number; top: number } | null>(null);
+  // Меню у точки нажатия, но целиком в окне.
+  function openChatMenu(chatId: string, x: number, y: number) {
+    const height = 96 + folders.length * 34;
+    setChatMenu({
+      chatId,
+      left: Math.max(8, Math.min(x, window.innerWidth - 248)),
+      top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    });
+  }
+  // «Поделиться → Kilin»: что прислали и в какой чат отправить.
+  const [sharing, setSharing] = useState<{ text: string; file: File | null } | null>(null);
   // Новый чат: вкладка «личный»/«группа» и поля групповой формы.
   const [newChatTab, setNewChatTab] = useState<"dm" | "group">("dm");
   const [groupTitle, setGroupTitle] = useState("");
@@ -487,8 +554,9 @@ export default function ChatClient({ me }: { me: Me }) {
       return null;
     }
     if (!response.ok) return null;
-    const data = (await response.json()) as { chats: ChatSummary[] };
+    const data = (await response.json()) as { chats: ChatSummary[]; folders?: ChatFolder[] };
     setChats(data.chats);
+    setFolders(data.folders ?? []);
     detectIncoming(data.chats);
     return data.chats;
   }, [router, detectIncoming]);
@@ -514,12 +582,29 @@ export default function ChatClient({ me }: { me: Me }) {
       if (refreshList) void refreshChats();
       if (raw === lastMessagesRawRef.current) return;
       lastMessagesRawRef.current = raw;
-      const data = JSON.parse(raw) as { messages: ChatMessage[]; typing?: string[] };
+      const data = JSON.parse(raw) as {
+        messages: ChatMessage[];
+        typing?: string[];
+        pinned?: PinnedMessage[];
+        scheduled?: ScheduledMessage[];
+      };
       setMessages(data.messages);
       setTypingUsers(data.typing ?? []);
+      setPinnedMessages(data.pinned ?? []);
+      setScheduledMessages(data.scheduled ?? []);
     },
     [router, refreshChats],
   );
+
+  // Мгновенные обновления: сервер шлёт сигнал — перечитываем список и
+  // открытый чат, заодно досылаем очередь неотправленного.
+  const { connected: live, tick: realtimeTick } = useRealtime();
+  const realtimeHandlerRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    if (realtimeTick === 0) return;
+    const timer = window.setTimeout(() => realtimeHandlerRef.current(), 0);
+    return () => window.clearTimeout(timer);
+  }, [realtimeTick]);
 
   // Первая загрузка: список чатов. На десктопе открываем самый свежий,
   // на мобильном оставляем список, чтобы выбор был осознанным.
@@ -550,11 +635,12 @@ export default function ChatClient({ me }: { me: Me }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshChats]);
 
-  // Опрос списка чатов — новые сообщения и счётчики непрочитанного.
+  // Опрос списка чатов — запасной путь: при живом потоке событий редкий,
+  // без него (старый прокси, обрыв) — как раньше, раз в 3 секунды.
   useEffect(() => {
-    const timer = setInterval(() => void refreshChats(), 3000);
+    const timer = setInterval(() => void refreshChats(), live ? 30_000 : 3000);
     return () => clearInterval(timer);
-  }, [refreshChats]);
+  }, [refreshChats, live]);
 
   // Опрос сообщений открытого чата. В свёрнутой вкладке не опрашиваем вовсе;
   // вернулись — сразу подтягиваем и отмечаем прочитанное.
@@ -563,7 +649,7 @@ export default function ChatClient({ me }: { me: Me }) {
     const initial = setTimeout(() => void loadMessages(selectedChat, true), 0);
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void loadMessages(selectedChat, false);
-    }, 2000);
+    }, live ? 20_000 : 2000);
     const onVisible = () => {
       if (document.visibilityState === "visible") void loadMessages(selectedChat, true);
     };
@@ -573,7 +659,7 @@ export default function ChatClient({ me }: { me: Me }) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [selectedChat, loadMessages]);
+  }, [selectedChat, loadMessages, live]);
 
   // Отправляемые сообщения: видны сразу, до ответа сервера.
   const [pendingMessages, setPendingMessages] = useState<(ChatMessage & { chatId: string })[]>([]);
@@ -617,6 +703,10 @@ export default function ChatClient({ me }: { me: Me }) {
       setAtBottom(true);
       lastMessageKeyRef.current = "";
       lastMessagesRawRef.current = "";
+      setPinnedMessages([]);
+      setPinnedIndex(0);
+      setScheduledMessages([]);
+      setScheduledOpen(false);
     }
     // Ref обновляем сразу, не дожидаясь рендера: по нему loadMessages
     // отбрасывает опоздавшие ответы прошлого чата.
@@ -627,6 +717,7 @@ export default function ChatClient({ me }: { me: Me }) {
     setTypingUsers([]);
     setChatSearchOpen(false);
     setChatSearchQuery("");
+    setServerHits(null);
     setSearchHighlight(null);
     setGroupInfoOpen(false);
     if (chatId) setNotifs((prev) => prev.filter((n) => n.chatId !== chatId));
@@ -741,11 +832,85 @@ export default function ChatClient({ me }: { me: Me }) {
     selectedChatRef.current = selectedChat;
   }, [selectedChat]);
 
-  // Счётчик непрочитанных в заголовке вкладки — как бейдж иконки на iPhone.
+  // Счётчик непрочитанных в заголовке вкладки и на иконке установленного
+  // приложения (App Badging API) — как бейдж на iPhone.
   useEffect(() => {
-    const total = chats.reduce((sum, c) => sum + c.unread, 0);
+    const total = chats.reduce((sum, c) => sum + (c.muted ? 0 : c.unread), 0);
     document.title = total > 0 ? `(${total}) Kilin` : "Kilin";
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    try {
+      if (total > 0) void nav.setAppBadge?.(total).catch(() => undefined);
+      else void nav.clearAppBadge?.().catch(() => undefined);
+    } catch {
+      // Браузер не умеет бейджи — хватит заголовка вкладки.
+    }
   }, [chats]);
+
+  // Поиск по всей истории чата на сервере: находит и расшифровки голосовых.
+  useEffect(() => {
+    const q = chatSearchQuery.trim();
+    const chatId = selectedChat;
+    if (!chatSearchOpen || !chatId || q.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/chats/${chatId}/search?q=${encodeURIComponent(q)}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const data = (await response.json()) as { results: SearchHit[] };
+        setServerHits({ query: q, hits: data.results });
+      } catch {
+        // Нет сети — остаётся поиск по загруженной ленте.
+      }
+    }, 250);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [chatSearchQuery, chatSearchOpen, selectedChat]);
+
+  // «Поделиться → Kilin»: service worker положил присланное в кэш и открыл
+  // /chat?share=<id>; без него текст приходит в адресе (?shareText=).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const shareId = params.get("share");
+    const shareText = params.get("shareText");
+    if (!shareId && !shareText) return;
+    window.history.replaceState(null, "", "/chat");
+    if (shareText) {
+      window.setTimeout(() => setSharing({ text: shareText, file: null }), 0);
+      return;
+    }
+    void (async () => {
+      try {
+        const cache = await caches.open("kilin-share");
+        const metaResponse = await cache.match(`/share-data/${shareId}/meta`);
+        if (!metaResponse) return;
+        const meta = (await metaResponse.json()) as {
+          title: string;
+          text: string;
+          url: string;
+          files: { key: string; name: string; type: string }[];
+        };
+        let file: File | null = null;
+        const first = meta.files[0];
+        if (first) {
+          const blob = await (await cache.match(first.key))?.blob();
+          if (blob) file = new File([blob], first.name, { type: first.type || blob.type });
+          await cache.delete(first.key);
+        }
+        await cache.delete(`/share-data/${shareId}/meta`);
+        const text = [meta.title, meta.text, meta.url].filter((p) => p && p.trim()).join("\n");
+        setSharing({ text, file });
+      } catch {
+        // Кэш недоступен — делиться нечем.
+      }
+    })();
+  }, []);
 
   // Разрешение на системные уведомления. Просим сразу при заходе — на части
   // браузеров (macOS Safari, десктопный Chrome) промпт открывается и без жеста.
@@ -881,7 +1046,17 @@ export default function ChatClient({ me }: { me: Me }) {
     });
   }
 
+  const activeFolder = chatFilter.startsWith("folder:")
+    ? folders.find((f) => `folder:${f.id}` === chatFilter) ?? null
+    : null;
   const visibleChats = chats.filter((chat) => {
+    // Фильтр и папка действуют, только пока не ищем: поиск — по всем чатам.
+    if (!query.trim()) {
+      if (chatFilter === "unread" && chat.unread === 0 && chat.id !== selectedChat) return false;
+      if (chatFilter === "dm" && chat.kind !== "dm") return false;
+      if (chatFilter === "group" && chat.kind !== "group") return false;
+      if (activeFolder && !activeFolder.chatIds.includes(chat.id)) return false;
+    }
     // Открыли личный чат и ушли, ничего не написав, — в списке его нет,
     // как в Telegram. Поддержка закреплена всегда.
     if (
@@ -923,70 +1098,251 @@ export default function ChatClient({ me }: { me: Me }) {
   // голосовые на медленной сети летят заметное время).
   const [sendingCount, setSendingCount] = useState(0);
 
-  // Возвращает текст ошибки или null, если сервер сообщение принял.
+  // Своё сообщение из очереди — в ленту сразу, с часиками вместо галочки.
+  function pendingFromOutbox(item: OutboxItem): ChatMessage & { chatId: string } {
+    return {
+      id: item.localId,
+      chatId: item.chatId,
+      text: item.text,
+      timestamp: item.createdAt,
+      sender: me.username,
+      senderAvatar: me.avatar,
+      senderEmoji: me.emoji,
+      senderColor: me.color,
+      senderGradient: me.gradient,
+      isOwn: true,
+      read: false,
+      reactions: [],
+      reply: item.reply,
+      attachment: item.attachment
+        ? { kind: item.attachment.kind, name: item.attachment.name, url: item.attachment.dataUrl }
+        : null,
+      edited: false,
+      forwardedFrom: null,
+      pending: true,
+    };
+  }
+
+  // Очередь неотправленного: в памяти (с вложениями целиком) и копия в
+  // localStorage — переживает перезагрузку и потерю сети.
+  const outboxRef = useRef<OutboxItem[]>([]);
+  const flushingRef = useRef(false);
+
+  function saveOutbox(items: OutboxItem[]) {
+    outboxRef.current = items;
+    writeOutbox(me.username, items);
+  }
+
+  // Один POST из очереди: "ok", "network" (сервер недоступен — попробуем
+  // ещё) или текст ошибки сервера (сообщение не примут и при повторе).
+  async function postOutboxItem(item: OutboxItem): Promise<"ok" | "network" | { error: string }> {
+    try {
+      const response = await fetch(`/api/chats/${item.chatId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: item.text,
+          replyTo: item.replyId,
+          attachment: item.attachment,
+          clientId: item.clientId,
+        }),
+      });
+      if (response.ok) return "ok";
+      if (response.status >= 500 || response.status === 429) return "network";
+      if (response.status === 401) {
+        router.push("/");
+        return "network";
+      }
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      return { error: data.error ?? "Сервер не принял сообщение" };
+    } catch {
+      return "network";
+    }
+  }
+
+  // Досылает очередь по порядку. Сеть пропала — останавливаемся и ждём
+  // следующего повода: сигнала сервера, события online, таймера.
+  async function flushOutbox() {
+    if (flushingRef.current || outboxRef.current.length === 0) return;
+    flushingRef.current = true;
+    const touched = new Set<string>();
+    try {
+      while (outboxRef.current.length > 0) {
+        const item = outboxRef.current[0];
+        const result = await postOutboxItem(item);
+        if (result === "network") break;
+        saveOutbox(outboxRef.current.filter((i) => i.localId !== item.localId));
+        touched.add(item.chatId);
+        if (result !== "ok") {
+          setPendingMessages((list) => list.filter((m) => m.id !== item.localId));
+          if (selectedChatRef.current === item.chatId) setMediaError(`Не отправлено: ${result.error}`);
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+    // Настоящие сообщения и снятие черновиков — в одной перерисовке.
+    const open = selectedChatRef.current;
+    if (open && touched.has(open)) await loadMessages(open, false);
+    const sent = new Set(outboxRef.current.map((i) => i.localId));
+    setPendingMessages((list) => list.filter((m) => sent.has(m.id) || !touched.has(m.chatId)));
+    if (touched.size > 0) void refreshChats();
+  }
+
+  // Что делать по сигналу сервера: перечитать список и открытый чат,
+  // заодно дослать очередь неотправленного.
+  useEffect(() => {
+    realtimeHandlerRef.current = () => {
+      void refreshChats();
+      const chatId = selectedChatRef.current;
+      if (chatId && document.visibilityState === "visible") void loadMessages(chatId, false);
+      void flushOutbox();
+    };
+  });
+
+  // Неотправленное с прошлого раза — обратно в ленту и в отправку.
+  useEffect(() => {
+    const saved = readOutbox(me.username);
+    if (saved.length === 0) return;
+    outboxRef.current = saved;
+    const timer = window.setTimeout(() => {
+      setPendingMessages((list) => [...list, ...saved.map(pendingFromOutbox)]);
+      void flushOutbox();
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // Один раз при входе; flushOutbox читает очередь через ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Связь вернулась — досылаем. Пока в очереди что-то есть, пробуем и по таймеру.
+  useEffect(() => {
+    const onOnline = () => void flushOutbox();
+    window.addEventListener("online", onOnline);
+    const timer = window.setInterval(() => {
+      if (outboxRef.current.length > 0) void flushOutbox();
+    }, 15_000);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.clearInterval(timer);
+    };
+    // flushOutbox работает через refs — старое замыкание годится.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Возвращает текст ошибки или null, если сообщение принято: сервером
+  // или в очередь (тогда оно уйдёт само, как появится связь).
   async function sendMessage(
     chatId: string,
     text: string,
     withAttachment: Attachment | null,
     replyId: string | null,
   ): Promise<string | null> {
-    setSendingCount((n) => n + 1);
-    const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const replySource = replyId ? messages.find((m) => m.id === replyId) : undefined;
-    setPendingMessages((list) => [
-      ...list,
-      {
-        id: pendingId,
-        chatId,
-        text,
-        timestamp: Date.now(),
-        sender: me.username,
-        senderAvatar: me.avatar,
-        senderEmoji: me.emoji,
-        senderColor: me.color,
-        senderGradient: me.gradient,
-        isOwn: true,
-        read: false,
-        reactions: [],
-        reply: replySource
-          ? {
-              id: replySource.id,
-              sender: replySource.sender,
-              text: replySource.text || attachmentLabel(replySource.attachment?.kind),
-              attachment: replySource.attachment?.kind ?? null,
-            }
-          : null,
-        attachment: withAttachment
-          ? { kind: withAttachment.kind, name: withAttachment.name, url: withAttachment.dataUrl }
-          : null,
-        edited: false,
-        forwardedFrom: null,
-        pending: true,
-      },
-    ]);
-    const dropPending = () => setPendingMessages((list) => list.filter((m) => m.id !== pendingId));
+    const item: OutboxItem = {
+      localId: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      clientId: newClientId(),
+      chatId,
+      text,
+      replyId,
+      reply: replySource
+        ? {
+            id: replySource.id,
+            sender: replySource.sender,
+            text: replySource.text || attachmentLabel(replySource.attachment?.kind),
+            attachment: replySource.attachment?.kind ?? null,
+          }
+        : null,
+      attachment: withAttachment,
+      createdAt: Date.now(),
+    };
+    setSendingCount((n) => n + 1);
+    setPendingMessages((list) => [...list, pendingFromOutbox(item)]);
+    saveOutbox([...outboxRef.current, item]);
     try {
-      const response = await fetch(`/api/chats/${chatId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, replyTo: replyId, attachment: withAttachment }),
-      });
-      if (!response.ok) {
-        dropPending();
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        return data.error ?? "Сервер не принял сообщение";
+      // Очередь уже что-то досылает — встаём в конец, порядок не нарушится.
+      if (flushingRef.current || outboxRef.current.length > 1) {
+        void flushOutbox();
+        return null;
       }
-    } catch {
-      dropPending();
-      return "Нет связи с сервером";
+      flushingRef.current = true;
+      let result: Awaited<ReturnType<typeof postOutboxItem>>;
+      try {
+        result = await postOutboxItem(item);
+      } finally {
+        flushingRef.current = false;
+      }
+      if (result === "network") {
+        showFlash("Нет связи — отправим, как только она появится");
+        return null;
+      }
+      saveOutbox(outboxRef.current.filter((i) => i.localId !== item.localId));
+      if (result !== "ok") {
+        setPendingMessages((list) => list.filter((m) => m.id !== item.localId));
+        return result.error;
+      }
     } finally {
       setSendingCount((n) => n - 1);
     }
     // Настоящее сообщение и снятие черновика — в одной перерисовке, без мигания.
     await loadMessages(chatId, false);
-    dropPending();
+    setPendingMessages((list) => list.filter((m) => m.id !== item.localId));
     void refreshChats();
     return null;
+  }
+
+  // Отложенная отправка: сообщение ждёт на сервере, в ленте его нет,
+  // а над полем ввода видно «Отложенные».
+  async function scheduleMessage(
+    chatId: string,
+    text: string,
+    withAttachment: Attachment | null,
+    replyId: string | null,
+    sendAt: number,
+  ): Promise<string | null> {
+    setSendingCount((n) => n + 1);
+    try {
+      const response = await fetch(`/api/chats/${chatId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          replyTo: replyId,
+          attachment: withAttachment,
+          clientId: newClientId(),
+          sendAt,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string; sendAt?: number };
+      if (!response.ok) return data.error ?? "Сервер не принял сообщение";
+      showFlash(`Отправим ${formatSendAt(data.sendAt ?? sendAt)}`);
+    } catch {
+      return "Нет связи с сервером";
+    } finally {
+      setSendingCount((n) => n - 1);
+    }
+    await loadMessages(chatId, false);
+    return null;
+  }
+
+  async function scheduledAction(item: ScheduledMessage, action: "sendNow" | "cancel") {
+    const chatId = selectedChatRef.current;
+    if (!chatId) return;
+    setScheduledMessages((list) => list.filter((m) => m.id !== item.id));
+    try {
+      const response = await fetch(`/api/chats/${chatId}/scheduled/${item.id}`, {
+        method: action === "cancel" ? "DELETE" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: action === "cancel" ? undefined : JSON.stringify({ action: "sendNow" }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        setMediaError(data.error ?? "Не получилось");
+      }
+    } catch {
+      setMediaError("Нет связи с сервером");
+    }
+    await loadMessages(chatId, false);
+    void refreshChats();
   }
 
   // Метка «печатаю»: продлеваем не чаще TYPING_PING_MS, только при вводе текста.
@@ -1008,6 +1364,84 @@ export default function ChatClient({ me }: { me: Me }) {
       body: JSON.stringify({ action: currentChat.muted ? "unmute" : "mute" }),
     });
     await refreshChats();
+  }
+
+  // Закрепить/открепить сообщение в открытом чате.
+  async function toggleMessagePin(msg: ChatMessage, pinned: boolean) {
+    showMenu(null);
+    const chatId = selectedChatRef.current;
+    if (!chatId) return;
+    try {
+      const response = await fetch(`/api/chats/${chatId}/messages/${msg.id}/pin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        setMediaError(data.error ?? "Не получилось закрепить");
+        return;
+      }
+    } catch {
+      setMediaError("Нет связи с сервером");
+      return;
+    }
+    setPinnedIndex(0);
+    await loadMessages(chatId, false);
+  }
+
+  // Закрепить чат вверху списка (синхронно с iOS — хранится на сервере).
+  async function toggleChatPin(chat: ChatSummary) {
+    setChatMenu(null);
+    setChats((list) => list.map((c) => (c.id === chat.id ? { ...c, pinned: !chat.pinned } : c)));
+    try {
+      const response = await fetch(`/api/chats/${chat.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: chat.pinned ? "unpin" : "pin" }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        setSearchError(data.error ?? "Не получилось закрепить чат");
+      }
+    } catch {
+      setSearchError("Нет связи с сервером");
+    }
+    await refreshChats();
+  }
+
+  // Весь список папок уходит на сервер целиком. null — сохранилось.
+  async function saveFolders(next: ChatFolder[]): Promise<string | null> {
+    try {
+      const response = await fetch("/api/folders", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folders: next }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string; folders?: ChatFolder[] };
+      if (!response.ok) return data.error ?? "Не получилось сохранить папки";
+      setFolders(data.folders ?? next);
+      if (chatFilter.startsWith("folder:") && !(data.folders ?? next).some((f) => `folder:${f.id}` === chatFilter)) {
+        setChatFilter("all");
+      }
+      return null;
+    } catch {
+      return "Нет связи с сервером";
+    }
+  }
+
+  async function toggleChatInFolder(folderId: string, chatId: string) {
+    const next = folders.map((f) =>
+      f.id === folderId
+        ? {
+            ...f,
+            chatIds: f.chatIds.includes(chatId) ? f.chatIds.filter((id) => id !== chatId) : [...f.chatIds, chatId],
+          }
+        : f,
+    );
+    setFolders(next);
+    const error = await saveFolders(next);
+    if (error) setSearchError(error);
   }
 
   const savedChat = chats.find((c) => c.kind === "saved");
@@ -1043,6 +1477,35 @@ export default function ChatClient({ me }: { me: Me }) {
     }
     showFlash("Сохранено в Избранное");
     void refreshChats();
+  }
+
+  // «Поделиться → Kilin»: выбрали чат — текст и файл ждут в поле ввода,
+  // отправляет человек сам, можно дописать подпись. Выбор приходит через
+  // состояние, а подстановка — в эффекте: openChat сбрасывает поле ввода.
+  const [shareTarget, setShareTarget] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shareTarget) return;
+    const timer = window.setTimeout(() => {
+      setShareTarget(null);
+      deliverShare(shareTarget);
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // deliverShare читает актуальное состояние на момент срабатывания.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shareTarget]);
+
+  function deliverShare(chatId: string) {
+    const shared = sharing;
+    setSharing(null);
+    if (!shared) return;
+    openChat(chatId);
+    if (shared.text) {
+      setMessage(shared.text);
+      draftsRef.current.set(chatId, shared.text);
+      requestAnimationFrame(autoResize);
+    }
+    if (shared.file) void pickAttachment(shared.file);
+    requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
   async function handleSendForward(targetChatId: string) {
@@ -1106,6 +1569,11 @@ export default function ChatClient({ me }: { me: Me }) {
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
+    await submitComposer(null);
+  }
+
+  // Отправка поля ввода: сейчас (sendAt = null) или в выбранное время.
+  async function submitComposer(sendAt: number | null) {
     const text = message.trim();
     if ((!text && !attachment) || !selectedChat) return;
 
@@ -1121,7 +1589,10 @@ export default function ChatClient({ me }: { me: Me }) {
     const chatId = selectedChat;
     const sentAttachment = attachment;
     const sentReply = replyTo;
-    const error = await sendMessage(chatId, text, sentAttachment, sentReply?.id ?? null);
+    const error =
+      sendAt === null
+        ? await sendMessage(chatId, text, sentAttachment, sentReply?.id ?? null)
+        : await scheduleMessage(chatId, text, sentAttachment, sentReply?.id ?? null, sendAt);
     if (!error) return;
 
     // Не ушло — возвращаем всё в поле, а не теряем молча. Если человек уже
@@ -1781,6 +2252,7 @@ export default function ChatClient({ me }: { me: Me }) {
   }
 
   async function handleLogout() {
+    clearOutbox(me.username);
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
@@ -1870,6 +2342,50 @@ export default function ChatClient({ me }: { me: Me }) {
     longPressRef.current = null;
   }
 
+  // Долгое нажатие по чату в списке (телефон) — меню закрепления и папок.
+  const chatLongPressRef = useRef<{ timer: number | null; x: number; y: number; fired: boolean }>({
+    timer: null,
+    x: 0,
+    y: 0,
+    fired: false,
+  });
+
+  function chatRowPointerDown(e: React.PointerEvent, chatId: string) {
+    if (e.pointerType !== "touch") return;
+    const state = chatLongPressRef.current;
+    if (state.timer) window.clearTimeout(state.timer);
+    state.fired = false;
+    state.x = e.clientX;
+    state.y = e.clientY;
+    const { clientX, clientY } = e;
+    state.timer = window.setTimeout(() => {
+      state.timer = null;
+      state.fired = true;
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // Без вибрации — не страшно.
+      }
+      openChatMenu(chatId, clientX, clientY);
+    }, 450);
+  }
+
+  function chatRowPointerMove(e: React.PointerEvent) {
+    const state = chatLongPressRef.current;
+    if (state.timer && Math.hypot(e.clientX - state.x, e.clientY - state.y) > 10) {
+      window.clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+
+  // Отпустили палец: click после сработавшего долгого нажатия гасим.
+  function chatRowPointerUp() {
+    const state = chatLongPressRef.current;
+    if (state.timer) window.clearTimeout(state.timer);
+    state.timer = null;
+    if (state.fired) window.setTimeout(() => (state.fired = false), 400);
+  }
+
   function bubblePointerDown(e: React.PointerEvent, id: string) {
     if (e.pointerType !== "touch") return;
     cancelLongPress();
@@ -1911,15 +2427,29 @@ export default function ChatClient({ me }: { me: Me }) {
     e.stopPropagation();
   }
 
-  // Поиск внутри открытого чата — по уже загруженным сообщениям.
+  // Поиск внутри открытого чата: ответ сервера (вся история, расшифровки
+  // голосовых), а пока он не пришёл — по уже загруженной ленте.
   const chatSearch = chatSearchQuery.trim().toLowerCase();
-  const searchResults =
+  const searchResults: SearchHit[] | null =
     chatSearchOpen && chatSearch
-      ? currentMessages.filter(
-          (m) =>
-            m.text.toLowerCase().includes(chatSearch) ||
-            (m.attachment?.name.toLowerCase().includes(chatSearch) ?? false),
-        )
+      ? serverHits && serverHits.query.toLowerCase() === chatSearch
+        ? serverHits.hits
+        : currentMessages
+            .filter(
+              (m) =>
+                m.text.toLowerCase().includes(chatSearch) ||
+                (m.transcript?.toLowerCase().includes(chatSearch) ?? false) ||
+                (m.attachment?.name.toLowerCase().includes(chatSearch) ?? false),
+            )
+            .reverse()
+            .map((m) => ({
+              id: m.id,
+              text: m.text || m.transcript || m.attachment?.name || "",
+              sender: m.sender,
+              isOwn: m.isOwn,
+              timestamp: m.timestamp,
+              attachment: m.attachment?.kind ?? null,
+            }))
       : null;
 
   // Переход к найденному сообщению: подсветка пузыря на пару секунд.
@@ -2093,6 +2623,11 @@ export default function ChatClient({ me }: { me: Me }) {
     );
   }
 
+  // Для разметки: чат под открытым меню и текущая плашка закреплённого.
+  const menuChat = chatMenu ? chats.find((c) => c.id === chatMenu.chatId) ?? null : null;
+  const pinPosition = pinnedMessages.length > 0 ? pinnedIndex % pinnedMessages.length : 0;
+  const currentPin = pinnedMessages[pinPosition] ?? null;
+
   return (
     <div
       className="fixed inset-x-0 flex overflow-hidden bg-card"
@@ -2167,6 +2702,120 @@ export default function ChatClient({ me }: { me: Me }) {
             </div>
           </div>
         </div>
+      )}
+      {/* «Поделиться → Kilin»: выбор чата для присланного из другого приложения */}
+      {sharing && (
+        <div className="viewport-fixed z-50 flex items-center justify-center p-6">
+          <button
+            type="button"
+            aria-label="Не отправлять"
+            onClick={() => setSharing(null)}
+            className="popup-backdrop absolute inset-0 cursor-default bg-ink/25 backdrop-blur-sm"
+          />
+          <div className="popup-enter relative flex max-h-full w-full max-w-[21rem] flex-col rounded-[24px] bg-card p-4 shadow-[0_24px_80px_rgba(16,20,24,0.28)] ring-1 ring-ink/8">
+            <h2 className="mb-1 px-1 font-display text-[1.05rem] font-semibold tracking-[-0.02em]">
+              Отправить в…
+            </h2>
+            <p className="mb-2 truncate px-1 text-[0.78rem] text-ink-muted">
+              {sharing.file ? sharing.file.name : sharing.text || "пусто"}
+            </p>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {chats.map((chat) => (
+                <button
+                  key={chat.id}
+                  onClick={() => setShareTarget(chat.id)}
+                  className="flex w-full items-center gap-3 rounded-[12px] px-2 py-2 text-left hover:bg-ink/5"
+                >
+                  <Avatar
+                    username={chat.name}
+                    avatar={chat.avatar}
+                    emoji={chat.emoji}
+                    color={chat.color}
+                    gradient={chat.gradient}
+                    size={36}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[0.9rem]">{displayName(chat.name)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {folderEditor && (
+        <FolderEditor
+          folders={folders}
+          chats={chats.filter((c) => c.kind !== "dm" || c.lastMessage || isSupportUsername(c.name))}
+          initialFolderId={folderEditor.folderId}
+          onSave={saveFolders}
+          onClose={() => setFolderEditor(null)}
+        />
+      )}
+      {schedulePickerOpen && (
+        <SchedulePicker
+          onClose={() => setSchedulePickerOpen(false)}
+          onPick={(sendAt) => {
+            setSchedulePickerOpen(false);
+            void submitComposer(sendAt);
+          }}
+        />
+      )}
+      {/* Меню чата в списке: закрепить и разложить по папкам */}
+      {chatMenu && menuChat && (
+            <>
+              <button
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-40 cursor-default"
+                onClick={() => setChatMenu(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setChatMenu(null);
+                }}
+              />
+              <div
+                role="menu"
+                className="popup-enter fixed z-50 w-[15rem] rounded-[14px] bg-card p-1.5 shadow-[0_8px_30px_rgba(16,20,24,0.16)] ring-1 ring-ink/8"
+                style={{ left: chatMenu.left, top: chatMenu.top }}
+              >
+                <button
+                  role="menuitem"
+                  onClick={() => void toggleChatPin(menuChat)}
+                  className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-[0.85rem] hover:bg-ink/5"
+                >
+                  <PinIcon size={17} className="text-ink-muted" />
+                  {menuChat.pinned ? "Открепить" : "Закрепить вверху"}
+                </button>
+                <div className="mt-1 border-t border-ink/8 pt-1">
+                  {folders.map((folder) => {
+                    const inFolder = folder.chatIds.includes(menuChat.id);
+                    return (
+                      <button
+                        key={folder.id}
+                        role="menuitemcheckbox"
+                        aria-checked={inFolder}
+                        onClick={() => void toggleChatInFolder(folder.id, menuChat.id)}
+                        className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-[0.85rem] hover:bg-ink/5"
+                      >
+                        <span className="flex w-[17px] justify-center">{folder.emoji ?? <FolderIcon size={17} />}</span>
+                        <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                        {inFolder && <CheckIcon size={16} className="text-blue-deep" />}
+                      </button>
+                    );
+                  })}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setChatMenu(null);
+                      setFolderEditor({ folderId: null });
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-[0.85rem] text-ink-muted hover:bg-ink/5"
+                  >
+                    <FolderIcon size={17} />
+                    {folders.length === 0 ? "Создать папку…" : "Настроить папки…"}
+                  </button>
+                </div>
+              </div>
+            </>
       )}
       {/* Экран звонка поверх всего */}
       {(() => {
@@ -2259,6 +2908,68 @@ export default function ChatClient({ me }: { me: Me }) {
           )}
         </div>
 
+        {/* Быстрые фильтры и папки. Во время поиска прячем: ищем по всем чатам. */}
+        {!query.trim() && (
+          <div className="flex items-center gap-1 pb-2 pl-3 pr-2">
+          <div className="no-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto" role="tablist" aria-label="Папки чатов">
+            {(
+              [
+                { id: "all", label: "Все" },
+                { id: "unread", label: "Непрочитанные" },
+                { id: "dm", label: "Личные" },
+                { id: "group", label: "Группы" },
+                ...folders.map((f) => ({ id: `folder:${f.id}`, label: `${f.emoji ? f.emoji + " " : ""}${f.name}` })),
+              ] as { id: ChatFilter; label: string }[]
+            ).map((tab) => {
+              const count =
+                tab.id === "unread"
+                  ? chats.filter((c) => c.unread > 0 && !c.muted).length
+                  : tab.id.startsWith("folder:")
+                    ? chats.filter(
+                        (c) => c.unread > 0 && !c.muted && folders.find((f) => `folder:${f.id}` === tab.id)?.chatIds.includes(c.id),
+                      ).length
+                    : 0;
+              return (
+                <button
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={chatFilter === tab.id}
+                  onClick={() => setChatFilter(tab.id)}
+                  onContextMenu={(e) => {
+                    if (!tab.id.startsWith("folder:")) return;
+                    e.preventDefault();
+                    setFolderEditor({ folderId: tab.id.slice("folder:".length) });
+                  }}
+                  className={`press flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[0.8rem] font-medium transition-colors ${
+                    chatFilter === tab.id ? "bg-btn text-white" : "bg-ink/5 text-ink-muted hover:bg-ink/8 hover:text-ink"
+                  }`}
+                >
+                  {tab.label}
+                  {count > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 text-[0.7rem] tabular-nums ${
+                        chatFilter === tab.id ? "bg-white/25" : "bg-blue text-white"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+            <button
+              type="button"
+              aria-label="Настроить папки"
+              title="Папки чатов"
+              onClick={() => setFolderEditor({ folderId: activeFolder?.id ?? null })}
+              className="press flex size-7 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+            >
+              <FolderIcon size={17} />
+            </button>
+          </div>
+        )}
+
         {/* Chat list */}
         <div className="flex-1 overflow-y-auto overscroll-contain px-2">
           {searchError && (
@@ -2284,7 +2995,18 @@ export default function ChatClient({ me }: { me: Me }) {
             visibleChats.map((chat) => (
               <button
                 key={chat.id}
-                onClick={() => openChat(chat.id)}
+                onClick={() => {
+                  if (chatLongPressRef.current.fired) return;
+                  openChat(chat.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openChatMenu(chat.id, e.clientX, e.clientY);
+                }}
+                onPointerDown={(e) => chatRowPointerDown(e, chat.id)}
+                onPointerMove={chatRowPointerMove}
+                onPointerUp={chatRowPointerUp}
+                onPointerCancel={chatRowPointerUp}
                 className={`flex w-full items-start gap-3 rounded-full px-4 py-2.5 text-left transition-colors ${
                   selectedChat === chat.id ? "bg-ink/8" : "hover:bg-ink/3"
                 }`}
@@ -2356,6 +3078,8 @@ export default function ChatClient({ me }: { me: Me }) {
                       </span>
                     ) : chat.muted ? (
                       <BellOffIcon size={16} className="shrink-0 text-ink-muted" label="Уведомления отключены" />
+                    ) : chat.pinned ? (
+                      <PinIcon size={15} className="shrink-0 text-ink-muted" label="Закреплён" />
                     ) : null}
                   </div>
                 </div>
@@ -2381,7 +3105,21 @@ export default function ChatClient({ me }: { me: Me }) {
             </div>
           )}
           {/* Своих чатов ещё нет — «Избранное» и поддержка есть у всех, их не считаем */}
-          {!query.trim() && visibleChats.every((c) => c.kind === "saved" || (c.kind === "dm" && isSupportUsername(c.name))) && (
+          {!query.trim() && chatFilter !== "all" && visibleChats.length === 0 && (
+            <div className="flex flex-col items-center px-6 pb-10 pt-8 text-center">
+              <p className="text-[0.9rem] font-medium">
+                {chatFilter === "unread" ? "Всё прочитано" : "Здесь пока пусто"}
+              </p>
+              <p className="mt-1 text-[0.85rem] leading-relaxed text-ink-muted">
+                {activeFolder
+                  ? "Добавьте чаты в папку — правый клик или долгое нажатие по чату в списке"
+                  : chatFilter === "unread"
+                    ? "Новые сообщения появятся здесь"
+                    : "Таких чатов пока нет"}
+              </p>
+            </div>
+          )}
+          {!query.trim() && chatFilter === "all" && visibleChats.every((c) => c.kind === "saved" || (c.kind === "dm" && isSupportUsername(c.name))) && (
             <div className="flex flex-col items-center px-6 pb-10 pt-8 text-center">
               <EmptyChatsIllustration />
               <p className="mt-4 text-[0.95rem] font-medium">Пока нет чатов</p>
@@ -2595,6 +3333,57 @@ export default function ChatClient({ me }: { me: Me }) {
           </div>
         </header>
 
+        {/* Закреплённые сообщения: нажатие — к сообщению и дальше по кругу */}
+        {currentChat && !chatSearchOpen && currentPin && (
+            <div className="absolute inset-x-0 top-[var(--chat-head)] z-10 flex items-center gap-2 border-b border-line bg-card/90 px-4 py-1.5 backdrop-blur-md md:px-6">
+              <button
+                type="button"
+                onClick={() => {
+                  jumpToMessage(currentPin.id);
+                  setPinnedIndex((i) => (i + 1) % pinnedMessages.length);
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                title="Перейти к сообщению"
+              >
+                <span className="flex h-8 w-[3px] shrink-0 flex-col gap-0.5">
+                  {pinnedMessages.length > 1 ? (
+                    pinnedMessages.slice(0, 4).map((p, i) => (
+                      <span
+                        key={p.id}
+                        className={`flex-1 rounded-full ${i === Math.min(pinPosition, 3) ? "bg-blue" : "bg-blue/30"}`}
+                      />
+                    ))
+                  ) : (
+                    <span className="flex-1 rounded-full bg-blue" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[0.75rem] font-medium text-blue-deep">
+                    {pinnedMessages.length > 1
+                      ? `Закреплённое ${pinPosition + 1} из ${pinnedMessages.length}`
+                      : "Закреплённое сообщение"}
+                  </span>
+                  <span className="flex items-center gap-1 text-[0.8125rem] text-ink">
+                    {currentPin.attachment && <AttachmentKindIcon kind={currentPin.attachment} size={14} />}
+                    <span className="truncate">{currentPin.text}</span>
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="Открепить"
+                title="Открепить"
+                onClick={() => {
+                  const target = currentMessages.find((m) => m.id === currentPin.id);
+                  if (target) void toggleMessagePin(target, false);
+                }}
+                className="press flex size-8 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
+              >
+                <CloseIcon size={16} strokeWidth={2} />
+              </button>
+            </div>
+        )}
+
         {/* Поле поиска по сообщениям открытого чата */}
         {currentChat && chatSearchOpen && (
           <div className="absolute inset-x-0 top-[calc(var(--chat-head)_+_0.5rem)] z-10 px-4 md:px-6">
@@ -2622,7 +3411,11 @@ export default function ChatClient({ me }: { me: Me }) {
           ref={scrollRef}
           onScroll={handleScroll}
           className={`flex-1 overflow-y-auto overscroll-contain px-3 pb-3 md:px-6 ${
-            chatSearchOpen ? "pt-[calc(var(--chat-head)_+_3.75rem)]" : "pt-[calc(var(--chat-head)_+_1rem)]"
+            chatSearchOpen
+              ? "pt-[calc(var(--chat-head)_+_3.75rem)]"
+              : pinnedMessages.length > 0
+                ? "pt-[calc(var(--chat-head)_+_4rem)]"
+                : "pt-[calc(var(--chat-head)_+_1rem)]"
           }`}
         >
           <div className="mx-auto max-w-[45rem]">
@@ -2648,15 +3441,21 @@ export default function ChatClient({ me }: { me: Me }) {
                   searchResults.map((msg) => (
                     <button
                       key={msg.id}
-                      onClick={() => jumpToMessage(msg.id)}
+                      onClick={() => {
+                        // Закрываем выдачу, иначе лента под ней не видна.
+                        setChatSearchOpen(false);
+                        setChatSearchQuery("");
+                        requestAnimationFrame(() => jumpToMessage(msg.id));
+                      }}
                       className="block w-full rounded-[12px] px-3 py-2 text-left transition-colors hover:bg-ink/5"
                     >
                       <span className="flex items-baseline justify-between gap-2 text-[0.7rem] text-ink-muted">
                         <span>{msg.isOwn ? "Вы" : displayName(msg.sender)}</span>
                         <span>{formatMessageTime(msg.timestamp)}</span>
                       </span>
-                      <span className="mt-0.5 block truncate text-[0.85rem]">
-                        {msg.text || msg.attachment?.name || ""}
+                      <span className="mt-0.5 flex items-center gap-1 text-[0.85rem]">
+                        {msg.attachment && <AttachmentKindIcon kind={msg.attachment} size={14} className="text-ink-muted" />}
+                        <span className="truncate">{msg.text}</span>
                       </span>
                     </button>
                   ))
@@ -2803,6 +3602,22 @@ export default function ChatClient({ me }: { me: Me }) {
                             {msg.attachment?.kind === "audio" && (
                               <VoiceMessage src={msg.attachment.url} own={msg.isOwn} />
                             )}
+                            {msg.attachment?.kind === "audio" && msg.transcript && (
+                              <details className="group/tr mb-1 max-w-[18rem] text-[0.8125rem] leading-snug">
+                                <summary
+                                  className={`flex cursor-pointer list-none items-center gap-1 ${
+                                    msg.isOwn ? "text-white/80" : "text-ink-muted"
+                                  }`}
+                                >
+                                  <TextLinesIcon size={14} />
+                                  <span className="group-open/tr:hidden">Показать текст</span>
+                                  <span className="hidden group-open/tr:inline">Текст голосового</span>
+                                </summary>
+                                <p className={`mt-0.5 whitespace-pre-wrap ${msg.isOwn ? "text-white" : "text-ink"}`}>
+                                  {msg.transcript}
+                                </p>
+                              </details>
+                            )}
                             {hasText && <Markdown text={msg.text} own={msg.isOwn} />}
                             {/* Время и галочки: при тексте — в углу последней строки,
                                 как в Telegram; у голого вложения — отдельной строкой. */}
@@ -2903,6 +3718,17 @@ export default function ChatClient({ me }: { me: Me }) {
                                   >
                                     <BookmarkIcon size={17} className="text-ink-muted" />
                                     В избранное
+                                  </button>
+                                )}
+                                {!msg.pending && (
+                                  <button
+                                    onClick={() =>
+                                      void toggleMessagePin(msg, !pinnedMessages.some((p) => p.id === msg.id))
+                                    }
+                                    className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-[0.8rem] hover:bg-ink/5"
+                                  >
+                                    <PinIcon size={17} className="text-ink-muted" />
+                                    {pinnedMessages.some((p) => p.id === msg.id) ? "Открепить" : "Закрепить"}
                                   </button>
                                 )}
                                 {msg.text.trim() && (
@@ -3068,6 +3894,56 @@ export default function ChatClient({ me }: { me: Me }) {
                 </div>
               </div>
             )}
+            {/* Свои отложенные сообщения этого чата */}
+            {currentChat && scheduledMessages.length > 0 && !editing && (
+              <div className="mb-2 rounded-[12px] bg-ink/5">
+                <button
+                  type="button"
+                  aria-expanded={scheduledOpen}
+                  onClick={() => setScheduledOpen((v) => !v)}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-[0.8rem]"
+                >
+                  <ClockIcon size={16} className="shrink-0 text-blue-deep" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {scheduledMessages.length === 1
+                      ? `Отложенное сообщение — ${formatSendAt(scheduledMessages[0].sendAt)}`
+                      : `Отложенных сообщений: ${scheduledMessages.length}, ближайшее ${formatSendAt(scheduledMessages[0].sendAt)}`}
+                  </span>
+                  <span className="shrink-0 text-ink-muted">{scheduledOpen ? "Скрыть" : "Показать"}</span>
+                </button>
+                {scheduledOpen && (
+                  <ul className="max-h-48 space-y-1 overflow-y-auto border-t border-ink/8 px-2 py-2">
+                    {scheduledMessages.map((item) => (
+                      <li key={item.id} className="flex items-center gap-2 rounded-[10px] px-1 py-1">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[0.7rem] text-ink-muted">{formatSendAt(item.sendAt)}</p>
+                          <p className="flex items-center gap-1 text-[0.8125rem]">
+                            {item.attachment && <AttachmentKindIcon kind={item.attachment} size={14} />}
+                            <span className="truncate">{item.text}</span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void scheduledAction(item, "sendNow")}
+                          className="press shrink-0 rounded-full bg-btn px-2.5 py-1 text-[0.75rem] font-medium text-white"
+                        >
+                          Отправить сейчас
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Отменить отложенное"
+                          title="Отменить"
+                          onClick={() => void scheduledAction(item, "cancel")}
+                          className="press flex size-7 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-danger/10 hover:text-danger"
+                        >
+                          <TrashIcon size={16} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {editing && (
               <div className="mb-2 rounded-[12px] bg-ink/5 px-3 py-2">
                 <p className="mb-1 flex items-center gap-1.5 text-[0.75rem] font-medium text-blue-deep">
@@ -3222,8 +4098,23 @@ export default function ChatClient({ me }: { me: Me }) {
                 placeholder={currentChat ? "Сообщение..." : "Выберите чат"}
                 disabled={!currentChat}
                 maxLength={MAX_MESSAGE_LENGTH}
-                className="composer-textarea max-h-32 w-full resize-none rounded-[24px] border-none bg-field py-3 pl-5 pr-14 text-base leading-[1.4] outline-none transition-colors focus:bg-card focus:ring-1 focus:ring-line disabled:opacity-60"
+                className={`composer-textarea max-h-32 w-full resize-none rounded-[24px] border-none bg-field py-3 pl-5 text-base leading-[1.4] outline-none transition-colors focus:bg-card focus:ring-1 focus:ring-line disabled:opacity-60 ${
+                  message.trim() || attachment ? "pr-24" : "pr-14"
+                }`}
               />
+              {(message.trim() || attachment) && (
+                <button
+                  type="button"
+                  aria-label="Отправить позже"
+                  title="Отправить позже"
+                  disabled={!currentChat}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSchedulePickerOpen(true)}
+                  className="press absolute bottom-[5px] right-[48px] flex size-9 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink disabled:opacity-40"
+                >
+                  <ClockIcon size={20} />
+                </button>
+              )}
               {message.trim() || attachment ? (
                 <button
                   type="submit"

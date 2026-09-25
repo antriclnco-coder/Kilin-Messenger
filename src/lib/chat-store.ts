@@ -10,6 +10,20 @@ import {
 import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
 import { SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
 import { blockReason } from "./moderation";
+import {
+  announceAll,
+  foldersFor,
+  MIN_SCHEDULE_AHEAD_MS,
+  pinnedViews,
+  prefsOf,
+  recipientsOf,
+  scheduledView,
+  scheduleMessage,
+  takeDueScheduled,
+  type FolderView,
+  type PinnedView,
+  type ScheduledView,
+} from "./chat-extras";
 
 export const MAX_MESSAGE_LENGTH = 1000;
 const ONLINE_WINDOW_MS = 60_000; // «в сети», если активен за последнюю минуту
@@ -90,6 +104,7 @@ export type ChatSummary = {
   // и общих групп у вас нет. Клиент показывает по нему памятку.
   stranger: boolean;
   memberSince: number | null; // когда собеседник зарегистрировался
+  pinned: boolean; // пользователь закрепил чат вверху списка
 };
 
 export type ChatMessageView = {
@@ -110,6 +125,7 @@ export type ChatMessageView = {
   attachment: AttachmentView | null;
   edited: boolean;
   forwardedFrom: string | null; // username автора оригинала у пересланных
+  transcript: string | null; // расшифровка голосового, если её уже сделали
 };
 
 export type AttachmentView = { kind: Attachment["kind"]; name: string; url: string };
@@ -181,13 +197,20 @@ function ensureSaved(db: Db, userId: string): boolean {
   return true;
 }
 
-export const listChats = transaction(async function listChats(userId: string): Promise<ChatSummary[]> {
+export const listChats = transaction(async function listChats(
+  userId: string,
+): Promise<{ chats: ChatSummary[]; folders: FolderView[] }> {
   const db = await loadDb();
   // У каждого есть закреплённый чат с поддержкой. До карт имён: иначе при
   // первом заходе только что созданная поддержка звалась «Пользователь».
   const addedSupport = ensureSupport(db, userId);
   const addedSaved = ensureSaved(db, userId);
-  if (addedSupport || addedSaved) await saveDb(db);
+  // Наступившие отложенные сообщения уходят при любом обращении к списку —
+  // так они доставляются и там, где нет фонового таймера (Vercel).
+  const delivered = takeDueScheduled(db);
+  if (addedSupport || addedSaved || delivered.length > 0) await saveDb(db);
+  announceAll(delivered);
+  const pinnedChats = prefsOf(db, userId).pinnedChats;
 
   const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
   const userById = new Map(db.users.map((u) => [u.id, u]));
@@ -242,6 +265,7 @@ export const listChats = transaction(async function listChats(userId: string): P
         unread: 0,
         stranger: false,
         memberSince: null,
+        pinned: pinnedChats.includes(chat.id),
       });
       continue;
     }
@@ -302,16 +326,23 @@ export const listChats = transaction(async function listChats(userId: string): P
       ).length,
       stranger,
       memberSince: companion?.createdAt ?? null,
+      pinned: pinnedChats.includes(chat.id),
     });
   }
 
-  // Сверху закреплены «Избранное», за ним поддержка, дальше — по свежести.
-  const pinRank = (id: string) => (id === ownSavedId ? 2 : id === supportChatId ? 1 : 0);
-  return summaries.sort((a, b) => {
+  // Сверху закреплённые пользователем чаты в порядке закрепления, за ними
+  // «Избранное» и поддержка (если их не закрепили сами), дальше — по свежести.
+  const pinRank = (id: string) => {
+    const userPin = pinnedChats.indexOf(id);
+    if (userPin >= 0) return 1000 - userPin;
+    return id === ownSavedId ? 2 : id === supportChatId ? 1 : 0;
+  };
+  summaries.sort((a, b) => {
     const pinned = pinRank(b.id) - pinRank(a.id);
     if (pinned !== 0) return pinned;
     return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
   });
+  return { chats: summaries, folders: foldersFor(db, userId) };
 });
 
 // Возвращает сообщения чата плюс кто сейчас печатает. Прочитанными помечает
@@ -321,15 +352,21 @@ export const getChatMessages = transaction(async function getChatMessages(
   chatId: string,
   userId: string,
   markRead: boolean,
-): Promise<{ messages: ChatMessageView[]; typing: string[] } | null> {
+): Promise<{
+  messages: ChatMessageView[];
+  typing: string[];
+  pinned: PinnedView[];
+  scheduled: ScheduledView[];
+} | null> {
   const db = await loadDb();
   const chat = db.chats.find((c) => c.id === chatId);
   if (!chat || !chat.members.includes(userId)) return null;
+  const delivered = takeDueScheduled(db);
 
   const userById = new Map(db.users.map((u) => [u.id, u]));
   const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
   const others = otherMembers(chat, userId);
-  let changed = false;
+  let changed = delivered.length > 0;
 
   const result = db.messages
     .filter((m) => m.chatId === chatId)
@@ -361,6 +398,7 @@ export const getChatMessages = transaction(async function getChatMessages(
         attachment: attachmentView(chatId, m),
         edited: m.edited === true,
         forwardedFrom: m.forwardedFrom ?? null,
+        transcript: m.transcript ?? null,
       };
     });
 
@@ -371,7 +409,12 @@ export const getChatMessages = transaction(async function getChatMessages(
     .filter((n): n is string => n !== null);
 
   if (changed) await saveDb(db);
-  return { messages: result, typing };
+  announceAll(delivered);
+  const scheduled = (db.scheduled ?? [])
+    .filter((m) => m.chatId === chatId && m.senderId === userId)
+    .sort((a, b) => a.sendAt - b.sendAt)
+    .map(scheduledView);
+  return { messages: result, typing, pinned: pinnedViews(db, chat), scheduled };
 });
 
 function summarizeReactions(
@@ -427,14 +470,19 @@ export const sendMessage = transaction(async function sendMessage(
   replyTo?: string,
   attachment?: unknown,
   forwardedFrom?: string | null,
+  options: { clientId?: string; sendAt?: number } = {},
 ): Promise<
   | {
       ok: true;
+      kind: "sent";
       messageId: string;
+      // Повтор уже принятого сообщения (тот же clientId): ничего не создано.
+      duplicate: boolean;
       groupTitle: string | null;
       supportChat: boolean;
       recipients: { id: string; username: string | null; muted: boolean }[];
     }
+  | { ok: true; kind: "scheduled"; scheduledId: string; sendAt: number }
   | { ok: false; reason: string }
 > {
   const trimmed = text.trim();
@@ -466,6 +514,44 @@ export const sendMessage = transaction(async function sendMessage(
       ? replyTo
       : undefined;
 
+  const clientId =
+    typeof options.clientId === "string" && /^[A-Za-z0-9_.:-]{8,64}$/.test(options.clientId)
+      ? options.clientId
+      : undefined;
+
+  // Отложенное: время в будущем — сообщение ждёт своего часа отдельно.
+  if (typeof options.sendAt === "number" && Number.isFinite(options.sendAt)) {
+    if (options.sendAt - Date.now() >= MIN_SCHEDULE_AHEAD_MS) {
+      const scheduled = scheduleMessage(db, chat, senderId, {
+        text: trimmed,
+        replyTo: validReply,
+        attachment: file,
+        sendAt: Math.round(options.sendAt),
+        clientId,
+      });
+      if (!scheduled.ok) return scheduled;
+      await saveDb(db);
+      return { ok: true, kind: "scheduled", scheduledId: scheduled.scheduled.id, sendAt: scheduled.scheduled.sendAt };
+    }
+  }
+
+  if (clientId) {
+    const existing = db.messages.find(
+      (m) => m.chatId === chatId && m.senderId === senderId && m.clientId === clientId,
+    );
+    if (existing) {
+      return {
+        ok: true,
+        kind: "sent",
+        messageId: existing.id,
+        duplicate: true,
+        groupTitle: null,
+        supportChat: false,
+        recipients: [],
+      };
+    }
+  }
+
   const messageId = randomBytes(10).toString("hex");
   db.messages.push({
     id: messageId,
@@ -478,22 +564,19 @@ export const sendMessage = transaction(async function sendMessage(
     replyTo: validReply,
     attachment: file,
     forwardedFrom: forwardedFrom ?? null,
+    clientId,
   });
   await saveDb(db);
   return {
     ok: true,
+    kind: "sent",
     messageId,
+    duplicate: false,
     groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
     // Пользователь написал в поддержку — админа надо уведомить в телеграме.
     supportChat: chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID,
-    // Остальные участники — им уходим в web push. muted — персональный мьют чата.
-    recipients: chat.members
-      .filter((memberId) => memberId !== senderId)
-      .map((memberId) => ({
-        id: memberId,
-        username: db.users.find((u) => u.id === memberId)?.username ?? null,
-        muted: (chat.mutedBy ?? []).includes(memberId),
-      })),
+    // Остальные участники — им уходим в push. muted — персональный мьют чата.
+    recipients: recipientsOf(db, chat, senderId),
   };
 });
 
@@ -542,11 +625,12 @@ export const deleteMessage = transaction(async function deleteMessage(
     return { ok: false, reason: "Можно удалять только свои" };
   }
 
-  // Чистим ответ-цитаты, указывающие на удалённое сообщение.
+  // Чистим ответ-цитаты и закрепы, указывающие на удалённое сообщение.
   db.messages = db.messages.filter((m, i) => i !== index);
   for (const m of db.messages) {
     if (m.replyTo === messageId) m.replyTo = undefined;
   }
+  chat.pinnedMessageIds = (chat.pinnedMessageIds ?? []).filter((id) => id !== messageId);
   await saveDb(db);
   return { ok: true };
 });

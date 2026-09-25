@@ -28,10 +28,16 @@
 | `Kilin/App/PushManager.swift` | APNs-токены, категории `MESSAGE`/`CALL`, действия «Ответить»/«Прочитано», `PKPushRegistry` |
 | `Kilin/Calls/CallManager.swift` | конечный автомат звонка, `CXProvider`/`CXCallController`, опрос `/api/calls`, ICE restart по `NWPathMonitor`, история |
 | `Kilin/Calls/WebRTCClient.swift` | `RTCPeerConnection` на своей `DispatchQueue`, non-trickle → trickle |
-| `Kilin/Stores/ChatStore.swift` | открытый чат: опрос 2 с, оптимистичная отправка (`pending`), реакции, «печатает». Устаревшие ответы опроса отбрасываются (`refreshGeneration`, `mutationsInFlight`), лента по дням считается в сторе (`sections`) |
+| `Kilin/Stores/ChatStore.swift` | открытый чат: обновление по сигналу потока (опрос 20 с, без потока — 2 с), отправка через `Outbox` (`pending`), реакции, «печатает», закрепы, отложенные, поиск, расшифровка. Устаревшие ответы опроса отбрасываются (`refreshGeneration`, `mutationsInFlight`), лента по дням считается в сторе (`sections`) |
 | `Kilin/Features/Chat/ChatTimeline.swift` | группировка ленты по дням и сериям; стабильный id строки (локальный id своего сообщения остаётся после подтверждения сервером) |
 | `Kilin/Features/Chat/SwipeToReplyGesture.swift` | свайп «ответить» на UIKit-распознавателе — не конфликтует с прокруткой ленты |
-| `Kilin/Stores/ChatListStore.swift` | список чатов, опрос 3 с |
+| `Kilin/Stores/ChatListStore.swift` | список чатов, папки, закреплённые чаты, снимок для виджета; обновление по сигналу потока, опрос 30 с (без потока — 3 с) |
+| `Kilin/Stores/RealtimeClient.swift` | поток `/api/events` (SSE): сигнал `.kilinRealtimeChange`, переподключение с паузой |
+| `Kilin/Stores/Outbox.swift` | очередь неотправленных на диске: переживает перезапуск, досылает по сети/сигналу, `clientId` против дублей |
+| `Kilin/Features/Chat/ChatExtras.swift` | плашка закреплённых, поиск по чату, выбор времени и список отложенных |
+| `Kilin/Intelligence/Transcriber.swift` | расшифровка голосовых (`SFSpeechRecognizer`, на устройстве, если язык поддерживается) |
+| `KilinWidget/` | виджет «Чаты Kilin» (WidgetKit): читает `WidgetSnapshot` из группы приложений |
+| `KilinShare/` | «Поделиться → Kilin»: текст, ссылка, фото; отправляет сам, токен — из общей группы Keychain |
 | `Kilin/Stores/MediaStore.swift`, `LocalCache.swift` | медиа с Bearer на диск, кэш/черновики |
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |
 | `Kilin/Features/*` | экраны; самые крупные — `ChatView` (~550 строк), `MessageRow`, `ComposerView` |
@@ -102,11 +108,13 @@
   concurrency + default MainActor isolation. `APIClient`, `MediaStore`,
   `WebRTCClient` помечены `@unchecked Sendable` — при переходе на Swift 6
   разобрать по скиллу `swift-concurrency`.
-- Очередь неотправленных (`ChatStore.pending`, `outgoingAttachments`) живёт
-  в памяти и не переживает перезапуск (в ТЗ — должна).
+- Расширения `KilinWidget` и `KilinShare` добавлены в `project.pbxproj`
+  вручную (как и NSE, права — `$(KILIN_NSE_ENTITLEMENTS)`). С бесплатным
+  Apple ID группы приложений нет: виджет будет пустым, «Поделиться» попросит
+  войти.
 - API из iOS 27 пока не используются (есть только `#available(iOS 26.1, *)`
   в `RootView`).
 - Нет String Catalog (`Localizable.xcstrings`) и английской локализации.
-- Синхронизация — опросом; WebSocket, пагинация ленты и медиа вне JSON —
-  доработки сервера (см. план, этап 0).
+- Синхронизация — поток SSE `/api/events` + редкий опрос. Пагинация ленты
+  и медиа вне JSON — доработки сервера (см. план, этап 0).
 - Код ещё не собирался компилятором Swift (см. `README.md`, раздел «Важно»).

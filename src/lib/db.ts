@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -28,6 +29,9 @@ const REDIS_KEY = "kilin:db";
 const REDIS_VERSION_KEY = "kilin:db:ver";
 const REDIS_SEEN_KEY = "kilin:seen";
 const REDIS_TYPING_KEY = "kilin:typing";
+// Счётчик «что-то поменялось помимо базы» (сейчас — «печатает»):
+// по нему и версии базы поток /api/events понимает, что пора обновиться.
+const REDIS_PULSE_KEY = "kilin:pulse";
 
 const useRedis = Boolean(REDIS_URL && REDIS_TOKEN);
 
@@ -96,6 +100,7 @@ export type Chat = {
   startedBy?: string[];
   mutedBy?: string[]; // userId тех, кто выключил уведомления этого чата
   typing?: { userId: string; until: number }[]; // кто печатает и до какого момента
+  pinnedMessageIds?: string[]; // закреплённые сообщения, последнее закреплённое — в конце
 };
 
 export type Attachment = {
@@ -116,7 +121,31 @@ export type Message = {
   attachment?: Attachment | null; // фото/видео
   edited?: boolean; // текст редактировали
   forwardedFrom?: string | null; // username автора оригинала, если сообщение переслано
+  // id, который придумал клиент: повторная отправка того же сообщения
+  // (обрыв связи, очередь неотправленных) не создаёт дубль.
+  clientId?: string;
+  transcript?: string; // расшифровка голосового (делает iOS на устройстве)
 };
+
+// Отложенное сообщение: уйдёт в чат, когда наступит sendAt.
+export type ScheduledMessage = {
+  id: string;
+  chatId: string;
+  senderId: string;
+  text: string;
+  replyTo?: string;
+  attachment?: Attachment | null;
+  sendAt: number;
+  createdAt: number;
+  clientId?: string;
+};
+
+// Папка чатов пользователя.
+export type ChatFolder = { id: string; name: string; emoji: string | null; chatIds: string[] };
+
+// Личные настройки списка чатов: закреплённые чаты и папки. Живут на
+// сервере, чтобы веб и iOS показывали одно и то же.
+export type UserPrefs = { userId: string; pinnedChats: string[]; folders: ChatFolder[] };
 
 export type PushSubscriptionRecord = {
   userId: string;
@@ -159,6 +188,8 @@ export type Db = {
   apnsTokens?: ApnsTokenRecord[];
   blocks?: BlockRecord[];
   reports?: ReportRecord[];
+  scheduled?: ScheduledMessage[];
+  userPrefs?: UserPrefs[];
 };
 
 function normalize(parsed: Partial<Db>): Db {
@@ -174,6 +205,7 @@ function normalize(parsed: Partial<Db>): Db {
       color: c.color ?? null,
       gradient: c.gradient ?? null,
       mutedBy: c.mutedBy ?? [],
+      pinnedMessageIds: c.pinnedMessageIds ?? [],
       // «Печатает» подставляет loadDb из отдельного хранилища.
       typing: [],
     }));
@@ -199,6 +231,8 @@ function normalize(parsed: Partial<Db>): Db {
     apnsTokens: parsed.apnsTokens ?? [],
     blocks: parsed.blocks ?? [],
     reports: parsed.reports ?? [],
+    scheduled: (parsed.scheduled ?? []).filter((m) => chatIds.has(m.chatId)),
+    userPrefs: parsed.userPrefs ?? [],
   };
 }
 
@@ -207,9 +241,11 @@ function normalize(parsed: Partial<Db>): Db {
 // Без Redis — в памяти процесса. На globalThis, потому что Next может
 // загрузить этот модуль несколькими копиями (по одной на бандл роута).
 type Ephemeral = { seen: Map<string, number>; typing: Map<string, number> };
+type ChangeBus = { emitter: EventEmitter; counter: number };
 const globalStore = globalThis as typeof globalThis & {
   __kilinEphemeral?: Ephemeral;
   __kilinQueue?: Promise<unknown>;
+  __kilinBus?: ChangeBus;
 };
 const ephemeral: Ephemeral = (globalStore.__kilinEphemeral ??= {
   seen: new Map(),
@@ -217,6 +253,38 @@ const ephemeral: Ephemeral = (globalStore.__kilinEphemeral ??= {
 });
 
 const typingField = (chatId: string, userId: string) => `${chatId}|${userId}`;
+
+/* ----- Сигнал «что-то изменилось» для потока /api/events ----- */
+
+// В пределах процесса — событие (поток просыпается сразу), между
+// процессами (Vercel) — версия базы и счётчик в Redis, их поток сверяет сам.
+const bus: ChangeBus = (globalStore.__kilinBus ??= (() => {
+  const emitter = new EventEmitter();
+  emitter.setMaxListeners(0);
+  return { emitter, counter: 0 };
+})());
+
+function signalChange(): void {
+  bus.counter += 1;
+  bus.emitter.emit("change");
+}
+
+export function onLocalChange(listener: () => void): () => void {
+  bus.emitter.on("change", listener);
+  return () => bus.emitter.off("change", listener);
+}
+
+// Отпечаток состояния: поменялся — клиентам пора перечитать данные.
+export async function changeVersion(): Promise<string> {
+  if (useRedis) {
+    const [version, pulse] = (await redisCommand([
+      ["GET", REDIS_VERSION_KEY],
+      ["GET", REDIS_PULSE_KEY],
+    ])) as [string | null, string | null];
+    return `${version ?? 0}.${pulse ?? 0}`;
+  }
+  return String(bus.counter);
+}
 
 function hashToMap(raw: unknown): Map<string, number> {
   // HGETALL в REST API приходит плоским массивом [поле, значение, ...].
@@ -264,13 +332,18 @@ export async function markTyping(chatId: string, userId: string, until: number):
     const raw = await redisCommand(["HGETALL", REDIS_TYPING_KEY]);
     const now = Date.now();
     const expired = [...hashToMap(raw)].filter(([, t]) => t <= now).map(([f]) => f);
-    const commands: string[][] = [["HSET", REDIS_TYPING_KEY, field, String(until)]];
+    const commands: string[][] = [
+      ["HSET", REDIS_TYPING_KEY, field, String(until)],
+      ["INCR", REDIS_PULSE_KEY],
+    ];
     if (expired.length > 0) commands.push(["HDEL", REDIS_TYPING_KEY, ...expired]);
     await redisCommand(commands);
+    signalChange();
     return;
   }
   for (const [f, t] of ephemeral.typing) if (t <= Date.now()) ephemeral.typing.delete(f);
   ephemeral.typing.set(field, until);
+  signalChange();
 }
 
 /* ----- Чтение и запись ----- */
@@ -345,6 +418,7 @@ export async function saveDb(db: Db): Promise<void> {
     ]);
     if (Number(saved) !== 1) throw new DbConflictError();
     loadedVersion.set(db, String(Number(version) + 1));
+    signalChange();
     return;
   }
 
@@ -352,6 +426,7 @@ export async function saveDb(db: Db): Promise<void> {
   const tmp = DB_FILE + ".tmp";
   await writeFile(tmp, serialize(db, true));
   await rename(tmp, DB_FILE);
+  signalChange();
 }
 
 /* ----- Транзакции ----- */

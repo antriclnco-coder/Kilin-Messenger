@@ -15,6 +15,11 @@ struct ChatView: View {
     @State private var reporting: Message?
     @State private var deleting: Message?
     @State private var strangerDismissed: Bool
+    @State private var searching = false
+    /// Сообщение, к которому надо прокрутить ленту, и подсветка после перехода.
+    @State private var jumpTarget: String?
+    @State private var highlightId: String?
+    @State private var pinIndex = 0
 
     init(chatId: String, app: AppModel) {
         _store = State(initialValue: ChatStore(chatId: chatId, api: app.api, myUsername: app.myUsername))
@@ -62,9 +67,13 @@ struct ChatView: View {
                                     isFirstInRun: row.first,
                                     isLastInRun: row.last,
                                     theme: themes.current,
+                                    isPinned: store.pinned.contains { $0.id == row.message.id },
+                                    isTranscribing: store.transcribing.contains(row.message.id),
+                                    isHighlighted: highlightId == row.message.id,
                                     actions: actions
                                 )
                                 .equatable()
+                                .id(row.id)
                             }
                         } header: {
                             DayHeader(date: day.date)
@@ -124,6 +133,25 @@ struct ChatView: View {
                 }
             }
             .animation(.snappy, value: atBottom)
+            // Закреплённые — стеклянная плашка под шапкой (навигационный слой).
+            .safeAreaInset(edge: .top, spacing: 0) {
+                PinnedBar(pinned: store.pinned, index: $pinIndex) { pin in
+                    Task { await jump(to: pin.id) }
+                } onUnpin: { pin in
+                    Task { await store.unpin(pin.id) }
+                }
+                .animation(.snappy, value: store.pinned)
+            }
+            .onChange(of: jumpTarget) { _, target in
+                guard let target, let rowId = store.rowId(for: target) else { return }
+                jumpTarget = nil
+                withAnimation(.snappy) { proxy.scrollTo(rowId, anchor: .center) }
+                highlightId = target
+                Task {
+                    try? await Task.sleep(for: .seconds(1.6))
+                    if highlightId == target { highlightId = nil }
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if isBlocked, let chat {
@@ -169,6 +197,17 @@ struct ChatView: View {
         }
         .fullScreenCover(item: $viewerMessage) { message in
             MediaViewer(message: message)
+        }
+        .sheet(isPresented: $searching) {
+            ChatSearchSheet(store: store) { hit in
+                Task {
+                    guard await store.ensureLoaded(fromEnd: hit.fromEnd) else {
+                        store.error = "Не удалось загрузить это сообщение"
+                        return
+                    }
+                    jumpTarget = hit.id
+                }
+            }
         }
         .sheet(item: $forwarding) { message in
             ForwardView(message: message, store: store)
@@ -235,8 +274,12 @@ struct ChatView: View {
         if let chat {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button("Поиск в чате", systemImage: "magnifyingglass") { searching = true }
                     Button(chat.muted ? "Включить звук" : "Без звука", systemImage: chat.muted ? "bell" : "bell.slash") {
                         Task { await app.chatList.setMuted(chat.id, !chat.muted) }
+                    }
+                    Button(chat.pinned ? "Открепить чат" : "Закрепить чат", systemImage: chat.pinned ? "pin.slash" : "pin") {
+                        Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
                     }
                     Button(chat.kind == .group ? "О группе" : "Профиль", systemImage: "info.circle") { openInfo() }
                     if chat.isPersonal {
@@ -334,8 +377,19 @@ struct ChatView: View {
             open: { viewerMessage = $0 },
             retry: { store.retry($0) },
             discard: { store.discard($0) },
-            openProfile: { username in app.chatPath.append(.profile(username)) }
+            openProfile: { username in app.chatPath.append(.profile(username)) },
+            pin: { message, value in Task { await store.setPinned(message, value) } },
+            transcribe: { message in Task { await store.transcribe(message) } }
         )
+    }
+
+    /// К сообщению в ленте: догружаем раннее, если его ещё нет, и прокручиваем.
+    private func jump(to messageId: String) async {
+        guard await store.ensureLoaded(messageId: messageId) else {
+            store.error = "Сообщение не найдено в истории"
+            return
+        }
+        jumpTarget = messageId
     }
 }
 

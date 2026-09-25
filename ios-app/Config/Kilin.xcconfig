@@ -16,4 +16,5 @@ KILIN_APP_GROUP = group.$(KILIN_BUNDLE_ID)
 // С БЕСПЛАТНЫМ Apple ID push и группы приложений недоступны — для запуска
 // на своём iPhone замените оба значения на ...-Free.entitlements.
 KILIN_APP_ENTITLEMENTS = Config/Kilin.entitlements
+// Права расширений: уведомления, виджет и «Поделиться» — только группа приложений.
 KILIN_NSE_ENTITLEMENTS = Config/KilinNotificationService.entitlements

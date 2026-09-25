@@ -203,3 +203,71 @@ struct ThemeTests {
         #expect(Set(ids).count == ids.count)
     }
 }
+
+@MainActor
+@Suite("Закрепы, отложенные, папки, поиск")
+struct NewFeaturesDecodingTests {
+    @Test func decodesChatsWithFoldersAndPinned() throws {
+        let json = """
+        {"chats":[{"id":"dm:a:b","name":"alice","pinned":true},{"id":"grp:1","kind":"group","name":"Команда"}],
+        "folders":[{"id":"f1","name":"Работа","emoji":"💼","chatIds":["grp:1"]}]}
+        """
+        let response = try JSONDecoder().decode(ChatsResponse.self, from: Data(json.utf8))
+        #expect(response.chats[0].pinned)
+        #expect(!response.chats[1].pinned) // старый сервер без поля — не закреплён
+        #expect(response.folders?.first?.chatIds == ["grp:1"])
+        #expect(response.folders?.first?.emoji == "💼")
+    }
+
+    @Test func decodesPinnedScheduledAndTranscript() throws {
+        let json = """
+        {"messages":[{"id":"m1","text":"","timestamp":1790000000000,"sender":"bob",
+        "attachment":{"kind":"audio","name":"voice.m4a","url":"/x"},"transcript":"встречаемся в пять"}],
+        "typing":[],"total":1,
+        "pinned":[{"id":"m1","text":"Голосовое сообщение","sender":"bob","attachment":"audio","timestamp":1790000000000}],
+        "scheduled":[{"id":"s1","text":"позже","sendAt":1790003600000,"attachment":null,"replyTo":null}]}
+        """
+        let response = try JSONDecoder().decode(MessagesResponse.self, from: Data(json.utf8))
+        #expect(response.messages.first?.transcript == "встречаемся в пять")
+        #expect(response.pinned?.first?.attachment == .audio)
+        let scheduled = try #require(response.scheduled?.first)
+        #expect(scheduled.date == Date(timeIntervalSince1970: 1_790_003_600))
+    }
+
+    @Test func oldServerResponseStillDecodes() throws {
+        let json = """
+        {"messages":[{"id":"m1","text":"hi","timestamp":1,"sender":"bob"}],"typing":[]}
+        """
+        let response = try JSONDecoder().decode(MessagesResponse.self, from: Data(json.utf8))
+        #expect(response.pinned == nil)
+        #expect(response.messages.first?.transcript == nil)
+    }
+
+    @Test func decodesSendResponseForScheduled() throws {
+        let json = #"{"ok":true,"scheduledId":"s1","sendAt":1790003600000}"#
+        let response = try JSONDecoder().decode(SendResponse.self, from: Data(json.utf8))
+        #expect(response.id == nil)
+        #expect(response.scheduledId == "s1")
+    }
+
+    @Test func decodesSearchHits() throws {
+        let json = """
+        {"results":[{"id":"m1","text":"…мир","sender":"bob","isOwn":false,"timestamp":1790000000000,"attachment":null,"fromEnd":12}]}
+        """
+        let response = try JSONDecoder().decode(SearchResponse.self, from: Data(json.utf8))
+        #expect(response.results.first?.fromEnd == 12)
+    }
+
+    @Test func scheduleStampIsHuman() {
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: .now)!
+        let morning = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow)!
+        #expect(Formatters.scheduleStamp(morning) == "завтра в 09:00")
+    }
+
+    @Test func widgetSnapshotRoundTrips() throws {
+        let data = try JSONEncoder().encode(WidgetSnapshot.preview)
+        let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
+        #expect(decoded == WidgetSnapshot.preview)
+    }
+}

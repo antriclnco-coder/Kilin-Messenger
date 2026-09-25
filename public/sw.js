@@ -13,6 +13,37 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// «Поделиться → Kilin» (share_target в манифесте): форму с текстом и
+// файлом кладём в кэш и открываем чат — там выбирают, кому отправить.
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== "POST" || url.pathname !== "/share-target") return;
+  event.respondWith(
+    (async () => {
+      const form = await event.request.formData();
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const cache = await caches.open("kilin-share");
+      const meta = {
+        title: String(form.get("title") || ""),
+        text: String(form.get("text") || ""),
+        url: String(form.get("url") || ""),
+        files: [],
+      };
+      const files = form.getAll("media").filter((f) => typeof f === "object" && f !== null);
+      for (const [index, file] of files.slice(0, 1).entries()) {
+        const key = `/share-data/${id}/${index}`;
+        await cache.put(key, new Response(file, { headers: { "Content-Type": file.type || "application/octet-stream" } }));
+        meta.files.push({ key, name: file.name || "файл", type: file.type || "" });
+      }
+      await cache.put(
+        `/share-data/${id}/meta`,
+        new Response(JSON.stringify(meta), { headers: { "Content-Type": "application/json" } }),
+      );
+      return Response.redirect(`/chat?share=${id}`, 303);
+    })(),
+  );
+});
+
 self.addEventListener("push", (event) => {
   let payload = { title: "Kilin", body: "Новое сообщение", chatId: null };
   try {

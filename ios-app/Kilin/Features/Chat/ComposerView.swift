@@ -20,6 +20,8 @@ struct ComposerView: View {
     @State private var processing = false
     @State private var sentCount = 0
     @State private var mediaError: String?
+    @State private var showSchedule = false
+    @State private var showScheduled = false
     @FocusState private var focused: Bool
     @Namespace private var glass
 
@@ -46,6 +48,39 @@ struct ComposerView: View {
                     }
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if !store.scheduled.isEmpty, store.editing == nil {
+                Button {
+                    showScheduled = true
+                } label: {
+                    GlassBanner {
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock").foregroundStyle(accent)
+                            Text(scheduledSummary)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.up")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Открыть отложенные сообщения")
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let notice = store.notice {
+                GlassBanner {
+                    contextLine(icon: "clock.badge.checkmark", title: "Отложено", text: notice) {
+                        store.notice = nil
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .task(id: notice) {
+                    try? await Task.sleep(for: .seconds(3))
+                    withAnimation { if store.notice == notice { store.notice = nil } }
+                }
             }
             if let mediaError {
                 GlassBanner {
@@ -75,6 +110,18 @@ struct ComposerView: View {
         .animation(.snappy, value: store.editing?.id)
         .animation(.bouncy, value: hasText)
         .animation(.snappy, value: recorder.isRecording)
+        .animation(.snappy, value: store.scheduled)
+        .animation(.snappy, value: store.notice)
+        .sheet(isPresented: $showSchedule) {
+            SchedulePickerSheet { date in
+                Task { await store.schedule(at: date) }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showScheduled) {
+            ScheduledListSheet(store: store)
+                .presentationDetents([.medium, .large])
+        }
         .onChange(of: store.draft) { _, _ in
             if hasText { store.userTyped() }
         }
@@ -155,6 +202,12 @@ struct ComposerView: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.tint(accent).interactive(), in: .circle)
             .glassEffectID("action", in: glass)
+            // Долгое нажатие на «Отправить» — отправить позже.
+            .contextMenu {
+                if store.editing == nil {
+                    Button("Отправить позже", systemImage: "clock") { showSchedule = true }
+                }
+            }
             // При редактировании кнопка видна и с пустым полем — но пустым
             // сообщение не сохранить, пусть это будет видно.
             .disabled(!hasText)
@@ -260,6 +313,12 @@ struct ComposerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Отменить")
         }
+    }
+
+    private var scheduledSummary: String {
+        guard let first = store.scheduled.first else { return "" }
+        if store.scheduled.count == 1 { return "Отложенное — \(Formatters.scheduleStamp(first.date))" }
+        return "Отложенных: \(store.scheduled.count), ближайшее \(Formatters.scheduleStamp(first.date))"
     }
 
     // MARK: Отправка

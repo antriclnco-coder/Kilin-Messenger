@@ -12,6 +12,8 @@ struct MessageActions {
     var retry: (Message) -> Void
     var discard: (Message) -> Void
     var openProfile: (String) -> Void
+    var pin: (Message, Bool) -> Void
+    var transcribe: (Message) -> Void
 }
 
 /// Сообщение в ленте: пузырь (контент, без стекла), реакции, свайп «ответить».
@@ -24,6 +26,10 @@ struct MessageRow: View, Equatable {
     var isFirstInRun: Bool
     var isLastInRun: Bool
     var theme: ChatTheme
+    var isPinned = false
+    var isTranscribing = false
+    /// Подсветка после перехода к сообщению (поиск, закреп, цитата).
+    var isHighlighted = false
     var actions: MessageActions
 
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
@@ -32,6 +38,9 @@ struct MessageRow: View, Equatable {
             && lhs.isFirstInRun == rhs.isFirstInRun
             && lhs.isLastInRun == rhs.isLastInRun
             && lhs.theme == rhs.theme
+            && lhs.isPinned == rhs.isPinned
+            && lhs.isTranscribing == rhs.isTranscribing
+            && lhs.isHighlighted == rhs.isHighlighted
     }
 
     @State private var dragOffset: CGFloat = 0
@@ -67,6 +76,16 @@ struct MessageRow: View, Equatable {
 
             VStack(alignment: own ? .trailing : .leading, spacing: 4) {
                 bubble
+                    .overlay {
+                        if isHighlighted {
+                            bubbleShape
+                                .stroke(theme.accentColor, lineWidth: 2.5)
+                                .padding(-3)
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.3), value: isHighlighted)
                     // Аватар в группе — вровень с низом пузыря, а не реакций под ним.
                     .alignmentGuide(.bubbleBottom) { $0[.bottom] }
                     .contextMenu { menu }
@@ -204,6 +223,16 @@ struct MessageRow: View, Equatable {
                 AttachmentContent(message: message, kind: attachment.kind, own: own, theme: theme) {
                     actions.open(message)
                 }
+                if attachment.kind == .audio {
+                    TranscriptView(
+                        transcript: message.transcript,
+                        isWorking: isTranscribing,
+                        canRequest: !message.isPending,
+                        foreground: foreground
+                    ) {
+                        actions.transcribe(message)
+                    }
+                }
             }
 
             if !message.text.isEmpty {
@@ -296,6 +325,8 @@ struct MessageRow: View, Equatable {
         if !message.text.isEmpty { parts.append(message.text) }
         parts.append(Formatters.time(message.date))
         if message.edited { parts.append("изменено") }
+        if let transcript = message.transcript { parts.append("текст: \(transcript)") }
+        if isPinned { parts.append("закреплено") }
         if own {
             switch message.delivery {
             case .sending: parts.append("отправляется")
@@ -335,6 +366,12 @@ struct MessageRow: View, Equatable {
                 }
             }
             Button("Переслать", systemImage: "arrowshape.turn.up.right") { actions.forward(message) }
+            Button(isPinned ? "Открепить" : "Закрепить", systemImage: isPinned ? "pin.slash" : "pin") {
+                actions.pin(message, !isPinned)
+            }
+            if message.attachment?.kind == .audio, message.transcript == nil {
+                Button("Расшифровать", systemImage: "text.quote") { actions.transcribe(message) }
+            }
             if own {
                 if !message.text.isEmpty || message.attachment != nil {
                     Button("Изменить", systemImage: "pencil") { actions.edit(message) }
@@ -616,5 +653,56 @@ struct AttachmentContent: View {
             image = await MediaStore.shared.videoPoster(for: message)
         }
         failed = image == nil
+    }
+}
+
+// MARK: - Расшифровка голосового
+
+/// Под голосовым: текст расшифровки или кнопка «Расшифровать».
+struct TranscriptView: View {
+    var transcript: String?
+    var isWorking: Bool
+    var canRequest: Bool
+    var foreground: Color
+    var onRequest: () -> Void
+
+    @State private var expanded = true
+
+    var body: some View {
+        if let transcript {
+            VStack(alignment: .leading, spacing: 2) {
+                Button {
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    Label(expanded ? "Текст голосового" : "Показать текст", systemImage: "text.quote")
+                        .font(.caption)
+                        .foregroundStyle(foreground.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                if expanded {
+                    Text(transcript)
+                        .font(.callout)
+                        .foregroundStyle(foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: 240, alignment: .leading)
+        } else if isWorking {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).tint(foreground)
+                Text("Расшифровываем…")
+            }
+            .font(.caption)
+            .foregroundStyle(foreground.opacity(0.75))
+        } else if canRequest {
+            Button(action: onRequest) {
+                Label("Расшифровать", systemImage: "text.quote")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(foreground.opacity(0.85))
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Превратить голосовое в текст на iPhone")
+        }
     }
 }

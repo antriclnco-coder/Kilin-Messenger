@@ -49,6 +49,15 @@ enum Formatters {
         return shortDate.string(from: date)
     }
 
+    /// Когда уйдёт отложенное: «сегодня в 19:00», «завтра в 09:00», «28 сентября в 09:00».
+    static func scheduleStamp(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let clock = time.string(from: date)
+        if calendar.isDateInToday(date) { return "сегодня в \(clock)" }
+        if calendar.isDateInTomorrow(date) { return "завтра в \(clock)" }
+        return "\(dayMonth.string(from: date)) в \(clock)"
+    }
+
     /// Заголовок дня в ленте.
     static func dayTitle(_ date: Date) -> String {
         let calendar = Calendar.current
