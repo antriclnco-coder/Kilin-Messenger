@@ -7,11 +7,12 @@ import UniformTypeIdentifiers
 enum MediaEncoder {
     enum EncodeError: LocalizedError {
         case tooLarge(String)
+        case cannotOpen(String)
         case unreadable
 
         var errorDescription: String? {
             switch self {
-            case .tooLarge(let message): message
+            case .tooLarge(let message), .cannotOpen(let message): message
             case .unreadable: "Не удалось прочитать файл"
             }
         }
@@ -106,7 +107,11 @@ enum MediaEncoder {
 
     /// Перекодирование в MP4 (H.264/AAC) с понижением качества до лимита.
     static func video(at source: URL) async throws -> OutgoingAttachment {
-        let asset = AVURLAsset(url: source)
+        try await video(AVURLAsset(url: source))
+    }
+
+    /// То же для видео из медиатеки (PHImageManager отдаёт AVAsset).
+    static func video(_ asset: AVAsset) async throws -> OutgoingAttachment {
         for preset in [AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality] {
             guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
             let output = tempFolder.appendingPathComponent(UUID().uuidString + ".mp4")

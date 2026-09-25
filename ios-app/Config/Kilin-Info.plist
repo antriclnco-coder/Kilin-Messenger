@@ -36,6 +36,10 @@
 	<string>Распознавание речи превращает голосовые сообщения в текст. Если iPhone умеет распознавать язык сам, запись никуда не отправляется.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Разрешите сохранять фото и видео из чатов в вашу медиатеку.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Доступ к медиатеке нужен, чтобы показать ваши фото и видео при отправке в чат.</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>
