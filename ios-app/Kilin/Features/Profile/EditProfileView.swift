@@ -125,6 +125,11 @@ struct EditProfileView: View {
 
     enum Field: Hashable { case firstName, lastName, phone }
 
+    private var phoneHint: String {
+        if draft.phone.isIncomplete { return "Осталось цифр: \(draft.phone.missingDigits)" }
+        return "Номер видят только те, кого вы добавили в контакты. Чтобы убрать номер, сотрите цифры."
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
@@ -163,9 +168,7 @@ struct EditProfileView: View {
                     PhoneInput(country: $draft.phone.country, local: $draft.phone.local, focus: $focus, field: .phone)
                         .padding(14)
                         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
-                    Text(draft.phone.isIncomplete
-                         ? "Осталось цифр: \(draft.phone.missingDigits)"
-                         : "Номер видят только те, кого вы добавили в контакты. Чтобы убрать номер, сотрите цифры.")
+                    Text(phoneHint)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
