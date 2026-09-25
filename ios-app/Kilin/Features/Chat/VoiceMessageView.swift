@@ -27,57 +27,92 @@ struct VoiceMessageView: View {
         }
     }
 
+    private var isPlaying: Bool { isCurrent && player.isPlaying }
+
     var body: some View {
         HStack(spacing: 10) {
-            Button {
-                Task { await toggle() }
-            } label: {
-                ZStack {
-                    Circle().fill(own ? tint.opacity(0.25) : theme.accentColor)
-                    if loading {
-                        ProgressView().tint(own ? tint : .white)
-                    } else {
-                        Image(systemName: failed ? "exclamationmark" : (isCurrent && player.isPlaying ? "pause.fill" : "play.fill"))
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(own ? tint : .white)
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                }
-                .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isCurrent && player.isPlaying ? "Пауза" : "Воспроизвести голосовое")
+            playButton
 
-            VStack(alignment: .leading, spacing: 4) {
-                WaveformBars(levels: levels, progress: isCurrent ? player.progress : 0, tint: tint)
-                    .frame(width: 150, height: 26)
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                SeekableWaveform(
+                    levels: levels,
+                    progress: isCurrent ? player.progress : 0,
+                    tint: tint,
+                    isEnabled: isCurrent
+                ) { fraction in
+                    player.seek(to: fraction)
+                }
+                .frame(width: 156, height: 24)
+
+                HStack(spacing: 6) {
                     Text(timeLabel)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(tint.opacity(0.85))
+                        .foregroundStyle(tint.opacity(0.8))
+                        .contentTransition(.numericText())
                     if isCurrent {
                         Button("\(player.rate.formatted())×") { player.cycleRate() }
-                            .font(.caption2.weight(.bold))
+                            .font(.caption2.weight(.bold).monospacedDigit())
                             .foregroundStyle(tint)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(tint.opacity(0.16), in: .capsule)
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Скорость")
+                            .accessibilityLabel("Скорость \(player.rate.formatted())")
+                            .transition(.scale.combined(with: .opacity))
                     }
                 }
+                .animation(.snappy, value: isCurrent)
             }
         }
         .padding(.vertical, 2)
+        // Длительность видна сразу: голосовые маленькие, файл берём заранее.
+        .task(id: message.id) { await prepare() }
+    }
+
+    /// Круглая кнопка: у своих — цвета текста пузыря с акцентной иконкой,
+    /// у чужих — акцентная с белой, как в Telegram.
+    private var playButton: some View {
+        Button {
+            Task { await toggle() }
+        } label: {
+            ZStack {
+                Circle().fill(own ? tint : theme.accentColor)
+                if loading {
+                    ProgressView().tint(own ? theme.accentColor : .white)
+                } else {
+                    Image(systemName: failed ? "arrow.clockwise" : (isPlaying ? "pause.fill" : "play.fill"))
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(own ? theme.accentColor : .white)
+                        // У «play» визуальный центр левее геометрического.
+                        .offset(x: !failed && !isPlaying ? 1.5 : 0)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: 42, height: 42)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(failed ? "Повторить загрузку" : (isPlaying ? "Пауза" : "Воспроизвести голосовое"))
     }
 
     private var timeLabel: String {
         if isCurrent, player.duration > 0 {
-            return Formatters.duration(player.duration * (1 - player.progress))
+            return Formatters.duration(player.duration * player.progress)
         }
-        return duration.map(Formatters.duration) ?? "0:00"
+        return duration.map(Formatters.duration) ?? "–:––"
+    }
+
+    private func prepare() async {
+        guard fileURL == nil else { return }
+        guard let url = try? await MediaStore.shared.file(for: message) else { return }
+        fileURL = url
+        duration = try? await AVURLAssetDuration.seconds(url)
     }
 
     private func toggle() async {
         if fileURL == nil {
             loading = true
+            failed = false
             defer { loading = false }
             do {
                 let url = try await MediaStore.shared.file(for: message)
@@ -89,6 +124,39 @@ struct VoiceMessageView: View {
             }
         }
         if let fileURL { player.toggle(id: message.id, url: fileURL) }
+    }
+}
+
+/// Волна голосового: прослушанная часть закрашивается плавно, а не
+/// столбиками. Пока голосовое играет, по волне можно перемотать пальцем.
+private struct SeekableWaveform: View {
+    var levels: [CGFloat]
+    var progress: Double
+    var tint: Color
+    var isEnabled: Bool
+    var onSeek: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                WaveformBars(levels: levels, progress: -1, tint: tint)
+                WaveformBars(levels: levels, progress: 1, tint: tint)
+                    .mask(alignment: .leading) {
+                        Rectangle().frame(width: width * min(max(progress, 0), 1))
+                    }
+            }
+            .contentShape(.rect)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard isEnabled, width > 0 else { return }
+                        onSeek(min(max(value.location.x / width, 0), 1))
+                    },
+                isEnabled: isEnabled
+            )
+        }
+        .accessibilityHidden(true)
     }
 }
 

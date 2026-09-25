@@ -96,11 +96,13 @@ struct MessageRow: View, Equatable {
                     }
                     .sensoryFeedback(.impact(weight: .light), trigger: heartBurst)
 
-                if !message.reactions.isEmpty {
-                    ReactionsRow(reactions: message.reactions, tint: theme.accentColor) { emoji in
+                // У пузырей реакции внутри, у крупных эмодзи пузыря нет.
+                if isJumboEmoji, !message.reactions.isEmpty {
+                    ReactionsRow(reactions: message.reactions, style: .standalone(tint: theme.accentColor)) { emoji in
                         actions.react(emoji, message)
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 2)
+                    .transition(.scale(scale: 0.6, anchor: own ? .topTrailing : .topLeading).combined(with: .opacity))
                 }
 
                 if case .failed(let reason) = message.delivery {
@@ -196,6 +198,14 @@ struct MessageRow: View, Equatable {
         .accessibilityLabel(accessibilityText)
         // Свайп VoiceOver не повторить — «Ответить» доступно действием.
         .accessibilityAction(named: "Ответить") { actions.reply(message) }
+        // Реакции внутри пузыря слиты с ним в один элемент — нажимаются действиями.
+        .accessibilityActions {
+            ForEach(message.reactions, id: \.emoji) { reaction in
+                Button(reaction.mine ? "Убрать реакцию \(reaction.emoji)" : "Реакция \(reaction.emoji)") {
+                    actions.react(reaction.emoji, message)
+                }
+            }
+        }
     }
 
     private var textBubble: some View {
@@ -220,8 +230,19 @@ struct MessageRow: View, Equatable {
             }
 
             if let attachment = message.attachment {
-                AttachmentContent(message: message, kind: attachment.kind, own: own, theme: theme) {
-                    actions.open(message)
+                if attachment.kind == .image || attachment.kind == .video {
+                    // Фото с подписью — почти до краёв пузыря (зазор 3 pt,
+                    // как у фото без подписи), подпись под ним.
+                    AttachmentContent(message: message, kind: attachment.kind, own: own, theme: theme, clipShape: captionMediaShape) {
+                        actions.open(message)
+                    }
+                    .padding(.horizontal, -9)
+                    .padding(.top, mediaLeads ? -4 : 0)
+                    .padding(.bottom, 2)
+                } else {
+                    AttachmentContent(message: message, kind: attachment.kind, own: own, theme: theme) {
+                        actions.open(message)
+                    }
                 }
                 if attachment.kind == .audio {
                     TranscriptView(
@@ -240,6 +261,15 @@ struct MessageRow: View, Equatable {
                     .layoutValue(key: BubblePartKey.self, value: textCanShareLine ? .inlineText : .content)
             }
 
+            // Время встаёт в строку с реакциями, если хватает места.
+            if !message.reactions.isEmpty {
+                ReactionsRow(reactions: message.reactions, style: .inBubble(color: theme.onBubble(own: own))) { emoji in
+                    actions.react(emoji, message)
+                }
+                .padding(.top, 2)
+                .layoutValue(key: BubblePartKey.self, value: .inlineText)
+            }
+
             footer(tint: foreground.opacity(0.7))
                 .layoutValue(key: BubblePartKey.self, value: .footer)
         }
@@ -251,28 +281,71 @@ struct MessageRow: View, Equatable {
         .contentShape(.contextMenuPreview, bubbleShape)
     }
 
+    /// Фото с подписью стоит первым в пузыре (нет имени, пересылки, ответа):
+    /// тогда его верхние углы повторяют углы пузыря.
+    private var mediaLeads: Bool {
+        !(isGroup && !own && isFirstInRun) && message.forwardedFrom == nil && message.reply == nil
+    }
+
+    private var captionMediaShape: AnyShape {
+        guard mediaLeads else { return AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+        let outer = Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, radius: theme.bubbleRadius, inset: 3)
+        return AnyShape(UnevenRoundedRectangle(
+            topLeadingRadius: outer.cornerRadii.topLeading,
+            bottomLeadingRadius: 8,
+            bottomTrailingRadius: 8,
+            topTrailingRadius: outer.cornerRadii.topTrailing,
+            style: .continuous
+        ))
+    }
+
     private var mediaBubble: some View {
-        AttachmentContent(
-            message: message,
-            kind: message.attachment?.kind ?? .image,
-            own: own,
-            theme: theme,
-            clipShape: AnyShape(Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, radius: theme.bubbleRadius, inset: 3))
-        ) {
-            actions.open(message)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            footer(tint: .white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(.black.opacity(0.45), in: .capsule)
-                .padding(8)
-                .allowsHitTesting(false)
+        VStack(alignment: .leading, spacing: 0) {
+            AttachmentContent(
+                message: message,
+                kind: message.attachment?.kind ?? .image,
+                own: own,
+                theme: theme,
+                clipShape: mediaOnlyShape
+            ) {
+                actions.open(message)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                footer(tint: .white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.4), in: .capsule)
+                    .padding(7)
+                    .allowsHitTesting(false)
+            }
+
+            if !message.reactions.isEmpty {
+                ReactionsRow(reactions: message.reactions, style: .inBubble(color: theme.onBubble(own: own))) { emoji in
+                    actions.react(emoji, message)
+                }
+                .padding(.horizontal, 5)
+                .padding(.top, 5)
+                .padding(.bottom, 3)
+            }
         }
         .padding(3)
         .background(bubbleShape.fill(bubbleFill))
         .contentShape(bubbleShape)
         .contentShape(.contextMenuPreview, bubbleShape)
+    }
+
+    /// Фото без подписи повторяет форму пузыря; если под ним реакции —
+    /// нижние углы скромнее.
+    private var mediaOnlyShape: AnyShape {
+        let outer = Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, radius: theme.bubbleRadius, inset: 3)
+        guard !message.reactions.isEmpty else { return AnyShape(outer) }
+        return AnyShape(UnevenRoundedRectangle(
+            topLeadingRadius: outer.cornerRadii.topLeading,
+            bottomLeadingRadius: 8,
+            bottomTrailingRadius: 8,
+            topTrailingRadius: outer.cornerRadii.topTrailing,
+            style: .continuous
+        ))
     }
 
     private var jumboEmoji: some View {
@@ -326,6 +399,9 @@ struct MessageRow: View, Equatable {
         parts.append(Formatters.time(message.date))
         if message.edited { parts.append("изменено") }
         if let transcript = message.transcript { parts.append("текст: \(transcript)") }
+        if !message.reactions.isEmpty {
+            parts.append("реакции: " + message.reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))
+        }
         if isPinned { parts.append("закреплено") }
         if own {
             switch message.delivery {
@@ -555,37 +631,120 @@ struct ReplyQuote: View {
     }
 }
 
+/// Реакции-«таблетки». Внутри пузыря (как в Telegram) они берут цвет
+/// текста пузыря, поэтому подходят к любой теме; под крупными эмодзи —
+/// отдельные таблетки на фоне ленты.
 struct ReactionsRow: View {
+    enum Style {
+        /// Внутри пузыря: `color` — цвет текста пузыря.
+        case inBubble(color: Color)
+        /// Отдельно, без пузыря: `tint` — акцент темы.
+        case standalone(tint: Color)
+    }
+
     var reactions: [ReactionSummary]
-    var tint: Color
+    var style: Style
     var onTap: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
+        ReactionFlow(spacing: 4) {
             ForEach(reactions, id: \.emoji) { reaction in
                 Button {
                     onTap(reaction.emoji)
                 } label: {
-                    HStack(spacing: 3) {
-                        Text(reaction.emoji)
-                        if reaction.count > 1 {
-                            Text("\(reaction.count)").font(.caption.monospacedDigit())
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        reaction.mine ? tint.opacity(0.22) : Color(.tertiarySystemFill),
-                        in: .capsule
-                    )
-                    .overlay(Capsule().stroke(reaction.mine ? tint : .clear, lineWidth: 1))
+                    chip(reaction)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ReactionButtonStyle())
                 .accessibilityLabel("\(reaction.emoji), \(reaction.count)")
                 .accessibilityAddTraits(reaction.mine ? .isSelected : [])
+                .transition(.scale(scale: 0.4).combined(with: .opacity))
             }
         }
-        .transition(.scale.combined(with: .opacity))
+        .animation(.spring(duration: 0.3, bounce: 0.35), value: reactions)
+    }
+
+    private func chip(_ reaction: ReactionSummary) -> some View {
+        HStack(spacing: 4) {
+            Text(reaction.emoji)
+                .font(.subheadline)
+            if reaction.count > 1 {
+                Text("\(reaction.count)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .contentTransition(.numericText(value: Double(reaction.count)))
+            }
+        }
+        .foregroundStyle(textColor)
+        .padding(.leading, 7)
+        .padding(.trailing, reaction.count > 1 ? 8 : 7)
+        .frame(minHeight: 26)
+        .background(fill(mine: reaction.mine), in: .capsule)
+        .overlay(Capsule().strokeBorder(stroke(mine: reaction.mine), lineWidth: 1))
+    }
+
+    private var textColor: Color {
+        switch style {
+        case .inBubble(let color): color
+        case .standalone: .primary
+        }
+    }
+
+    private func fill(mine: Bool) -> Color {
+        switch style {
+        case .inBubble(let color): color.opacity(mine ? 0.26 : 0.12)
+        case .standalone(let tint): mine ? tint.opacity(0.2) : Color(.secondarySystemBackground)
+        }
+    }
+
+    private func stroke(mine: Bool) -> Color {
+        guard mine else { return .clear }
+        switch style {
+        case .inBubble(let color): return color.opacity(0.55)
+        case .standalone(let tint): return tint
+        }
+    }
+}
+
+/// Нажатие на реакцию — лёгкое «вдавливание».
+private struct ReactionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+}
+
+/// Таблетки в строку с переносом. Без ограничения ширины — одна строка:
+/// по этой ширине `BubbleLayout` решает, встанет ли время рядом.
+struct ReactionFlow: Layout {
+    var spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(maxWidth: proposal.width ?? .infinity, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let origins = arrange(maxWidth: bounds.width, subviews).origins
+        for (subview, origin) in zip(subviews, origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(maxWidth: CGFloat, _ subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, width: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth + 0.5 {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            width = max(width, x - spacing)
+        }
+        return (CGSize(width: width, height: y + rowHeight), origins)
     }
 }
 
@@ -608,38 +767,49 @@ struct AttachmentContent: View {
             VoiceMessageView(message: message, own: own, theme: theme)
         case .image, .video:
             Button(action: onOpen) {
-                ZStack {
-                    if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(image.size, contentMode: .fit)
-                    } else {
-                        Rectangle()
-                            .fill(Color(.tertiarySystemFill))
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay {
-                                if failed {
-                                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
-                                } else {
-                                    ProgressView()
-                                }
-                            }
+                // Рамка задаётся пропорцией, а картинка заполняет её: очень
+                // узкие и очень широкие фото не превращаются в полоску,
+                // а после загрузки пузырь не «прыгает» (пропорция запомнена).
+                Rectangle()
+                    .fill(Color(.tertiarySystemFill))
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .frame(maxWidth: 260, maxHeight: 330)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .transition(.opacity)
+                        } else if failed {
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ProgressView()
+                        }
                     }
-                    if kind == .video {
-                        Image(systemName: "play.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .glassEffect(.clear.interactive(), in: .circle)
+                    .overlay {
+                        if kind == .video {
+                            Image(systemName: "play.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white)
+                                .frame(width: 52, height: 52)
+                                .glassEffect(.clear.interactive(), in: .circle)
+                        }
                     }
-                }
-                .frame(maxWidth: 260, maxHeight: 340)
-                .clipShape(clipShape)
+                    .clipShape(clipShape)
+                    .animation(.easeOut(duration: 0.2), value: image == nil)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(kind == .video ? "Видео, открыть" : "Фото, открыть")
             .task(id: message.id) { await load() }
         }
+    }
+
+    /// Пропорция рамки: у загруженной картинки — своя, в разумных пределах.
+    private var aspect: CGFloat {
+        let raw = image.map { $0.size.width / max($0.size.height, 1) } ?? MediaAspect.cached(message.id) ?? 1
+        return min(max(raw, 0.62), 1.8)
     }
 
     private func load() async {
@@ -653,6 +823,21 @@ struct AttachmentContent: View {
             image = await MediaStore.shared.videoPoster(for: message)
         }
         failed = image == nil
+        if let image { MediaAspect.remember(image.size, for: message.id) }
+    }
+}
+
+/// Пропорции уже показанных фото и видео: при повторном появлении строки
+/// рамка сразу нужного размера, и лента не дёргается.
+@MainActor
+enum MediaAspect {
+    private static var aspects: [String: CGFloat] = [:]
+
+    static func cached(_ id: String) -> CGFloat? { aspects[id] }
+
+    static func remember(_ size: CGSize, for id: String) {
+        guard size.width > 0, size.height > 0 else { return }
+        aspects[id] = size.width / size.height
     }
 }
 
