@@ -121,27 +121,44 @@ struct NoticeBanner: View {
     }
 }
 
+/// Какой кадр анимации иконки сейчас показан (см. `TabIcons`).
+private struct TabIconPlayback: Equatable {
+    var tab: MainTab
+    var frame: Int
+}
+
 struct MainTabView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Своя аватарка картинкой: таб-бар показывает только Image, не View.
     @State private var tabAvatar: UIImage?
+    @State private var tabAvatarFrames: [UIImage] = []
+    @State private var iconPlayback: TabIconPlayback?
+    /// Первый запуск `.task(id:)` — появление экрана, а не переключение вкладки.
+    @State private var tabIconsReady = false
 
     var body: some View {
         @Bindable var app = app
 
         TabView(selection: $app.selectedTab) {
-            Tab("Контакты", systemImage: "person.crop.circle", value: MainTab.contacts) {
+            Tab(value: MainTab.contacts) {
                 ContactsTab()
+            } label: {
+                Label { Text("Контакты") } icon: { Image(uiImage: icon(.contacts)) }
             }
 
-            Tab("Звонки", systemImage: "phone", value: MainTab.calls) {
+            Tab(value: MainTab.calls) {
                 CallsView()
+            } label: {
+                Label { Text("Звонки") } icon: { Image(uiImage: icon(.calls)) }
             }
             .badge(missedCalls)
 
-            Tab("Чаты", systemImage: "bubble.left.and.bubble.right", value: MainTab.chats) {
+            Tab(value: MainTab.chats) {
                 ChatsTab()
+            } label: {
+                Label { Text("Чаты") } icon: { Image(uiImage: icon(.chats)) }
             }
             .badge(app.chatList.totalUnread)
 
@@ -153,7 +170,7 @@ struct MainTabView: View {
                 Label {
                     Text("Профиль")
                 } icon: {
-                    Image(uiImage: tabAvatar ?? TabAvatar.placeholder)
+                    Image(uiImage: avatarIcon)
                 }
             }
         }
@@ -161,11 +178,16 @@ struct MainTabView: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         .activeCallAccessory(isEnabled: app.calls.isInCall && !app.calls.isScreenPresented)
         .task(id: TabAvatar.Key(name: app.me?.displayName ?? app.myUsername, style: app.me?.style ?? .empty, scale: displayScale)) {
-            tabAvatar = TabAvatar.render(
+            let avatar = TabAvatar.render(
                 name: app.me?.displayName ?? app.myUsername,
                 style: app.me?.style ?? .empty,
                 scale: displayScale
             )
+            tabAvatar = avatar
+            tabAvatarFrames = avatar.map { TabAvatar.popFrames(of: $0, scale: displayScale) } ?? []
+        }
+        .task(id: app.selectedTab) {
+            await playIconAnimation(for: app.selectedTab)
         }
         .task {
             await app.push.refreshAuthorization()
@@ -179,6 +201,51 @@ struct MainTabView: View {
     private var missedCalls: Int {
         let dayAgo = Date().addingTimeInterval(-86_400)
         return app.calls.history.records.prefix(20).filter { $0.missed && $0.date > dayAgo }.count
+    }
+
+    /// Контур у невыбранной вкладки, у выбранной — кадр анимации или заливка.
+    private func icon(_ glyph: TabGlyph) -> UIImage {
+        guard app.selectedTab == glyph.tab else {
+            return TabIcons.outline(glyph, scale: displayScale)
+        }
+        if let iconPlayback, iconPlayback.tab == glyph.tab {
+            let frames = TabIcons.frames(glyph, scale: displayScale)
+            return frames[min(iconPlayback.frame, frames.count - 1)]
+        }
+        return TabIcons.filled(glyph, scale: displayScale)
+    }
+
+    private var avatarIcon: UIImage {
+        if let iconPlayback, iconPlayback.tab == .profile, app.selectedTab == .profile,
+           !tabAvatarFrames.isEmpty {
+            return tabAvatarFrames[min(iconPlayback.frame, tabAvatarFrames.count - 1)]
+        }
+        return tabAvatar ?? TabAvatar.placeholder
+    }
+
+    /// Проигрывает кадры иконки выбранной вкладки. Номер кадра считается
+    /// от прошедшего времени, поэтому задержки главного потока не растягивают
+    /// анимацию — лишние кадры просто пропускаются. Новое переключение
+    /// отменяет задачу, и анимация начинается уже на новой вкладке.
+    private func playIconAnimation(for tab: MainTab) async {
+        guard tabIconsReady else {
+            tabIconsReady = true
+            return
+        }
+        guard !reduceMotion else { return }
+        let count = TabGlyph(tab).map { TabIcons.frames($0, scale: displayScale).count } ?? tabAvatarFrames.count
+        guard count > 1 else { return }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        while !Task.isCancelled {
+            let frame = Int((clock.now - start) / .seconds(1) * TabIcons.framesPerSecond)
+            guard frame < count - 1 else { break }
+            let playback = TabIconPlayback(tab: tab, frame: frame)
+            if iconPlayback != playback { iconPlayback = playback }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        if !Task.isCancelled { iconPlayback = nil }
     }
 }
 
