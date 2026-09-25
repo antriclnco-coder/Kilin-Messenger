@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import Photos
 import UIKit
 
@@ -32,6 +33,8 @@ final class PhotoLibrary {
     private(set) var album: Album = PhotoLibrary.recents
 
     @ObservationIgnored private var observer: ChangeObserver?
+
+    nonisolated private static let log = Logger(subsystem: "app.kilin", category: "photos")
 
     // MARK: Доступ и загрузка
 
@@ -91,6 +94,7 @@ final class PhotoLibrary {
         albums = Self.fetchAlbums()
         if !albums.contains(album) { album = Self.recents }
         assets = Self.fetchAssets(in: album.collection)
+        Self.log.info("Медиатека: доступ \(String(describing: self.access), privacy: .public), в «\(self.album.id, privacy: .public)» \(self.assets.count) шт., альбомов \(self.albums.count)")
     }
 
     // MARK: Миниатюры
@@ -110,6 +114,9 @@ final class PhotoLibrary {
                 contentMode: .aspectFill,
                 options: options
             ) { image, info in
+                if image == nil, let error = info?[PHImageErrorKey] as? Error {
+                    PhotoLibrary.log.error("Миниатюра не загрузилась: \(error.localizedDescription, privacy: .public)")
+                }
                 if let image { continuation.yield(image) }
                 if (info?[PHImageResultIsDegradedKey] as? Bool) != true { continuation.finish() }
             }
@@ -180,9 +187,8 @@ final class PhotoLibrary {
     /// Только фото и видео — то, что умеет отправлять сервер.
     private static var mediaPredicate: NSPredicate {
         NSPredicate(
-            format: "mediaType == %d || mediaType == %d",
-            PHAssetMediaType.image.rawValue,
-            PHAssetMediaType.video.rawValue
+            format: "mediaType IN %@",
+            [PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue]
         )
     }
 

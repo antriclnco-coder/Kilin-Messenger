@@ -85,10 +85,11 @@ struct AttachmentSheet: View {
     }
 
     /// Сторона плитки в пикселях — под неё просим миниатюры.
+    /// Пока ширина не измерена — с запасом под iPhone, потом уточнится.
     private var thumbnailSide: CGFloat {
         let count = CGFloat(columnCount)
         let side = (gridWidth - Self.spacing * (count - 1)) / count
-        return max(1, side) * displayScale
+        return (side > 1 ? side : 140) * displayScale
     }
 
     private var grid: some View {
@@ -96,31 +97,37 @@ struct AttachmentSheet: View {
             if library.access == .limited {
                 limitedBanner
             }
-            // Пока ширина неизвестна, миниатюры просить не под что.
-            if gridWidth > 0 {
-                // Номера и выборка — из одного снимка медиатеки.
-                let assets = library.assets
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: columnCount),
-                    spacing: Self.spacing
-                ) {
-                    if cameraAvailable {
-                        cameraTile
-                    }
-                    ForEach(0..<assets.count, id: \.self) { index in
-                        let asset = assets.object(at: index)
-                        let position = order(of: asset)
-                        Button {
-                            toggle(asset)
-                        } label: {
-                            AssetCell(asset: asset, library: library, side: thumbnailSide, order: position, accent: accent)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(AssetCell.accessibilityLabel(for: asset))
-                        .accessibilityValue(AssetCell.accessibilityValue(for: position))
-                        .accessibilityAddTraits(position != nil ? .isSelected : [])
-                    }
+            // Номера и выборка — из одного снимка медиатеки.
+            let assets = library.assets
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: columnCount),
+                spacing: Self.spacing
+            ) {
+                if cameraAvailable {
+                    cameraTile
                 }
+                ForEach(0..<assets.count, id: \.self) { index in
+                    let asset = assets.object(at: index)
+                    let position = order(of: asset)
+                    Button {
+                        toggle(asset)
+                    } label: {
+                        AssetCell(asset: asset, library: library, side: thumbnailSide, order: position, accent: accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AssetCell.accessibilityLabel(for: asset))
+                    .accessibilityValue(AssetCell.accessibilityValue(for: position))
+                    .accessibilityAddTraits(position != nil ? .isSelected : [])
+                }
+            }
+            if assets.count == 0 {
+                Text(library.access == .limited
+                     ? "Kilin пока не видит ни одного фото. Нажмите «Изменить» и выберите, какие показать."
+                     : "В этом альбоме нет фото и видео.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(24)
             }
         }
         .scrollPosition($scrollPosition)
