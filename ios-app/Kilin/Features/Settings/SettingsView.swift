@@ -22,7 +22,6 @@ struct SettingsView: View {
                 accountSection
             }
             .listSectionSpacing(.compact)
-            .mainTabBar()
             .navigationTitle("Профиль")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarItems }
