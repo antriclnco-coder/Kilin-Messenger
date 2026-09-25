@@ -223,6 +223,7 @@ struct BlockedUsersView: View {
             }
         }
         .navigationTitle("Заблокированные")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await app.loadBlocked() }
     }
 }
@@ -254,6 +255,7 @@ struct DeleteAccountView: View {
             }
         }
         .navigationTitle("Удаление аккаунта")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Удалить аккаунт навсегда?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { Task { await delete() } }
         }

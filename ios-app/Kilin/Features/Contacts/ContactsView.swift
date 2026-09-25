@@ -64,8 +64,10 @@ struct ContactsView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
+        .listStyle(.plain)
         .navigationTitle("Контакты")
-        .searchable(text: $query, prompt: "Имя, логин или номер")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Имя, логин или номер")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Добавить контакт", systemImage: "plus") { adding = true }

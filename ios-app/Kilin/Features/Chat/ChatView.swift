@@ -264,12 +264,8 @@ struct ChatView: View {
         }
         .sharedBackgroundVisibility(.hidden)
 
-        if let chat, chat.isPersonal, !isBlocked {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Позвонить", systemImage: "phone") { app.call(chat) }
-            }
-        }
-
+        // Звонок — в профиле собеседника: в шапке остаются только «назад»
+        // и аватар, поэтому капсула с именем стоит ровно по центру.
         // Справа — аватар: нажатие открывает профиль, долгое — меню чата.
         if let chat {
             ToolbarItem(placement: .topBarTrailing) {

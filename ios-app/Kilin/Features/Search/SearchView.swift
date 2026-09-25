@@ -63,6 +63,7 @@ struct SearchView: View {
                 }
             }
             .navigationTitle("Поиск")
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Имя или чат")
             .textInputAutocapitalization(.never)
             .task(id: query) { await search() }
