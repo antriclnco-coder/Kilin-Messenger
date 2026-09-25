@@ -38,6 +38,7 @@ struct CallsView: View {
                 }
             }
             .listStyle(.plain)
+            .mainTabBar()
             .navigationTitle("Звонки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

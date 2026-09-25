@@ -121,51 +121,18 @@ struct NoticeBanner: View {
     }
 }
 
+/// Основной интерфейс: четыре вкладки лежат друг на друге и живут всё
+/// время (не теряют прокрутку и открытые экраны), видна выбранная.
+/// Переключение — своей панелью `MainTabBar` на корневых экранах.
 struct MainTabView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.displayScale) private var displayScale
-    /// Своя аватарка картинкой: таб-бар показывает только Image, не View.
-    @State private var tabAvatar: UIImage?
 
     var body: some View {
-        @Bindable var app = app
-
-        TabView(selection: $app.selectedTab) {
-            Tab("Контакты", systemImage: "person.crop.circle", value: MainTab.contacts) {
-                ContactsTab()
-            }
-
-            Tab("Звонки", systemImage: "phone", value: MainTab.calls) {
-                CallsView()
-            }
-            .badge(missedCalls)
-
-            Tab("Чаты", systemImage: "bubble.left.and.bubble.right", value: MainTab.chats) {
-                ChatsTab()
-            }
-            .badge(app.chatList.totalUnread)
-
-            // Роль .search — единственный способ получить отдельный
-            // пузырёк справа от таб-бара; внутри — профиль и настройки.
-            Tab(value: MainTab.profile, role: .search) {
-                SettingsView()
-            } label: {
-                Label {
-                    Text("Профиль")
-                } icon: {
-                    Image(uiImage: tabAvatar ?? TabAvatar.placeholder)
-                }
-            }
-        }
-        .tabViewStyle(.sidebarAdaptable)
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .activeCallAccessory(isEnabled: app.calls.isInCall && !app.calls.isScreenPresented)
-        .task(id: TabAvatar.Key(name: app.me?.displayName ?? app.myUsername, style: app.me?.style ?? .empty, scale: displayScale)) {
-            tabAvatar = TabAvatar.render(
-                name: app.me?.displayName ?? app.myUsername,
-                style: app.me?.style ?? .empty,
-                scale: displayScale
-            )
+        ZStack {
+            tab(.contacts) { ContactsTab() }
+            tab(.calls) { CallsView() }
+            tab(.chats) { ChatsTab() }
+            tab(.profile) { SettingsView() }
         }
         .task {
             await app.push.refreshAuthorization()
@@ -175,31 +142,13 @@ struct MainTabView: View {
         }
     }
 
-    /// Пропущенные за последние сутки — счётчик на вкладке «Звонки».
-    private var missedCalls: Int {
-        let dayAgo = Date().addingTimeInterval(-86_400)
-        return app.calls.history.records.prefix(20).filter { $0.missed && $0.date > dayAgo }.count
-    }
-}
-
-private extension View {
-    /// Идущий звонок — плашкой над таб-баром, как «Сейчас играет» в Музыке.
-    @ViewBuilder
-    func activeCallAccessory(isEnabled: Bool) -> some View {
-        if #available(iOS 26.1, *) {
-            tabViewBottomAccessory(isEnabled: isEnabled) {
-                ActiveCallBar()
-            }
-        } else {
-            overlay(alignment: .bottom) {
-                if isEnabled {
-                    ActiveCallBar()
-                        .padding(.horizontal, 16)
-                        .glassEffect(.regular, in: .capsule)
-                        .padding(.bottom, 64)
-                }
-            }
-        }
+    private func tab<Content: View>(_ value: MainTab, @ViewBuilder content: () -> Content) -> some View {
+        let selected = app.selectedTab == value
+        return content()
+            .opacity(selected ? 1 : 0)
+            .allowsHitTesting(selected)
+            .accessibilityHidden(!selected)
+            .zIndex(selected ? 1 : 0)
     }
 }
 
@@ -207,6 +156,7 @@ struct ContactsTab: View {
     var body: some View {
         NavigationStack {
             ContactsView()
+                .mainTabBar()
         }
     }
 }
