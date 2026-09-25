@@ -1,7 +1,6 @@
 import { touchLastSeen, getUserFromRequest } from "@/lib/auth";
+import { announceMessage } from "@/lib/announce";
 import { getChatMessages, sendMessage } from "@/lib/chat-store";
-import { sendToAdmin } from "@/lib/telegram";
-import { pushToUser } from "@/lib/push";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -23,7 +22,13 @@ export async function GET(request: Request, ctx: Ctx) {
   }
   const messages =
     Number.isInteger(limit) && limit > 0 ? result.messages.slice(-limit) : result.messages;
-  return Response.json({ messages, typing: result.typing, total: result.messages.length });
+  return Response.json({
+    messages,
+    typing: result.typing,
+    total: result.messages.length,
+    pinned: result.pinned,
+    scheduled: result.scheduled,
+  });
 }
 
 export async function POST(request: Request, ctx: Ctx) {
@@ -36,6 +41,10 @@ export async function POST(request: Request, ctx: Ctx) {
     text?: string;
     replyTo?: string;
     attachment?: { kind: "image" | "video" | "audio"; dataUrl: string; name: string } | null;
+    // id сообщения на стороне клиента: повтор после обрыва связи не создаёт дубль.
+    clientId?: string;
+    // Время отправки (мс): в будущем — сообщение станет отложенным.
+    sendAt?: number;
   };
   try {
     body = await request.json();
@@ -44,64 +53,35 @@ export async function POST(request: Request, ctx: Ctx) {
   }
 
   const { id } = await ctx.params;
-  const result = await sendMessage(id, user.id, body.text ?? "", body.replyTo, body.attachment ?? null);
+  const result = await sendMessage(
+    id,
+    user.id,
+    body.text ?? "",
+    body.replyTo,
+    body.attachment ?? null,
+    null,
+    { clientId: body.clientId, sendAt: body.sendAt },
+  );
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
-
-  // Web push остальным участникам: push не должен тормозить ответ клиенту.
-  // Чат с личным мьютом получателя — без push.
-  if (result.ok) {
-    const preview =
-      body.attachment?.kind === "video"
-        ? "🎥 Видео"
-        : body.attachment?.kind === "audio"
-          ? "🎤 Голосовое сообщение"
-          : body.attachment
-            ? "📷 Фото"
-            : body.text?.trim() || "(пусто)";
-    const senderName = user.username ? `@${user.username}` : "Новое сообщение";
-    const group = result.groupTitle;
-    void Promise.all(
-      result.recipients
-        .filter((recipient) => !recipient.muted)
-        .map((recipient) =>
-          pushToUser(recipient.id, {
-            title: senderName,
-            body: preview,
-            chatId: id,
-            tag: `kilin-${id}`,
-            messageId: result.messageId,
-            sender: user.username ?? undefined,
-            group,
-          }),
-        ),
-    ).catch(() => {
-      // Push не критичен: сообщение уже сохранено.
-    });
+  if (result.kind === "scheduled") {
+    return Response.json({ ok: true, scheduledId: result.scheduledId, sendAt: result.sendAt });
   }
 
-  // Сообщение в поддержку — пересылаем админу в телеграм, не тормозим ответ.
-  if (result.supportChat) {
-    const attachmentNote =
-      body.attachment?.kind === "video"
-        ? "🎥 Видео"
-        : body.attachment?.kind === "audio"
-          ? "🎤 Голосовое сообщение"
-          : body.attachment
-            ? "📷 Фото"
-            : "";
-    void sendToAdmin(
-      [
-        "💬 Сообщение в поддержку Kilin",
-        `От: @${user.username ?? user.id}`,
-        body.attachment?.name ? `(вложение: ${body.attachment.name})` : null,
-        "",
-        [body.text?.trim(), attachmentNote].filter(Boolean).join("\n") || "(пусто)",
-      ]
-        .filter((line) => line !== null)
-        .join("\n"),
-    );
+  // Push и пересылка в поддержку не должны тормозить ответ клиенту.
+  if (!result.duplicate) {
+    void announceMessage({
+      chatId: id,
+      messageId: result.messageId,
+      senderId: user.id,
+      senderUsername: user.username,
+      text: body.text ?? "",
+      attachment: body.attachment ? { kind: body.attachment.kind, name: body.attachment.name } : null,
+      groupTitle: result.groupTitle,
+      supportChat: result.supportChat,
+      recipients: result.recipients,
+    });
   }
 
   return Response.json({ ok: true, id: result.messageId });

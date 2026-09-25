@@ -8,7 +8,9 @@ export async function GET(request: Request) {
   }
   await touchLastSeen(user.id);
 
-  return Response.json({ chats: await listChats(user.id) });
+  // Папки — в том же ответе: список и его разбивка всегда согласованы.
+  const { chats, folders } = await listChats(user.id);
+  return Response.json({ chats, folders });
 }
 
 export async function POST(request: Request) {

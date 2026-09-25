@@ -241,6 +241,10 @@ export const deleteAccount = transaction(async function deleteAccount(
   db.pushSubscriptions = (db.pushSubscriptions ?? []).filter((r) => r.userId !== userId);
   db.apnsTokens = (db.apnsTokens ?? []).filter((t) => t.userId !== userId);
   db.blocks = (db.blocks ?? []).filter((r) => r.userId !== userId && r.blockedId !== userId);
+  db.scheduled = (db.scheduled ?? []).filter(
+    (m) => m.senderId !== userId && !removedChats.has(m.chatId),
+  );
+  db.userPrefs = (db.userPrefs ?? []).filter((p) => p.userId !== userId);
   await saveDb(db);
   return { ok: true };
 });
