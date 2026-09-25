@@ -104,11 +104,29 @@ struct HelperTests {
          {"id":"3","text":"c","timestamp":1790000120000,"sender":"me","isOwn":true}]
         """
         let messages = try JSONDecoder().decode([Message].self, from: Data(json.utf8))
-        let sections = ChatView.sections(messages)
+        let sections = ChatTimeline.sections(messages)
         let rows = sections.flatMap(\.rows)
         #expect(rows.count == 3)
         #expect(rows[0].first && !rows[0].last)
         #expect(!rows[1].first && rows[1].last)
         #expect(rows[2].first && rows[2].last)
+    }
+
+    @Test func timelineKeepsLocalIdForConfirmedMessage() throws {
+        let json = """
+        [{"id":"srv-1","text":"привет","timestamp":1790000000000,"sender":"me","isOwn":true}]
+        """
+        let messages = try JSONDecoder().decode([Message].self, from: Data(json.utf8))
+        let rows = ChatTimeline.sections(messages, stableIds: ["srv-1": "local-1"]).flatMap(\.rows)
+        #expect(rows.map(\.id) == ["local-1"])
+        #expect(rows[0].message.id == "srv-1")
+    }
+
+    @Test(arguments: [
+        ("👍", true), ("❤️", true), ("😂🔥🎉", true), ("👨‍👩‍👧", true), ("1️⃣", true),
+        ("😂😂😂😂", false), ("ок 👍", false), ("1", false), ("12", false), ("", false),
+    ])
+    func jumboEmoji(text: String, expected: Bool) {
+        #expect(Emoji.isJumbo(text) == expected)
     }
 }

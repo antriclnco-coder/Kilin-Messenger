@@ -152,6 +152,10 @@ struct ComposerView: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
             .glassEffectID("action", in: glass)
+            // При редактировании кнопка видна и с пустым полем — но пустым
+            // сообщение не сохранить, пусть это будет видно.
+            .disabled(!hasText)
+            .opacity(hasText ? 1 : 0.5)
             .accessibilityLabel(store.editing == nil ? "Отправить" : "Сохранить")
             .keyboardShortcut(.return, modifiers: .command)
         } else {

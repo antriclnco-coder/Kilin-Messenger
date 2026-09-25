@@ -8,8 +8,17 @@ final class ChatStore {
     private let api: APIClient
     private let myUsername: String
 
-    private(set) var messages: [Message] = []
-    private(set) var pending: [Message] = []
+    private(set) var messages: [Message] = [] {
+        didSet { rebuildTimeline() }
+    }
+    private(set) var pending: [Message] = [] {
+        didSet { rebuildTimeline() }
+    }
+    /// Серверные сообщения + свои неподтверждённые.
+    private(set) var timeline: [Message] = []
+    /// Лента по дням и сериям. Считается при изменении данных, а не при
+    /// каждой перерисовке экрана.
+    private(set) var sections: [ChatDay] = []
     private(set) var typing: [String] = []
     private(set) var loaded = false
     private(set) var total = 0
@@ -30,26 +39,46 @@ final class ChatStore {
 
     private var limit = 200
     @ObservationIgnored private var pollTask: Task<Void, Never>?
-    private var lastTypingSent = Date.distantPast
+    @ObservationIgnored private var lastTypingSent = Date.distantPast
+    @ObservationIgnored private var prepared = false
+    /// Номер последнего запроса ленты: ответ более раннего запроса,
+    /// пришедший позже, устарел и не должен откатывать ленту назад.
+    @ObservationIgnored private var refreshGeneration = 0
+    /// Идут правка, удаление или реакция: ответ опроса, начатого до них,
+    /// вернул бы старое состояние поверх уже показанного.
+    @ObservationIgnored private var mutationsInFlight = 0
+    /// Настоящий id с сервера → локальный id своего сообщения.
+    @ObservationIgnored private var stableIds: [String: String] = [:]
 
+    /// Лёгкий: SwiftUI может создавать стор при каждой перерисовке родителя.
+    /// Кэш с диска читает `prepare()`.
     init(chatId: String, api: APIClient, myUsername: String) {
         self.chatId = chatId
         self.api = api
         self.myUsername = myUsername
-        draft = LocalCache.draft(for: chatId)
-        if let cached = LocalCache.load([Message].self, from: "messages-\(chatId)") {
+        draft = ""
+    }
+
+    /// Черновик и кэш ленты — один раз, когда чат открыли.
+    func prepare() {
+        guard !prepared else { return }
+        prepared = true
+        let saved = LocalCache.draft(for: chatId)
+        if !saved.isEmpty { draft = saved }
+        if messages.isEmpty, let cached = LocalCache.load([Message].self, from: "messages-\(chatId)") {
             messages = cached
             loaded = true
         }
     }
 
-    /// Серверные сообщения + свои неподтверждённые.
-    var timeline: [Message] {
-        let known = Set(messages.map(\.id))
-        return messages + pending.filter { !known.contains($0.id) }
-    }
-
     var hasEarlier: Bool { total > messages.count }
+
+    private func rebuildTimeline() {
+        let known = Set(messages.map(\.id))
+        let merged = messages + pending.filter { !known.contains($0.id) }
+        timeline = merged
+        sections = ChatTimeline.sections(merged, stableIds: stableIds)
+    }
 
     // MARK: Опрос
 
@@ -69,24 +98,33 @@ final class ChatStore {
     }
 
     func refresh() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
         do {
             let response = try await api.messages(chatId, markRead: isVisible, limit: limit)
-            total = response.total ?? response.messages.count
+            guard generation == refreshGeneration, mutationsInFlight == 0 else { return }
+            let newTotal = response.total ?? response.messages.count
+            if newTotal != total { total = newTotal }
             if response.messages != messages {
                 messages = response.messages
                 LocalCache.save(Array(response.messages.suffix(80)), as: "messages-\(chatId)")
             }
             if response.typing != typing { typing = response.typing }
             let known = Set(messages.map(\.id))
-            pending.removeAll { $0.delivery == .sent && known.contains($0.id) }
-            loaded = true
-            error = nil
+            if pending.contains(where: { $0.delivery == .sent && known.contains($0.id) }) {
+                pending.removeAll { $0.delivery == .sent && known.contains($0.id) }
+            }
+            // Присвоения только при изменении: каждое будит перерисовку экрана.
+            if !loaded { loaded = true }
+            if error != nil { error = nil }
         } catch is CancellationError {
         } catch let error as APIError where error.kind == .notFound {
+            guard generation == refreshGeneration else { return }
             self.error = "Чат не найден"
             loaded = true
             stop()
         } catch {
+            guard generation == refreshGeneration else { return }
             if !loaded { self.error = error.localizedDescription }
         }
     }
@@ -152,11 +190,18 @@ final class ChatStore {
                     if let local = pending[index].localAttachmentURL {
                         MediaStore.shared.adopt(local, messageId: serverId)
                     }
+                    stableIds[serverId] = localId
                     pending[index].id = serverId
                 }
                 pending[index].delivery = .sent
             }
             await refresh()
+            // Сервер не вернул id — найти копию в ленте не по чему; после
+            // обновления она уже пришла с сервера, локальную убираем, иначе
+            // сообщение висело бы дважды.
+            if serverId == nil {
+                pending.removeAll { $0.id == localId }
+            }
         } catch {
             if let index = pending.firstIndex(where: { $0.id == localId }) {
                 pending[index].delivery = .failed(error.localizedDescription)
@@ -189,27 +234,30 @@ final class ChatStore {
         draft = ""
     }
 
+    /// Правка на сервере: пока запрос идёт, ответы опроса не применяются,
+    /// после — лента обновляется с сервера.
+    private func mutate(_ request: () async throws -> Void) async {
+        mutationsInFlight += 1
+        do {
+            try await request()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        mutationsInFlight -= 1
+        await refresh()
+    }
+
     private func edit(_ message: Message, text: String) async {
         if let index = messages.firstIndex(where: { $0.id == message.id }) {
             messages[index].text = text
             messages[index].edited = true
         }
-        do {
-            try await api.editMessage(chatId, message.id, text: text)
-        } catch {
-            self.error = error.localizedDescription
-        }
-        await refresh()
+        await mutate { try await api.editMessage(chatId, message.id, text: text) }
     }
 
     func delete(_ message: Message) async {
-        withAnimation { messages.removeAll { $0.id == message.id } }
-        do {
-            try await api.deleteMessage(chatId, message.id)
-        } catch {
-            self.error = error.localizedDescription
-        }
-        await refresh()
+        withAnimation(.snappy) { messages.removeAll { $0.id == message.id } }
+        await mutate { try await api.deleteMessage(chatId, message.id) }
     }
 
     func toggleReaction(_ emoji: String, on message: Message) async {
@@ -229,12 +277,7 @@ final class ChatStore {
             }
             withAnimation(.bouncy) { messages[index].reactions = reactions }
         }
-        do {
-            try await api.toggleReaction(chatId, message.id, emoji: emoji)
-        } catch {
-            self.error = error.localizedDescription
-        }
-        await refresh()
+        await mutate { try await api.toggleReaction(chatId, message.id, emoji: emoji) }
     }
 
     func forward(_ message: Message, to target: String) async throws {

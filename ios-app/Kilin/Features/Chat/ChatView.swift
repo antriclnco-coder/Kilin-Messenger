@@ -7,6 +7,8 @@ struct ChatView: View {
 
     @State private var store: ChatStore
     @State private var atBottom = true
+    /// Сколько чужих сообщений пришло, пока лента прокручена вверх.
+    @State private var unseenCount = 0
     @State private var viewerMessage: Message?
     @State private var forwarding: Message?
     @State private var reporting: Message?
@@ -34,7 +36,8 @@ struct ChatView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 0) {
+                // Заголовок дня «прилипает» сверху, пока листаешь этот день.
+                LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
                     if store.hasEarlier {
                         Button("Показать ранние сообщения") {
                             Task { await store.loadEarlier() }
@@ -47,24 +50,30 @@ struct ChatView: View {
                         emptyState.padding(.top, 80)
                     }
 
-                    ForEach(Self.sections(store.timeline)) { section in
-                        DayHeader(date: section.date)
-                        ForEach(section.rows) { row in
-                            MessageRow(
-                                message: row.message,
-                                isGroup: isGroup,
-                                isFirstInRun: row.first,
-                                isLastInRun: row.last,
-                                actions: actions
-                            )
-                            .id(row.message.id)
+                    ForEach(store.sections) { day in
+                        Section {
+                            ForEach(day.rows) { row in
+                                // Строка перерисовывается, только если изменилось
+                                // её сообщение: опрос раз в 2 с не трогает всю ленту.
+                                MessageRow(
+                                    message: row.message,
+                                    isGroup: isGroup,
+                                    isFirstInRun: row.first,
+                                    isLastInRun: row.last,
+                                    actions: actions
+                                )
+                                .equatable()
+                            }
+                        } header: {
+                            DayHeader(date: day.date)
                         }
                     }
 
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+                .padding(.bottom, 10)
             }
             .defaultScrollAnchor(.bottom)
             // Клавиатура, ответ/редактирование, рост поля ввода меняют высоту
@@ -76,19 +85,37 @@ struct ChatView: View {
                 geometry.visibleRect.maxY >= geometry.contentSize.height - 120
             } action: { _, isNearBottom in
                 atBottom = isNearBottom
+                if isNearBottom { unseenCount = 0 }
             }
-            .onChange(of: store.timeline.last?.id) { _, _ in
-                guard let last = store.timeline.last else { return }
+            // Стабильный id последней строки: подтверждение своего сообщения
+            // сервером (локальный id → настоящий) не дёргает прокрутку.
+            .onChange(of: store.sections.last?.rows.last?.id) { oldId, _ in
+                guard oldId != nil, let last = store.timeline.last else { return }
                 if atBottom || last.isOwn {
                     withAnimation(.snappy) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                } else {
+                    unseenCount += 1
                 }
             }
             .overlay(alignment: .bottomTrailing) {
                 if !atBottom {
-                    GlassIconButton(systemImage: "chevron.down", label: "К последним сообщениям") {
+                    GlassIconButton(systemImage: "chevron.down", label: scrollDownLabel) {
                         withAnimation(.snappy) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                     }
-                    .padding(16)
+                    .overlay(alignment: .top) {
+                        if unseenCount > 0 {
+                            Text(unseenCount > 99 ? "99+" : "\(unseenCount)")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 20, minHeight: 20)
+                                .background(Color.accentColor, in: .capsule)
+                                .offset(y: -10)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
                     .transition(.scale.combined(with: .opacity))
                 }
             }
@@ -120,6 +147,7 @@ struct ChatView: View {
         // В чате таб-бар не нужен: он наезжал на панель ввода и ленту.
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
+            store.prepare()
             app.push.activeChatId = store.chatId
             app.chatList.markRead(store.chatId)
             store.isVisible = scenePhase == .active
@@ -172,6 +200,10 @@ struct ChatView: View {
     }
 
     private static let bottomID = "chat-bottom"
+
+    private var scrollDownLabel: String {
+        unseenCount > 0 ? "К последним сообщениям, новых: \(unseenCount)" : "К последним сообщениям"
+    }
 
     // MARK: Шапка
 
@@ -301,45 +333,6 @@ struct ChatView: View {
             openProfile: { username in app.chatPath.append(.profile(username)) }
         )
     }
-
-    // MARK: Группировка ленты
-
-    struct Row: Identifiable {
-        var message: Message
-        var first: Bool
-        var last: Bool
-        var id: String { message.id }
-    }
-
-    struct DaySection: Identifiable {
-        var date: Date
-        var rows: [Row]
-        var id: Date { date }
-    }
-
-    /// По дням; подряд идущие сообщения одного автора (в пределах 5 минут) — серия.
-    static func sections(_ messages: [Message]) -> [DaySection] {
-        let calendar = Calendar.current
-        var result: [DaySection] = []
-        for (index, message) in messages.enumerated() {
-            let previous = index > 0 ? messages[index - 1] : nil
-            let next = index + 1 < messages.count ? messages[index + 1] : nil
-            func sameRun(_ a: Message?, _ b: Message) -> Bool {
-                guard let a else { return false }
-                return a.sender == b.sender && a.isOwn == b.isOwn
-                    && abs(a.timestamp - b.timestamp) < 5 * 60 * 1000
-                    && calendar.isDate(a.date, inSameDayAs: b.date)
-            }
-            let row = Row(message: message, first: !sameRun(previous, message), last: next.map { !sameRun(message, $0) } ?? true)
-            let day = calendar.startOfDay(for: message.date)
-            if result.last?.date == day {
-                result[result.count - 1].rows.append(row)
-            } else {
-                result.append(DaySection(date: day, rows: [row]))
-            }
-        }
-        return result
-    }
 }
 
 struct DayHeader: View {
@@ -349,10 +342,12 @@ struct DayHeader: View {
         Text(Formatters.dayTitle(date))
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Color(.secondarySystemBackground), in: .capsule)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            // Заголовок прилипает поверх ленты — подложка чуть прозрачная,
+            // пузыри под ней угадываются, но текст читается.
+            .background(.regularMaterial, in: .capsule)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .accessibilityAddTraits(.isHeader)
     }

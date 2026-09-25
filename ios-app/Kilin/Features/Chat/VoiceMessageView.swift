@@ -16,8 +16,10 @@ struct VoiceMessageView: View {
     private var tint: Color { own ? .white : .accentColor }
 
     /// Псевдо-волна: сервер не хранит уровни, рисуем стабильный узор по id.
+    /// Хэш FNV-1a, а не `hashValue`: тот случайный при каждом запуске,
+    /// и волна у того же голосового менялась от запуска к запуску.
     private var levels: [CGFloat] {
-        var seed = UInt64(truncatingIfNeeded: message.id.hashValue)
+        var seed = message.id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
         return (0..<32).map { _ in
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
             return 0.25 + CGFloat((seed >> 33) % 75) / 100

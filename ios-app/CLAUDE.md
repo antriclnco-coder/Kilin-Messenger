@@ -28,7 +28,9 @@
 | `Kilin/App/PushManager.swift` | APNs-токены, категории `MESSAGE`/`CALL`, действия «Ответить»/«Прочитано», `PKPushRegistry` |
 | `Kilin/Calls/CallManager.swift` | конечный автомат звонка, `CXProvider`/`CXCallController`, опрос `/api/calls`, ICE restart по `NWPathMonitor`, история |
 | `Kilin/Calls/WebRTCClient.swift` | `RTCPeerConnection` на своей `DispatchQueue`, non-trickle → trickle |
-| `Kilin/Stores/ChatStore.swift` | открытый чат: опрос 2 с, оптимистичная отправка (`pending`), реакции, «печатает» |
+| `Kilin/Stores/ChatStore.swift` | открытый чат: опрос 2 с, оптимистичная отправка (`pending`), реакции, «печатает». Устаревшие ответы опроса отбрасываются (`refreshGeneration`, `mutationsInFlight`), лента по дням считается в сторе (`sections`) |
+| `Kilin/Features/Chat/ChatTimeline.swift` | группировка ленты по дням и сериям; стабильный id строки (локальный id своего сообщения остаётся после подтверждения сервером) |
+| `Kilin/Features/Chat/SwipeToReplyGesture.swift` | свайп «ответить» на UIKit-распознавателе — не конфликтует с прокруткой ленты |
 | `Kilin/Stores/ChatListStore.swift` | список чатов, опрос 3 с |
 | `Kilin/Stores/MediaStore.swift`, `LocalCache.swift` | медиа с Bearer на диск, кэш/черновики |
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |

@@ -18,14 +18,19 @@ struct MarkdownText: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(foreground.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                 case .text(let plain):
-                    Text(Self.attributed(plain))
+                    Text(Self.attributed(plain, underlineLinks: foreground == .white))
                         .foregroundStyle(foreground)
                         .tint(foreground == .white ? .white : .accentColor)
                 }
             }
         }
-        .textSelection(.enabled)
+        // Без `.textSelection`: в пузыре долгое нажатие открывает меню
+        // сообщения, а выделение текста перехватывало его через раз.
+        // Скопировать текст — пункт «Копировать» в меню.
     }
+
+    /// Создавать детектор дорого — один на всё приложение.
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     enum Block { case text(String), code(String) }
 
@@ -48,7 +53,9 @@ struct MarkdownText: View {
         return result.isEmpty ? [.text(text)] : result
     }
 
-    static func attributed(_ text: String) -> AttributedString {
+    /// `underlineLinks` — для своих пузырей: там текст и ссылки одного
+    /// (белого) цвета, без подчёркивания ссылку не отличить.
+    static func attributed(_ text: String, underlineLinks: Bool = false) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: true,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -57,7 +64,7 @@ struct MarkdownText: View {
         var result = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         // Голые ссылки без разметки тоже делаем кликабельными.
         let plain = String(result.characters)
-        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        if let detector = linkDetector {
             let range = NSRange(plain.startIndex..., in: plain)
             for match in detector.matches(in: plain, range: range) {
                 guard let url = match.url,
@@ -68,6 +75,13 @@ struct MarkdownText: View {
                 if result[lower..<upper].link == nil {
                     result[lower..<upper].link = url
                 }
+            }
+        }
+        if underlineLinks {
+            // Сначала диапазоны, потом правка: не меняем строку, пока идём по ней.
+            let linkRanges = result.runs.filter { $0.link != nil }.map(\.range)
+            for range in linkRanges {
+                result[range].underlineStyle = Text.LineStyle.single
             }
         }
         return result

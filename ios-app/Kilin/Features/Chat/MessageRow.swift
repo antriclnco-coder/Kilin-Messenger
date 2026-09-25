@@ -15,12 +15,22 @@ struct MessageActions {
 }
 
 /// Сообщение в ленте: пузырь (контент, без стекла), реакции, свайп «ответить».
-struct MessageRow: View {
+///
+/// `Equatable` без `actions`: замыкания пересоздаются при каждой перерисовке
+/// чата, а строка должна обновляться, только когда изменилось её сообщение.
+struct MessageRow: View, Equatable {
     var message: Message
     var isGroup: Bool
     var isFirstInRun: Bool
     var isLastInRun: Bool
     var actions: MessageActions
+
+    static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
+        lhs.message == rhs.message
+            && lhs.isGroup == rhs.isGroup
+            && lhs.isFirstInRun == rhs.isFirstInRun
+            && lhs.isLastInRun == rhs.isLastInRun
+    }
 
     @State private var dragOffset: CGFloat = 0
     @State private var replyTriggered = false
@@ -29,9 +39,12 @@ struct MessageRow: View {
     private var own: Bool { message.isOwn }
     private var showAvatar: Bool { isGroup && !own }
 
+    /// Порог свайпа, после которого отпускание — «ответить».
+    private static let replyThreshold: CGFloat = 56
+
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            if own { Spacer(minLength: 48) }
+        HStack(alignment: .bubbleBottom, spacing: 6) {
+            if own { Spacer(minLength: 52) }
 
             if showAvatar {
                 Group {
@@ -42,6 +55,7 @@ struct MessageRow: View {
                             AvatarView(name: message.sender, style: message.senderStyle, size: 30)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Профиль \(message.sender)")
                     } else {
                         Color.clear
                     }
@@ -49,8 +63,10 @@ struct MessageRow: View {
                 .frame(width: 30, height: 30)
             }
 
-            VStack(alignment: own ? .trailing : .leading, spacing: 3) {
+            VStack(alignment: own ? .trailing : .leading, spacing: 4) {
                 bubble
+                    // Аватар в группе — вровень с низом пузыря, а не реакций под ним.
+                    .alignmentGuide(.bubbleBottom) { $0[.bottom] }
                     .contextMenu { menu }
                     .onTapGesture(count: 2) {
                         guard !message.isPending else { return }
@@ -63,6 +79,7 @@ struct MessageRow: View {
                     ReactionsRow(reactions: message.reactions) { emoji in
                         actions.react(emoji, message)
                     }
+                    .padding(.horizontal, 4)
                 }
 
                 if case .failed(let reason) = message.delivery {
@@ -71,61 +88,115 @@ struct MessageRow: View {
                         Button("Повторить") { actions.retry(message) }.font(.caption2.weight(.semibold))
                         Button("Удалить", role: .destructive) { actions.discard(message) }.font(.caption2)
                     }
+                    .padding(.horizontal, 4)
                 }
             }
+            // На iPad и в альбомной ориентации пузырь не растягивается на всю ширину.
+            .frame(maxWidth: 520, alignment: own ? .trailing : .leading)
 
-            if !own { Spacer(minLength: 48) }
+            if !own { Spacer(minLength: 52) }
         }
         .padding(.top, isFirstInRun ? 8 : 2)
         .offset(x: dragOffset)
-        .overlay(alignment: .trailing) {
-            if dragOffset < -12 {
-                Image(systemName: "arrowshape.turn.up.left.fill")
-                    .foregroundStyle(.secondary)
-                    .opacity(min(1, Double(-dragOffset) / 60))
-                    .padding(.trailing, 4)
+        .background(alignment: .trailing) {
+            if dragOffset < -8 {
+                Image(systemName: "arrowshape.turn.up.left.circle.fill")
+                    .font(.title2)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(replyTriggered ? Color.accentColor : .secondary)
+                    .scaleEffect(replyTriggered ? 1 : 0.8)
+                    .opacity(min(1, Double(-dragOffset) / Self.replyThreshold))
+                    .padding(.trailing, 6)
+                    .animation(.snappy(duration: 0.2), value: replyTriggered)
+                    .accessibilityHidden(true)
             }
         }
-        .simultaneousGesture(swipeToReply)
+        .gesture(SwipeToReplyGesture(isEnabled: !message.isPending, onChange: swipeChanged, onEnd: swipeEnded))
         .sensoryFeedback(.impact(weight: .medium), trigger: replyTriggered) { _, new in new }
     }
 
     // MARK: Пузырь
 
     private var bubbleShape: UnevenRoundedRectangle {
-        let big: CGFloat = 20, small: CGFloat = 6
+        Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun)
+    }
+
+    /// Скругления как в «Сообщениях»: у серии внутренние углы со стороны
+    /// автора поджаты, у последнего пузыря — «хвостик» внизу.
+    static func bubbleShape(own: Bool, first: Bool, last: Bool, inset: CGFloat = 0) -> UnevenRoundedRectangle {
+        let big: CGFloat = 18, small: CGFloat = 6, tail: CGFloat = 4
+        func r(_ value: CGFloat) -> CGFloat { max(2, value - inset) }
         return UnevenRoundedRectangle(
-            topLeadingRadius: !own && !isFirstInRun ? small : big,
-            bottomLeadingRadius: !own && !isLastInRun ? small : (own ? big : small + 2),
-            bottomTrailingRadius: own && !isLastInRun ? small : (own ? small + 2 : big),
-            topTrailingRadius: own && !isFirstInRun ? small : big,
+            topLeadingRadius: r(!own && !first ? small : big),
+            bottomLeadingRadius: r(own ? big : (last ? tail : small)),
+            bottomTrailingRadius: r(own ? (last ? tail : small) : big),
+            topTrailingRadius: r(own && !first ? small : big),
             style: .continuous
         )
     }
 
+    private var bubbleFill: AnyShapeStyle {
+        own ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color(.systemGray5))
+    }
+
     private var foreground: Color { own ? .white : .primary }
+
+    /// Фото или видео без подписи, ответа и пересылки — картинка на весь
+    /// пузырь, время поверх неё.
+    private var isMediaOnly: Bool {
+        guard let kind = message.attachment?.kind, kind == .image || kind == .video else { return false }
+        return message.text.isEmpty && message.reply == nil && message.forwardedFrom == nil
+            && !(isGroup && !own && isFirstInRun)
+    }
+
+    /// 1–3 эмодзи без ничего — крупно и без пузыря.
+    private var isJumboEmoji: Bool {
+        message.attachment == nil && message.reply == nil && message.forwardedFrom == nil
+            && Emoji.isJumbo(message.text)
+    }
 
     /// Короткий однострочный текст — время можно поставить в ту же строку.
     private var textCanShareLine: Bool {
         !message.text.contains("\n") && !message.text.contains("```")
     }
 
+    @ViewBuilder
     private var bubble: some View {
+        Group {
+            if isJumboEmoji {
+                jumboEmoji
+            } else if isMediaOnly {
+                mediaBubble
+            } else {
+                textBubble
+            }
+        }
+        .opacity(message.delivery == .sending ? 0.7 : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+        // Свайп VoiceOver не повторить — «Ответить» доступно действием.
+        .accessibilityAction(named: "Ответить") { actions.reply(message) }
+    }
+
+    private var textBubble: some View {
         BubbleLayout {
             if isGroup && !own && isFirstInRun {
                 Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
+                    .lineLimit(1)
             }
 
             if let from = message.forwardedFrom {
                 Label("Переслано от @\(from)", systemImage: "arrowshape.turn.up.right")
                     .font(.caption)
                     .foregroundStyle(foreground.opacity(0.75))
+                    .lineLimit(1)
             }
 
             if let reply = message.reply {
                 ReplyQuote(reply: reply, own: own)
+                    .layoutValue(key: BubblePartKey.self, value: .fill)
             }
 
             if let attachment = message.attachment {
@@ -139,20 +210,62 @@ struct MessageRow: View {
                     .layoutValue(key: BubblePartKey.self, value: textCanShareLine ? .inlineText : .content)
             }
 
-            footer
+            footer(tint: foreground.opacity(0.7))
                 .layoutValue(key: BubblePartKey.self, value: .footer)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(bubbleShape.fill(own ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color(.secondarySystemBackground))))
+        .padding(.top, 7)
+        .padding(.bottom, 6)
+        .background(bubbleShape.fill(bubbleFill))
         .contentShape(bubbleShape)
-        .opacity(message.delivery == .sending ? 0.75 : 1)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .contentShape(.contextMenuPreview, bubbleShape)
     }
 
-    private var footer: some View {
-        HStack(spacing: 4) {
+    private var mediaBubble: some View {
+        AttachmentContent(
+            message: message,
+            kind: message.attachment?.kind ?? .image,
+            own: own,
+            clipShape: AnyShape(Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, inset: 3))
+        ) {
+            actions.open(message)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            footer(tint: .white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.45), in: .capsule)
+                .padding(8)
+                .allowsHitTesting(false)
+        }
+        .padding(3)
+        .background(bubbleShape.fill(bubbleFill))
+        .contentShape(bubbleShape)
+        .contentShape(.contextMenuPreview, bubbleShape)
+    }
+
+    private var jumboEmoji: some View {
+        VStack(alignment: own ? .trailing : .leading, spacing: 2) {
+            if isGroup && !own && isFirstInRun {
+                Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.fallbackColor(for: message.sender))
+                    .lineLimit(1)
+            }
+            Text(message.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(.system(size: 48))
+            footer(tint: .secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(.systemGray5), in: .capsule)
+        }
+        .padding(.horizontal, 2)
+        .contentShape(.rect(cornerRadius: 12))
+        .contentShape(.contextMenuPreview, .rect(cornerRadius: 12))
+    }
+
+    private func footer(tint: Color) -> some View {
+        HStack(spacing: 3) {
             if message.edited {
                 Text("изм.")
             }
@@ -168,18 +281,26 @@ struct MessageRow: View {
                 }
             }
         }
-        .font(.caption2)
-        .foregroundStyle(foreground.opacity(0.7))
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(tint)
         .fixedSize()
     }
 
     private var accessibilityText: String {
         var parts: [String] = []
         parts.append(own ? "Вы" : message.sender)
+        if let from = message.forwardedFrom { parts.append("переслано от \(from)") }
         if let kind = message.attachment?.kind { parts.append(kind.label) }
         if !message.text.isEmpty { parts.append(message.text) }
         parts.append(Formatters.time(message.date))
-        if own { parts.append(message.read ? "прочитано" : "доставлено") }
+        if message.edited { parts.append("изменено") }
+        if own {
+            switch message.delivery {
+            case .sending: parts.append("отправляется")
+            case .failed: parts.append("не отправлено")
+            case .sent: parts.append(message.read ? "прочитано" : "доставлено")
+            }
+        }
         return parts.joined(separator: ", ")
     }
 
@@ -225,27 +346,36 @@ struct MessageRow: View {
 
     // MARK: Свайп влево — ответить
 
-    private var swipeToReply: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { value in
-                guard !message.isPending,
-                      abs(value.translation.width) > abs(value.translation.height) * 1.5,
-                      value.translation.width < 0
-                else { return }
-                dragOffset = max(-80, value.translation.width)
-                if dragOffset <= -60, !replyTriggered { replyTriggered = true }
-            }
-            .onEnded { _ in
-                if replyTriggered { actions.reply(message) }
-                replyTriggered = false
-                withAnimation(.snappy) { dragOffset = 0 }
-            }
+    private func swipeChanged(_ translation: CGFloat) {
+        // Дальше порога тянется туже — как резинка.
+        let pull = -translation
+        let eased = pull <= Self.replyThreshold ? pull : Self.replyThreshold + (pull - Self.replyThreshold) * 0.3
+        dragOffset = -min(eased, Self.replyThreshold + 24)
+        let reached = pull >= Self.replyThreshold
+        if reached != replyTriggered { replyTriggered = reached }
     }
+
+    private func swipeEnded(_ translation: CGFloat) {
+        if replyTriggered { actions.reply(message) }
+        replyTriggered = false
+        withAnimation(.snappy) { dragOffset = 0 }
+    }
+}
+
+extension VerticalAlignment {
+    /// Низ пузыря в строке ленты (без реакций и строки ошибки под ним).
+    private enum BubbleBottom: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[.bottom] }
+    }
+
+    static let bubbleBottom = VerticalAlignment(BubbleBottom.self)
 }
 
 // MARK: - Раскладка пузыря
 
-enum BubblePart { case content, inlineText, footer }
+/// Роль части пузыря в раскладке: обычный блок, текст, рядом с которым
+/// может встать время, блок во всю ширину пузыря (цитата ответа), время.
+enum BubblePart { case content, inlineText, fill, footer }
 
 struct BubblePartKey: LayoutValueKey {
     static let defaultValue = BubblePart.content
@@ -254,6 +384,7 @@ struct BubblePartKey: LayoutValueKey {
 /// Пузырь по размеру содержимого: ширина — по самой длинной строке, а не
 /// на весь экран. Время (последний элемент, `.footer`) встаёт справа в одну
 /// строку с коротким текстом, а если не помещается — отдельной строкой.
+/// Части `.fill` (цитата ответа) растягиваются на итоговую ширину пузыря.
 struct BubbleLayout: Layout {
     var spacing: CGFloat = 5
     var inlineGap: CGFloat = 10
@@ -296,7 +427,14 @@ struct BubbleLayout: Layout {
         let limit = proposal.width.map { max($0, 0) } ?? .infinity
         let fit = ProposedViewSize(width: limit.isFinite ? limit : nil, height: nil)
         let body = subviews.dropLast()
-        var sizes = body.map { $0.sizeThatFits(fit) }
+        var sizes = body.map { subview -> CGSize in
+            guard subview[BubblePartKey.self] == .fill else { return subview.sizeThatFits(fit) }
+            // Растягиваемая часть не должна сама раздувать пузырь до края:
+            // меряем по собственной ширине, не шире доступной.
+            let ideal = subview.sizeThatFits(.unspecified)
+            let width = min(ideal.width, limit)
+            return subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        }
         let footerSize = footer.sizeThatFits(.unspecified)
 
         // Время в строку с текстом, если текст однострочный и место есть.
@@ -335,6 +473,11 @@ struct BubbleLayout: Layout {
             footerFrame = CGRect(x: width - footerSize.width, y: y, width: footerSize.width, height: footerSize.height)
             y += footerSize.height
         }
+        // Высота не меняется: ширина растягиваемой части либо её собственная
+        // (≤ ширины пузыря, текст не переносится иначе), либо уже вся доступная.
+        for (index, subview) in body.enumerated() where subview[BubblePartKey.self] == .fill {
+            frames[index].size.width = min(width, limit)
+        }
         frames.append(footerFrame)
         return Plan(size: CGSize(width: min(width, limit), height: y), frames: frames)
     }
@@ -362,9 +505,11 @@ struct ReplyQuote: View {
             }
         }
         .foregroundStyle(own ? Color.white : Color.primary)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
-        .background((own ? Color.white : Color.accentColor).opacity(0.14), in: .rect(cornerRadius: 10))
+        .padding(.vertical, 5)
+        .padding(.leading, 6)
+        .padding(.trailing, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background((own ? Color.white : Color.accentColor).opacity(0.14), in: .rect(cornerRadius: 8))
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -408,6 +553,7 @@ struct AttachmentContent: View {
     var message: Message
     var kind: AttachmentKind
     var own: Bool
+    var clipShape = AnyShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     var onOpen: () -> Void
 
     @State private var image: UIImage?
@@ -445,7 +591,7 @@ struct AttachmentContent: View {
                     }
                 }
                 .frame(maxWidth: 260, maxHeight: 340)
-                .clipShape(.rect(cornerRadius: 14))
+                .clipShape(clipShape)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(kind == .video ? "Видео, открыть" : "Фото, открыть")
