@@ -1,0 +1,114 @@
+import Testing
+import Foundation
+@testable import Kilin
+
+@MainActor
+@Suite("Модели сервера")
+struct ModelDecodingTests {
+    @Test func decodesChatSummaryWithDefaults() throws {
+        let json = """
+        {"chats":[{"id":"dm:a:b","name":"alice","online":true,"lastSeenAt":null,
+        "avatar":null,"emoji":"🦊","color":null,"gradient":3,"membersCount":2,"muted":false,
+        "typing":["alice"],"lastMessage":{"text":"привет","timestamp":1790000000000,"isOwn":false,
+        "read":false,"attachment":null},"unread":2,"stranger":true,"memberSince":1780000000000}]}
+        """
+        let response = try JSONDecoder().decode(ChatsResponse.self, from: Data(json.utf8))
+        let chat = try #require(response.chats.first)
+        #expect(chat.kind == .dm) // старые записи без kind — личные чаты
+        #expect(chat.style.emoji == "🦊")
+        #expect(chat.style.gradient == 3)
+        #expect(chat.unread == 2)
+        #expect(chat.stranger)
+        #expect(chat.lastMessage?.text == "привет")
+    }
+
+    @Test func decodesMessageWithAttachmentAndReply() throws {
+        let json = """
+        {"messages":[{"id":"m1","text":"**жирный**","timestamp":1790000000000,"sender":"bob",
+        "senderAvatar":null,"senderEmoji":null,"senderColor":"#2563eb","senderGradient":null,
+        "isOwn":true,"read":true,"reactions":[{"emoji":"👍","count":2,"mine":true}],
+        "reply":{"id":"m0","sender":"alice","text":"Фото","attachment":"image"},
+        "attachment":{"kind":"audio","name":"voice.m4a","url":"/api/chats/dm%3Aa%3Ab/messages/m1/media"},
+        "edited":true,"forwardedFrom":"carol"}],"typing":[],"total":10}
+        """
+        let response = try JSONDecoder().decode(MessagesResponse.self, from: Data(json.utf8))
+        let message = try #require(response.messages.first)
+        #expect(message.attachment?.kind == .audio)
+        #expect(message.reply?.attachment == .image)
+        #expect(message.reactions.first?.mine == true)
+        #expect(message.edited)
+        #expect(message.forwardedFrom == "carol")
+        #expect(message.delivery == .sent)
+        #expect(response.total == 10)
+    }
+
+    @Test func decodesCallPollAndIceServers() throws {
+        let poll = try JSONDecoder().decode(CallPoll.self, from: Data("""
+        {"call":{"id":"c1","chatId":"dm:a:b","status":"ringing","role":"to","rev":0,"endedBy":null,
+        "lost":false,"offer":{"type":"offer","sdp":"v=0"},"answer":null},
+        "ice":[{"candidate":"candidate:1 1 udp 1 1.2.3.4 5 typ host","sdpMid":"0","sdpMLineIndex":0}]}
+        """.utf8))
+        #expect(poll.call?.isCaller == false)
+        #expect(poll.call?.offer?.sdp == "v=0")
+        #expect(poll.ice.count == 1)
+
+        let servers = try JSONDecoder().decode(IceServersResponse.self, from: Data("""
+        {"iceServers":[{"urls":"stun:stun.l.google.com:19302"},
+        {"urls":["turn:a:3478","turns:a:443"],"username":"u","credential":"p"}]}
+        """.utf8))
+        #expect(servers.iceServers[0].urls == ["stun:stun.l.google.com:19302"])
+        #expect(servers.iceServers[1].urls.count == 2)
+    }
+}
+
+@MainActor
+@Suite("Вспомогательное")
+struct HelperTests {
+    @Test func encodesChatIdSegments() {
+        #expect(APIClient.segment("dm:abc:def") == "dm%3Aabc%3Adef")
+        #expect(APIClient.segment("grp:12ab") == "grp%3A12ab")
+    }
+
+    @Test func dataURLRoundTrip() throws {
+        let data = Data([1, 2, 3, 4, 5])
+        let url = DataURL.make(mime: "image/jpeg", data: data)
+        #expect(url.hasPrefix("data:image/jpeg;base64,"))
+        #expect(DataURL.decode(url) == data)
+        #expect(DataURL.length(mime: "image/jpeg", byteCount: data.count) == url.count)
+    }
+
+    @Test func avatarBackgroundPrefersGradient() {
+        let style = AvatarStyle(avatar: nil, emoji: "😀", color: "#dc2626", gradient: 1)
+        #expect(Palette.background(for: style) != nil)
+        #expect(Palette.gradient(99) == nil)
+    }
+
+    @Test func russianPlurals() {
+        #expect(Formatters.members(1) == "1 участник")
+        #expect(Formatters.members(3) == "3 участника")
+        #expect(Formatters.members(11) == "11 участников")
+        #expect(Formatters.members(22) == "22 участника")
+    }
+
+    @Test func markdownBlocksSplitCode() {
+        let blocks = MarkdownText.blocks("текст\n```swift\nlet x = 1\n```\nещё")
+        #expect(blocks.count == 3)
+        if case .code(let code) = blocks[1] { #expect(code == "let x = 1") } else { Issue.record("ожидался блок кода") }
+    }
+
+    @MainActor
+    @Test func dayGroupingMakesRuns() throws {
+        let json = """
+        [{"id":"1","text":"a","timestamp":1790000000000,"sender":"x","isOwn":false},
+         {"id":"2","text":"b","timestamp":1790000060000,"sender":"x","isOwn":false},
+         {"id":"3","text":"c","timestamp":1790000120000,"sender":"me","isOwn":true}]
+        """
+        let messages = try JSONDecoder().decode([Message].self, from: Data(json.utf8))
+        let sections = ChatView.sections(messages)
+        let rows = sections.flatMap(\.rows)
+        #expect(rows.count == 3)
+        #expect(rows[0].first && !rows[0].last)
+        #expect(!rows[1].first && rows[1].last)
+        #expect(rows[2].first && rows[2].last)
+    }
+}

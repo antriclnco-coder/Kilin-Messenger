@@ -29,6 +29,11 @@ npm run lint    # ESLint
 - `src/components/illustrations.tsx` — иллюстрации пустых состояний.
 - `bot/bot.mjs` — Telegram-бот поддержки.
 - `skills/` — правила дизайна; их читают при любой работе с интерфейсом.
+- `ios-app/` — нативное iOS-приложение (Swift, SwiftUI, Liquid Glass).
+  Открывается в Xcode: `ios-app/Kilin.xcodeproj`, инструкция — `ios-app/README.md`.
+- `src/lib/apns.ts` — push для iOS (APNs, HTTP/2 + ключ .p8), в том числе
+  VoIP-push для входящих звонков.
+- `src/lib/moderation.ts` — блокировки и жалобы (`/api/block`, `/api/report`).
 
 ## Переменные окружения
 
@@ -38,6 +43,7 @@ npm run lint    # ESLint
 | `BOT_TOKEN`, `BOT_ADMIN_ID`, `BOT_SECRET` | бот поддержки; `start.sh` кладёт их в `.env` |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | push-уведомления (без них ключи создаются в `.data/`) |
 | `METERED_*`, `CLOUDFLARE_TURN_*` или `TURN_*` | TURN-сервер для звонков через мобильные сети (`src/lib/turn.ts`) |
+| `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` | push в iOS-приложение (ключ .p8 из Apple Developer); без них iOS-push выключен |
 
 Секреты в репозиторий не коммитятся: только `.env` на сервере или
 переменные окружения на хостинге.

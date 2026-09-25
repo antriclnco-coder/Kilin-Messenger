@@ -1,0 +1,213 @@
+import SwiftUI
+
+/// Новый чат: поиск людей по имени или создание группы.
+struct NewChatView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var query = ""
+    @State private var results: [UserSearchResult] = []
+    @State private var searching = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        CreateGroupView { chatId in
+                            dismiss()
+                            app.openChat(chatId)
+                        }
+                    } label: {
+                        Label("Создать группу", systemImage: "person.3")
+                    }
+                }
+
+                if query.count >= 2 {
+                    Section("Люди") {
+                        if searching && results.isEmpty {
+                            ProgressView()
+                        } else if results.isEmpty {
+                            Text(error ?? "Никого не нашли")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(results) { user in
+                            Button {
+                                dismiss()
+                                Task { await app.startChat(with: user.username) }
+                            } label: {
+                                UserRow(user: user)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Новый чат")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Имя пользователя")
+            .textInputAutocapitalization(.never)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .task(id: query) { await search() }
+        }
+    }
+
+    private func search() async {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        guard text.count >= 2 else {
+            results = []
+            return
+        }
+        searching = true
+        defer { searching = false }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        do {
+            results = try await app.api.searchUsers(text)
+            error = nil
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct UserRow: View {
+    var user: UserSearchResult
+    var selected: Bool? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AvatarView(name: user.displayName, style: user.style, size: 42, online: user.online)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(user.displayName).font(.body.weight(.medium))
+                    if user.username == SupportAccount.username { VerifiedBadge() }
+                }
+                Text("@\(user.username)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let selected {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct CreateGroupView: View {
+    var onCreated: (String) -> Void
+    /// Для добавления в существующую группу — только выбор людей.
+    var existingMembers: Set<String> = []
+    var addMode = false
+
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title = ""
+    @State private var query = ""
+    @State private var results: [UserSearchResult] = []
+    @State private var selected: [UserSearchResult] = []
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if !addMode {
+                Section {
+                    TextField("Название группы", text: $title)
+                        .onChange(of: title) { _, new in
+                            if new.count > Palette.maxGroupTitle { title = String(new.prefix(Palette.maxGroupTitle)) }
+                        }
+                } footer: {
+                    Text("До 50 участников. Название можно поменять потом.")
+                }
+            }
+
+            if !selected.isEmpty {
+                Section("Выбрано: \(selected.count)") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(selected) { user in
+                                Button {
+                                    selected.removeAll { $0.username == user.username }
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        AvatarView(name: user.displayName, style: user.style, size: 44)
+                                        Text(user.displayName).font(.caption2).lineLimit(1)
+                                    }
+                                    .frame(width: 60)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section("Участники") {
+                TextField("Найти по имени", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                ForEach(results.filter { !existingMembers.contains($0.username) }) { user in
+                    let isSelected = selected.contains { $0.username == user.username }
+                    Button {
+                        if isSelected {
+                            selected.removeAll { $0.username == user.username }
+                        } else {
+                            selected.append(user)
+                        }
+                    } label: {
+                        UserRow(user: user, selected: isSelected)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let error {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+        }
+        .navigationTitle(addMode ? "Добавить участников" : "Новая группа")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(addMode ? "Добавить" : "Создать") { Task { await submit() } }
+                    .disabled(busy || (addMode ? selected.isEmpty : title.trimmingCharacters(in: .whitespaces).isEmpty))
+            }
+        }
+        .task(id: query) {
+            let text = query.trimmingCharacters(in: .whitespaces)
+            guard text.count >= 2 else { results = []; return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            results = (try? await app.api.searchUsers(text)) ?? []
+        }
+    }
+
+    private func submit() async {
+        busy = true
+        defer { busy = false }
+        if addMode {
+            onCreated(selected.map(\.username).joined(separator: ","))
+            dismiss()
+            return
+        }
+        do {
+            let chatId = try await app.api.createGroup(title: title.trimmingCharacters(in: .whitespaces), members: selected.map(\.username))
+            await app.chatList.refresh()
+            onCreated(chatId)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

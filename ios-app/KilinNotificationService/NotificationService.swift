@@ -1,0 +1,90 @@
+import UserNotifications
+import Intents
+import UIKit
+
+/// Расширение уведомлений: превращает push о сообщении в communication
+/// notification — с аватаркой отправителя и названием группы, как в iMessage.
+/// Аватарки берёт из кэша чатов, который приложение кладёт в группу приложений.
+final class NotificationService: UNNotificationServiceExtension {
+    private var contentHandler: ((UNNotificationContent) -> Void)?
+    private var bestAttempt: UNMutableNotificationContent?
+
+    override func didReceive(
+        _ request: UNNotificationRequest,
+        withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
+    ) {
+        self.contentHandler = contentHandler
+        guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
+            contentHandler(request.content)
+            return
+        }
+        bestAttempt = content
+
+        let info = content.userInfo
+        guard let chatId = info["chatId"] as? String, !chatId.isEmpty else {
+            contentHandler(content)
+            return
+        }
+        content.threadIdentifier = chatId
+
+        let senderName = (info["sender"] as? String) ?? content.title.replacingOccurrences(of: "@", with: "")
+        let groupName = info["group"] as? String
+        let chat = cachedChats()?.first { $0.id == chatId }
+
+        let senderImage: INImage? = {
+            // В личном чате аватар чата — это аватар собеседника.
+            if let chat, chat.kind == .dm, let dataURL = chat.avatar, let data = DataURL.decode(dataURL) {
+                return INImage(imageData: data)
+            }
+            return nil
+        }()
+
+        let sender = INPerson(
+            personHandle: INPersonHandle(value: senderName, type: .unknown),
+            nameComponents: nil,
+            displayName: senderName == SupportAccount.username ? SupportAccount.displayName : senderName,
+            image: senderImage,
+            contactIdentifier: nil,
+            customIdentifier: senderName
+        )
+
+        let intent = INSendMessageIntent(
+            recipients: nil,
+            outgoingMessageType: .outgoingMessageText,
+            content: content.body,
+            speakableGroupName: groupName.map { INSpeakableString(spokenPhrase: $0) },
+            conversationIdentifier: chatId,
+            serviceName: "Kilin",
+            sender: sender,
+            attachments: nil
+        )
+        if groupName != nil, let chat, let dataURL = chat.avatar, let data = DataURL.decode(dataURL) {
+            intent.setImage(INImage(imageData: data), forParameterNamed: \.speakableGroupName)
+        }
+
+        let interaction = INInteraction(intent: intent, response: nil)
+        interaction.direction = .incoming
+        interaction.donate { _ in
+            do {
+                let updated = try content.updating(from: intent)
+                contentHandler(updated)
+            } catch {
+                contentHandler(content)
+            }
+        }
+    }
+
+    override func serviceExtensionTimeWillExpire() {
+        if let contentHandler, let bestAttempt {
+            contentHandler(bestAttempt)
+        }
+    }
+
+    private func cachedChats() -> [ChatSummary]? {
+        let url = AppConfig.sharedContainer
+            .appendingPathComponent("Cache", isDirectory: true)
+            .appendingPathComponent("chats.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([ChatSummary].self, from: data)
+    }
+}

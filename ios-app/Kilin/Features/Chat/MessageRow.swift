@@ -1,0 +1,364 @@
+import SwiftUI
+import UIKit
+
+struct MessageActions {
+    var reply: (Message) -> Void
+    var react: (String, Message) -> Void
+    var edit: (Message) -> Void
+    var delete: (Message) -> Void
+    var forward: (Message) -> Void
+    var report: (Message) -> Void
+    var open: (Message) -> Void
+    var retry: (Message) -> Void
+    var discard: (Message) -> Void
+    var openProfile: (String) -> Void
+}
+
+/// Сообщение в ленте: пузырь (контент, без стекла), реакции, свайп «ответить».
+struct MessageRow: View {
+    var message: Message
+    var isGroup: Bool
+    var isFirstInRun: Bool
+    var isLastInRun: Bool
+    var actions: MessageActions
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var replyTriggered = false
+    @State private var heartBurst = 0
+
+    private var own: Bool { message.isOwn }
+    private var showAvatar: Bool { isGroup && !own }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            if own { Spacer(minLength: 48) }
+
+            if showAvatar {
+                Group {
+                    if isLastInRun {
+                        Button {
+                            actions.openProfile(message.sender)
+                        } label: {
+                            AvatarView(name: message.sender, style: message.senderStyle, size: 30)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 30, height: 30)
+            }
+
+            VStack(alignment: own ? .trailing : .leading, spacing: 3) {
+                bubble
+                    .contextMenu { menu }
+                    .onTapGesture(count: 2) {
+                        guard !message.isPending else { return }
+                        heartBurst += 1
+                        actions.react("❤️", message)
+                    }
+                    .sensoryFeedback(.impact(weight: .light), trigger: heartBurst)
+
+                if !message.reactions.isEmpty {
+                    ReactionsRow(reactions: message.reactions) { emoji in
+                        actions.react(emoji, message)
+                    }
+                }
+
+                if case .failed(let reason) = message.delivery {
+                    HStack(spacing: 10) {
+                        Text(reason).font(.caption2).foregroundStyle(.red).lineLimit(1)
+                        Button("Повторить") { actions.retry(message) }.font(.caption2.weight(.semibold))
+                        Button("Удалить", role: .destructive) { actions.discard(message) }.font(.caption2)
+                    }
+                }
+            }
+
+            if !own { Spacer(minLength: 48) }
+        }
+        .padding(.top, isFirstInRun ? 8 : 2)
+        .offset(x: dragOffset)
+        .overlay(alignment: .trailing) {
+            if dragOffset < -12 {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .foregroundStyle(.secondary)
+                    .opacity(min(1, Double(-dragOffset) / 60))
+                    .padding(.trailing, 4)
+            }
+        }
+        .simultaneousGesture(swipeToReply)
+        .sensoryFeedback(.impact(weight: .medium), trigger: replyTriggered) { _, new in new }
+    }
+
+    // MARK: Пузырь
+
+    private var bubbleShape: UnevenRoundedRectangle {
+        let big: CGFloat = 20, small: CGFloat = 6
+        return UnevenRoundedRectangle(
+            topLeadingRadius: !own && !isFirstInRun ? small : big,
+            bottomLeadingRadius: !own && !isLastInRun ? small : (own ? big : small + 2),
+            bottomTrailingRadius: own && !isLastInRun ? small : (own ? small + 2 : big),
+            topTrailingRadius: own && !isFirstInRun ? small : big,
+            style: .continuous
+        )
+    }
+
+    private var foreground: Color { own ? .white : .primary }
+
+    private var bubble: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if isGroup && !own && isFirstInRun {
+                Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.fallbackColor(for: message.sender))
+            }
+
+            if let from = message.forwardedFrom {
+                Label("Переслано от @\(from)", systemImage: "arrowshape.turn.up.right")
+                    .font(.caption)
+                    .foregroundStyle(foreground.opacity(0.75))
+            }
+
+            if let reply = message.reply {
+                ReplyQuote(reply: reply, own: own)
+            }
+
+            if let attachment = message.attachment {
+                AttachmentContent(message: message, kind: attachment.kind, own: own) {
+                    actions.open(message)
+                }
+            }
+
+            if !message.text.isEmpty {
+                MarkdownText(text: message.text, foreground: foreground)
+            }
+
+            footer
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(bubbleShape.fill(own ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color(.secondarySystemBackground))))
+        .contentShape(bubbleShape)
+        .opacity(message.delivery == .sending ? 0.75 : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 4) {
+            if message.edited {
+                Text("изм.")
+            }
+            Text(Formatters.time(message.date))
+            if own {
+                switch message.delivery {
+                case .sending:
+                    Image(systemName: "clock")
+                case .failed:
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                case .sent:
+                    ReadTicks(read: message.read)
+                }
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(foreground.opacity(0.7))
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var accessibilityText: String {
+        var parts: [String] = []
+        parts.append(own ? "Вы" : message.sender)
+        if let kind = message.attachment?.kind { parts.append(kind.label) }
+        if !message.text.isEmpty { parts.append(message.text) }
+        parts.append(Formatters.time(message.date))
+        if own { parts.append(message.read ? "прочитано" : "доставлено") }
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: Меню
+
+    @ViewBuilder
+    private var menu: some View {
+        if message.isPending {
+            if case .failed = message.delivery {
+                Button("Повторить", systemImage: "arrow.clockwise") { actions.retry(message) }
+            }
+            Button("Удалить", systemImage: "trash", role: .destructive) { actions.discard(message) }
+        } else {
+            ControlGroup {
+                ForEach(Palette.reactions.prefix(4), id: \.self) { emoji in
+                    Button(emoji) { actions.react(emoji, message) }
+                }
+            }
+            .controlGroupStyle(.compactMenu)
+            Menu("Другие реакции", systemImage: "face.smiling") {
+                ForEach(Palette.reactions.dropFirst(4), id: \.self) { emoji in
+                    Button(emoji) { actions.react(emoji, message) }
+                }
+            }
+            Divider()
+            Button("Ответить", systemImage: "arrowshape.turn.up.left") { actions.reply(message) }
+            if !message.text.isEmpty {
+                Button("Копировать", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = message.text
+                }
+            }
+            Button("Переслать", systemImage: "arrowshape.turn.up.right") { actions.forward(message) }
+            if own {
+                if !message.text.isEmpty || message.attachment != nil {
+                    Button("Изменить", systemImage: "pencil") { actions.edit(message) }
+                }
+                Button("Удалить", systemImage: "trash", role: .destructive) { actions.delete(message) }
+            } else {
+                Button("Пожаловаться", systemImage: "exclamationmark.bubble", role: .destructive) { actions.report(message) }
+            }
+        }
+    }
+
+    // MARK: Свайп влево — ответить
+
+    private var swipeToReply: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard !message.isPending,
+                      abs(value.translation.width) > abs(value.translation.height) * 1.5,
+                      value.translation.width < 0
+                else { return }
+                dragOffset = max(-80, value.translation.width)
+                if dragOffset <= -60, !replyTriggered { replyTriggered = true }
+            }
+            .onEnded { _ in
+                if replyTriggered { actions.reply(message) }
+                replyTriggered = false
+                withAnimation(.snappy) { dragOffset = 0 }
+            }
+    }
+}
+
+struct ReplyQuote: View {
+    var reply: ReplyPreview
+    var own: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(own ? Color.white : Color.accentColor)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(reply.sender == SupportAccount.username ? SupportAccount.displayName : reply.sender)
+                    .font(.caption.weight(.semibold))
+                HStack(spacing: 4) {
+                    if let kind = reply.attachment { Image(systemName: kind.symbol) }
+                    Text(reply.text.isEmpty ? (reply.attachment?.label ?? "") : reply.text)
+                        .lineLimit(2)
+                }
+                .font(.caption)
+                .opacity(0.8)
+            }
+        }
+        .foregroundStyle(own ? Color.white : Color.primary)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background((own ? Color.white : Color.accentColor).opacity(0.14), in: .rect(cornerRadius: 10))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct ReactionsRow: View {
+    var reactions: [ReactionSummary]
+    var onTap: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(reactions, id: \.emoji) { reaction in
+                Button {
+                    onTap(reaction.emoji)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(reaction.emoji)
+                        if reaction.count > 1 {
+                            Text("\(reaction.count)").font(.caption.monospacedDigit())
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        reaction.mine ? Color.accentColor.opacity(0.22) : Color(.tertiarySystemFill),
+                        in: .capsule
+                    )
+                    .overlay(Capsule().stroke(reaction.mine ? Color.accentColor : .clear, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(reaction.emoji), \(reaction.count)")
+                .accessibilityAddTraits(reaction.mine ? .isSelected : [])
+            }
+        }
+        .transition(.scale.combined(with: .opacity))
+    }
+}
+
+// MARK: - Вложения в пузыре
+
+struct AttachmentContent: View {
+    var message: Message
+    var kind: AttachmentKind
+    var own: Bool
+    var onOpen: () -> Void
+
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        switch kind {
+        case .audio:
+            VoiceMessageView(message: message, own: own)
+        case .image, .video:
+            Button(action: onOpen) {
+                ZStack {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .aspectRatio(image.size, contentMode: .fit)
+                    } else {
+                        Rectangle()
+                            .fill(Color(.tertiarySystemFill))
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay {
+                                if failed {
+                                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
+                                } else {
+                                    ProgressView()
+                                }
+                            }
+                    }
+                    if kind == .video {
+                        Image(systemName: "play.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .frame(width: 52, height: 52)
+                            .glassEffect(.clear.interactive(), in: .circle)
+                    }
+                }
+                .frame(maxWidth: 260, maxHeight: 340)
+                .clipShape(.rect(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(kind == .video ? "Видео, открыть" : "Фото, открыть")
+            .task(id: message.id) { await load() }
+        }
+    }
+
+    private func load() async {
+        if kind == .image {
+            if let local = message.localAttachmentURL {
+                image = MediaStore.downsample(url: local, maxPixel: 1200)
+            } else {
+                image = await MediaStore.shared.image(for: message)
+            }
+        } else {
+            image = await MediaStore.shared.videoPoster(for: message)
+        }
+        failed = image == nil
+    }
+}
