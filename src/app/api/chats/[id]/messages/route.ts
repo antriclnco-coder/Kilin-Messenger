@@ -13,12 +13,17 @@ export async function GET(request: Request, ctx: Ctx) {
   await touchLastSeen(user.id);
 
   const { id } = await ctx.params;
-  const markRead = new URL(request.url).searchParams.get("read") === "1";
+  const params = new URL(request.url).searchParams;
+  const markRead = params.get("read") === "1";
+  // limit — только последние N сообщений (iOS-клиент не тянет всю историю).
+  const limit = Number(params.get("limit"));
   const result = await getChatMessages(id, user.id, markRead);
   if (!result) {
     return Response.json({ error: "Чат не найден" }, { status: 404 });
   }
-  return Response.json({ messages: result.messages, typing: result.typing });
+  const messages =
+    Number.isInteger(limit) && limit > 0 ? result.messages.slice(-limit) : result.messages;
+  return Response.json({ messages, typing: result.typing, total: result.messages.length });
 }
 
 export async function POST(request: Request, ctx: Ctx) {
@@ -56,6 +61,7 @@ export async function POST(request: Request, ctx: Ctx) {
             ? "📷 Фото"
             : body.text?.trim() || "(пусто)";
     const senderName = user.username ? `@${user.username}` : "Новое сообщение";
+    const group = result.groupTitle;
     void Promise.all(
       result.recipients
         .filter((recipient) => !recipient.muted)
@@ -65,6 +71,9 @@ export async function POST(request: Request, ctx: Ctx) {
             body: preview,
             chatId: id,
             tag: `kilin-${id}`,
+            messageId: result.messageId,
+            sender: user.username ?? undefined,
+            group,
           }),
         ),
     ).catch(() => {
@@ -95,5 +104,5 @@ export async function POST(request: Request, ctx: Ctx) {
     );
   }
 
-  return Response.json({ ok: true });
+  return Response.json({ ok: true, id: result.messageId });
 }

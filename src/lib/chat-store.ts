@@ -9,6 +9,7 @@ import {
 } from "./palette";
 import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
 import { SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
+import { blockReason } from "./moderation";
 
 export const MAX_MESSAGE_LENGTH = 1000;
 const ONLINE_WINDOW_MS = 60_000; // «в сети», если активен за последнюю минуту
@@ -429,6 +430,8 @@ export const sendMessage = transaction(async function sendMessage(
 ): Promise<
   | {
       ok: true;
+      messageId: string;
+      groupTitle: string | null;
       supportChat: boolean;
       recipients: { id: string; username: string | null; muted: boolean }[];
     }
@@ -450,14 +453,22 @@ export const sendMessage = transaction(async function sendMessage(
     return { ok: false, reason: "Чат не найден" };
   }
 
+  // Личка с заблокированным: ни туда, ни обратно.
+  if (chat.kind === "dm") {
+    const other = chat.members.find((id) => id !== senderId);
+    const blocked = other ? blockReason(db, senderId, other) : null;
+    if (blocked) return { ok: false, reason: blocked };
+  }
+
   // Ответ-оригинал должен существовать в этом же чате; иначе просто игнорируем.
   const validReply =
     replyTo && db.messages.some((m) => m.id === replyTo && m.chatId === chatId)
       ? replyTo
       : undefined;
 
+  const messageId = randomBytes(10).toString("hex");
   db.messages.push({
-    id: randomBytes(10).toString("hex"),
+    id: messageId,
     chatId,
     senderId,
     text: trimmed,
@@ -471,6 +482,8 @@ export const sendMessage = transaction(async function sendMessage(
   await saveDb(db);
   return {
     ok: true,
+    messageId,
+    groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
     // Пользователь написал в поддержку — админа надо уведомить в телеграме.
     supportChat: chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID,
     // Остальные участники — им уходим в web push. muted — персональный мьют чата.
