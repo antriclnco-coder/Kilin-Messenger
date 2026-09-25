@@ -9,6 +9,9 @@ struct ComposerView: View {
     @Bindable var store: ChatStore
     var isGroup: Bool
 
+    @Environment(ThemeStore.self) private var themes
+    private var accent: Color { themes.current.accentColor }
+
     @State private var recorder = VoiceRecorder()
     @State private var smartReplies = SmartReplyModel()
     @State private var photoItem: PhotosPickerItem?
@@ -150,7 +153,7 @@ struct ComposerView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
+            .glassEffect(.regular.tint(accent).interactive(), in: .circle)
             .glassEffectID("action", in: glass)
             // При редактировании кнопка видна и с пустым полем — но пустым
             // сообщение не сохранить, пусть это будет видно.
@@ -197,7 +200,7 @@ struct ComposerView: View {
                 .symbolEffect(.pulse, options: .repeating, isActive: true)
             Text(Formatters.duration(recorder.duration))
                 .font(.body.monospacedDigit())
-            WaveformBars(levels: recorder.levels, progress: 1, tint: .accentColor)
+            WaveformBars(levels: recorder.levels, progress: 1, tint: accent)
                 .frame(height: 24)
         }
         .padding(.horizontal, 16)
@@ -216,7 +219,7 @@ struct ComposerView: View {
                 .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
+        .glassEffect(.regular.tint(accent).interactive(), in: .circle)
         .glassEffectID("action", in: glass)
         .accessibilityLabel("Отправить голосовое")
     }
@@ -245,9 +248,9 @@ struct ComposerView: View {
 
     private func contextLine(icon: String, title: String, text: String, onClose: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(Color.accentColor)
+            Image(systemName: icon).foregroundStyle(accent)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(accent)
                 Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()

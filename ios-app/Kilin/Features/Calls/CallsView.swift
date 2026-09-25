@@ -94,7 +94,7 @@ private struct CallRecordRow: View {
                     .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(.tint)
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("Позвонить \(record.name)")
         }

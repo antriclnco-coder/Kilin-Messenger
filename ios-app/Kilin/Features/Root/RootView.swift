@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @Environment(ThemeStore.self) private var themes
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var onboarding
 
@@ -62,6 +63,10 @@ struct RootView: View {
             }
         }
         .animation(.snappy, value: app.notice)
+        // Светлая/тёмная тема и акцент из «Оформления» — на всё окно,
+        // включая листы и полноэкранные экраны.
+        .preferredColorScheme(themes.appearance.colorScheme)
+        .tint(themes.current.accentColor)
     }
 
     /// Экраны до основного интерфейса: заставка, вход, имя, профиль.

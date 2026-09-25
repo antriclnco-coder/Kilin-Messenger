@@ -5,6 +5,8 @@ import SwiftUI
 struct MarkdownText: View {
     var text: String
     var foreground: Color
+    /// Цвет ссылок; совпадает с цветом текста — ссылки подчёркиваются.
+    var linkTint: Color = .accentColor
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -18,9 +20,9 @@ struct MarkdownText: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(foreground.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                 case .text(let plain):
-                    Text(Self.attributed(plain, underlineLinks: foreground == .white))
+                    Text(Self.attributed(plain, underlineLinks: linkTint == foreground))
                         .foregroundStyle(foreground)
-                        .tint(foreground == .white ? .white : .accentColor)
+                        .tint(linkTint)
                 }
             }
         }
