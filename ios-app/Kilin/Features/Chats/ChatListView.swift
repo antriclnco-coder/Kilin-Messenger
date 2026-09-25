@@ -134,6 +134,7 @@ struct ChatRow: View {
                             .font(.body.weight(.semibold))
                             .lineLimit(1)
                         if chat.isSupport { VerifiedBadge() }
+                        if chat.stranger { StrangerTag() }
                         if chat.muted {
                             Image(systemName: "bell.slash.fill")
                                 .font(.caption2)
@@ -209,6 +210,20 @@ struct ChatRow: View {
         } else {
             Text("Нет сообщений")
         }
+    }
+}
+
+/// Метка «незнакомый» у имени: написал человек, с которым вы раньше
+/// не общались (как в веб-версии).
+struct StrangerTag: View {
+    var body: some View {
+        Text("незнакомый")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Color.primary.opacity(0.07), in: .capsule)
+            .fixedSize()
     }
 }
 
