@@ -135,6 +135,14 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    /// Перемотка текущего голосового: `fraction` — доля от 0 до 1.
+    func seek(to fraction: Double) {
+        guard let player, player.duration > 0 else { return }
+        let clamped = min(max(fraction, 0), 1)
+        player.currentTime = player.duration * clamped
+        progress = clamped
+    }
+
     func cycleRate() {
         rate = rate == 1 ? 1.5 : (rate == 1.5 ? 2 : 1)
         player?.rate = rate
