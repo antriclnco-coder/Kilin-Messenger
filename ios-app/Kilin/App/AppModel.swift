@@ -26,6 +26,8 @@ final class AppModel {
     var selectedTab: MainTab = .chats
     var chatPath: [ChatRoute] = []
     var notice: String?
+    /// Только что выбрал имя — показать шаг «Настройте профиль».
+    var needsProfileSetup = false
 
     let api: APIClient
     let chatList: ChatListStore
@@ -91,7 +93,12 @@ final class AppModel {
     func chooseUsername(_ username: String) async throws {
         try await api.setUsername(username)
         let profile = try await api.myProfile()
+        needsProfileSetup = true
         applyProfile(profile)
+    }
+
+    func finishProfileSetup() {
+        needsProfileSetup = false
     }
 
     private func applyProfile(_ profile: MyProfile) {
@@ -145,6 +152,7 @@ final class AppModel {
         chatList.reset()
         calls.stopWatching()
         me = nil
+        needsProfileSetup = false
         blocked = []
         chatPath = []
         selectedTab = .chats

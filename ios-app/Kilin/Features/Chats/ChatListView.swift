@@ -61,9 +61,14 @@ struct ChatListView: View {
         } else {
             List {
                 ForEach(chats) { chat in
-                    NavigationLink(value: ChatRoute.chat(chat.id)) {
-                        ChatRow(chat: chat)
+                    // Ссылка прозрачная — без системной стрелки справа.
+                    ChatRow(chat: chat, showsDivider: chat.id != chats.last?.id)
+                    .background {
+                        NavigationLink(value: ChatRoute.chat(chat.id)) { EmptyView() }
+                            .opacity(0)
                     }
+                    .listRowInsets(EdgeInsets(top: 0, leading: ChatRow.inset, bottom: 0, trailing: ChatRow.inset))
+                    .listRowSeparator(.hidden)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button {
                             Task { await app.chatList.setMuted(chat.id, !chat.muted) }
@@ -97,60 +102,91 @@ struct ChatListView: View {
                 }
             }
             .listStyle(.plain)
+            .contentMargins(.top, 4, for: .scrollContent)
         }
     }
 }
 
+/// Строка чата. Сетка: аватар 56 pt, отступ 14 pt, справа две строки —
+/// имя и время по одной базовой линии, превью (до двух строк) и счётчик.
+/// Вместо системных линий — тонкий разделитель от начала текста,
+/// который растворяется к правому краю.
 struct ChatRow: View {
     var chat: ChatSummary
+    var showsDivider = true
+
+    static let inset: CGFloat = 16
+    static let avatarSize: CGFloat = 56
+    static let spacing: CGFloat = 14
+
+    @Environment(\.displayScale) private var displayScale
+
+    private var hasUnread: Bool { chat.unread > 0 }
 
     var body: some View {
-        HStack(spacing: 12) {
-            ChatAvatar(chat: chat, size: 54)
+        HStack(alignment: .center, spacing: Self.spacing) {
+            ChatAvatar(chat: chat, size: Self.avatarSize)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    Text(chat.displayName)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if chat.isSupport { VerifiedBadge() }
-                    if chat.muted {
-                        Image(systemName: "bell.slash.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Без звука")
-                    }
-                    Spacer(minLength: 4)
-                    if let last = chat.lastMessage {
-                        if last.isOwn {
-                            ReadTicks(read: last.read)
-                                .foregroundStyle(last.read ? Color.accentColor : .secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(spacing: 4) {
+                        Text(chat.displayName)
+                            .font(.body.weight(.semibold))
+                            .lineLimit(1)
+                        if chat.isSupport { VerifiedBadge() }
+                        if chat.muted {
+                            Image(systemName: "bell.slash.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityLabel("Без звука")
                         }
-                        Text(Formatters.listStamp(Date(timeIntervalSince1970: last.timestamp / 1000)))
-                            .font(.caption)
-                            .foregroundStyle(chat.unread > 0 && !chat.muted ? Color.accentColor : .secondary)
+                    }
+                    .layoutPriority(1)
+
+                    Spacer(minLength: 8)
+
+                    if let last = chat.lastMessage {
+                        HStack(spacing: 3) {
+                            if last.isOwn {
+                                ReadTicks(read: last.read)
+                                    .foregroundStyle(last.read ? Color.accentColor : .secondary)
+                            }
+                            Text(Formatters.listStamp(Date(timeIntervalSince1970: last.timestamp / 1000)))
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(hasUnread && !chat.muted ? Color.accentColor : .secondary)
+                        }
+                        .fixedSize()
                     }
                 }
 
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     preview
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if chat.unread > 0 {
-                        Text(chat.unread > 99 ? "99+" : "\(chat.unread)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(chat.muted ? Color.gray : Color.accentColor, in: .capsule)
-                            .accessibilityLabel("\(chat.unread) непрочитанных")
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    if hasUnread {
+                        UnreadBadge(count: chat.unread, muted: chat.muted)
                     }
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 10)
+        .frame(minHeight: Self.avatarSize + 20)
+        .overlay(alignment: .bottom) {
+            if showsDivider {
+                LinearGradient(
+                    colors: [Color.primary.opacity(0.12), Color.primary.opacity(0)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: 1 / displayScale)
+                .padding(.leading, Self.avatarSize + Self.spacing)
+                .padding(.trailing, -Self.inset)
+                .accessibilityHidden(true)
+            }
+        }
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
 
@@ -159,15 +195,13 @@ struct ChatRow: View {
         if let typing = Formatters.typing(chat.typing, isGroup: chat.kind == .group) {
             TypingLabel(text: typing)
         } else if let last = chat.lastMessage {
-            HStack(spacing: 4) {
-                if last.isOwn && chat.kind != .saved {
-                    Text("Вы:").foregroundStyle(.primary.opacity(0.7))
-                }
-                if let kind = last.attachment {
-                    Image(systemName: kind.symbol)
-                }
-                Text(last.text.isEmpty ? (last.attachment?.label ?? "") : last.text)
-            }
+            // Один Text, чтобы перенос на вторую строку шёл сплошным потоком.
+            let author = last.isOwn && chat.kind != .saved
+                ? Text("Вы: ").foregroundStyle(.primary.opacity(0.75))
+                : Text("")
+            let icon = last.attachment.map { Text("\(Image(systemName: $0.symbol)) ") } ?? Text("")
+            let summary = last.text.isEmpty ? (last.attachment?.label ?? "") : last.text
+            Text("\(author)\(icon)\(summary)")
         } else if chat.isSaved {
             Text("Заметки и пересланное — только для вас")
         } else if chat.stranger {
@@ -175,6 +209,24 @@ struct ChatRow: View {
         } else {
             Text("Нет сообщений")
         }
+    }
+}
+
+/// Счётчик непрочитанных: круг для одной цифры, капсула для больших чисел.
+struct UnreadBadge: View {
+    var count: Int
+    var muted: Bool
+    @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 22
+
+    var body: some View {
+        Text(count > 99 ? "99+" : "\(count)")
+            .font(.caption.weight(.bold).monospacedDigit())
+            .foregroundStyle(muted ? Color.primary : Color.white)
+            .padding(.horizontal, 6)
+            .frame(minWidth: height, minHeight: height)
+            .background(muted ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(Color.accentColor), in: .capsule)
+            .fixedSize()
+            .accessibilityLabel("\(count) непрочитанных")
     }
 }
 

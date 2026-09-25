@@ -16,10 +16,15 @@ struct RootView: View {
             case .needsUsername:
                 UsernameView()
             case .signedIn:
-                MainTabView()
+                if app.needsProfileSetup {
+                    ProfileSetupView()
+                } else {
+                    MainTabView()
+                }
             }
         }
         .animation(.smooth, value: app.phase)
+        .animation(.smooth, value: app.needsProfileSetup)
         .fullScreenCover(isPresented: $calls.isScreenPresented) {
             CallScreen()
                 .environment(app)
