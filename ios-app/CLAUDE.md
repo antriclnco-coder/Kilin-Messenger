@@ -42,6 +42,7 @@
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |
 | `Kilin/Features/*` | экраны; самые крупные — `ChatView` (~550 строк), `MessageRow`, `ComposerView` |
 | `Kilin/Design/*` | `AvatarView`, `Glass.swift`, `MarkdownText`, форматтеры |
+| `Kilin/Design/TabIcons.swift` | иконки вкладок, нарисованные кодом (сетка 24×24): контур/заливка и кадры анимации выбора. Системный таб-бар не проигрывает `symbolEffect`, поэтому `MainTabView` меняет кадры сам (60 к/с, по времени). Аватарка «Профиля» — `TabAvatar.popFrames` |
 | `Kilin/Design/Theme.swift` | оформление: светлая/тёмная (`AppearanceMode`), темы чата (`ChatTheme`, готовые — `presets`), `ThemeStore` в окружении (UserDefaults), обои `ChatWallpaper`. Экраны — `Features/Settings/AppearanceView`, `ThemeEditorView`. Акцент — через `.tint` в `RootView`: вместо `Color.accentColor` писать `.tint` или `themes.current.accentColor` |
 | `Shared/*` | модели, `APIClient`, Keychain, `AppConfig` — общие с расширением |
 | `KilinNotificationService/` | NSE: аватар отправителя в уведомлении |
