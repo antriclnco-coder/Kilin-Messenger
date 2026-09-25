@@ -93,7 +93,8 @@ struct ChatView: View {
             // видимой области — держим низ ленты над панелью ввода.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            // Сверху и снизу — мягкий блюр вместо резкой границы у баров.
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.visibleRect.maxY >= geometry.contentSize.height - 120
             } action: { _, isNearBottom in
@@ -134,7 +135,9 @@ struct ChatView: View {
             }
             .animation(.snappy, value: atBottom)
             // Закреплённые — стеклянная плашка под шапкой (навигационный слой).
-            .safeAreaInset(edge: .top, spacing: 0) {
+            // safeAreaBar, а не safeAreaInset: блюр края ленты продолжается
+            // под плашкой, и шапка с закрепом плавно переходят в сообщения.
+            .safeAreaBar(edge: .top, spacing: 0) {
                 PinnedBar(pinned: store.pinned, index: $pinIndex) { pin in
                     Task { await jump(to: pin.id) }
                 } onUnpin: { pin in
