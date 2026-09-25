@@ -16,10 +16,15 @@ struct RootView: View {
             case .needsUsername:
                 UsernameView()
             case .signedIn:
-                MainTabView()
+                if app.needsProfileSetup {
+                    ProfileSetupView()
+                } else {
+                    MainTabView()
+                }
             }
         }
         .animation(.smooth, value: app.phase)
+        .animation(.smooth, value: app.needsProfileSetup)
         .fullScreenCover(isPresented: $calls.isScreenPresented) {
             CallScreen()
                 .environment(app)
@@ -46,9 +51,9 @@ private struct SplashView: View {
             VStack(spacing: 16) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
                     .font(.system(size: 56, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(.systemBackground))
                     .frame(width: 104, height: 104)
-                    .glassEffect(.regular.tint(.accentColor), in: .rect(cornerRadius: 28))
+                    .glassEffect(.regular.tint(.primary), in: .rect(cornerRadius: 28))
                 ProgressView()
             }
         }

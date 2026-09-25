@@ -105,8 +105,13 @@ struct MessageRow: View {
 
     private var foreground: Color { own ? .white : .primary }
 
+    /// Короткий однострочный текст — время можно поставить в ту же строку.
+    private var textCanShareLine: Bool {
+        !message.text.contains("\n") && !message.text.contains("```")
+    }
+
     private var bubble: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        BubbleLayout {
             if isGroup && !own && isFirstInRun {
                 Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
                     .font(.caption.weight(.semibold))
@@ -131,9 +136,11 @@ struct MessageRow: View {
 
             if !message.text.isEmpty {
                 MarkdownText(text: message.text, foreground: foreground)
+                    .layoutValue(key: BubblePartKey.self, value: textCanShareLine ? .inlineText : .content)
             }
 
             footer
+                .layoutValue(key: BubblePartKey.self, value: .footer)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -163,7 +170,7 @@ struct MessageRow: View {
         }
         .font(.caption2)
         .foregroundStyle(foreground.opacity(0.7))
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .fixedSize()
     }
 
     private var accessibilityText: String {
@@ -233,6 +240,103 @@ struct MessageRow: View {
                 replyTriggered = false
                 withAnimation(.snappy) { dragOffset = 0 }
             }
+    }
+}
+
+// MARK: - Раскладка пузыря
+
+enum BubblePart { case content, inlineText, footer }
+
+struct BubblePartKey: LayoutValueKey {
+    static let defaultValue = BubblePart.content
+}
+
+/// Пузырь по размеру содержимого: ширина — по самой длинной строке, а не
+/// на весь экран. Время (последний элемент, `.footer`) встаёт справа в одну
+/// строку с коротким текстом, а если не помещается — отдельной строкой.
+struct BubbleLayout: Layout {
+    var spacing: CGFloat = 5
+    var inlineGap: CGFloat = 10
+
+    private struct Plan {
+        var size: CGSize
+        var frames: [CGRect]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        plan(proposal, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let plan = plan(proposal, subviews)
+        for (subview, frame) in zip(subviews, plan.frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+
+    private func plan(_ proposal: ProposedViewSize, _ subviews: Subviews) -> Plan {
+        guard let footer = subviews.last, footer[BubblePartKey.self] == .footer else {
+            // Без времени — обычная колонка по левому краю.
+            var frames: [CGRect] = []
+            var y: CGFloat = 0, width: CGFloat = 0
+            for subview in subviews {
+                let size = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+                if !frames.isEmpty { y += spacing }
+                frames.append(CGRect(x: 0, y: y, width: size.width, height: size.height))
+                y += size.height
+                width = max(width, size.width)
+            }
+            return Plan(size: CGSize(width: width, height: y), frames: frames)
+        }
+
+        let limit = proposal.width.map { max($0, 0) } ?? .infinity
+        let fit = ProposedViewSize(width: limit.isFinite ? limit : nil, height: nil)
+        let body = subviews.dropLast()
+        var sizes = body.map { $0.sizeThatFits(fit) }
+        let footerSize = footer.sizeThatFits(.unspecified)
+
+        // Время в строку с текстом, если текст однострочный и место есть.
+        var inline = false
+        if let last = body.last, last[BubblePartKey.self] == .inlineText {
+            let ideal = last.sizeThatFits(.unspecified)
+            if ideal.width + inlineGap + footerSize.width <= limit {
+                inline = true
+                sizes[sizes.count - 1] = ideal
+            }
+        }
+
+        var frames: [CGRect] = []
+        var y: CGFloat = 0
+        var width = footerSize.width
+        for size in sizes {
+            if !frames.isEmpty { y += spacing }
+            frames.append(CGRect(x: 0, y: y, width: size.width, height: size.height))
+            y += size.height
+            width = max(width, size.width)
+        }
+
+        let footerFrame: CGRect
+        if inline, let text = frames.last {
+            width = max(width, text.width + inlineGap + footerSize.width)
+            let rowHeight = max(text.height, footerSize.height)
+            footerFrame = CGRect(
+                x: width - footerSize.width,
+                y: text.minY + rowHeight - footerSize.height,
+                width: footerSize.width,
+                height: footerSize.height
+            )
+            y = text.minY + rowHeight
+        } else {
+            if !frames.isEmpty { y += 2 }
+            footerFrame = CGRect(x: width - footerSize.width, y: y, width: footerSize.width, height: footerSize.height)
+            y += footerSize.height
+        }
+        frames.append(footerFrame)
+        return Plan(size: CGSize(width: min(width, limit), height: y), frames: frames)
     }
 }
 

@@ -3,7 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openURL) private var openURL
-    @State private var editingAvatar = false
+    @State private var editingProfile = false
     @State private var confirmLogout = false
     @State private var smartReplies = SmartReplyModel.isEnabled
 
@@ -11,29 +11,15 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 16) {
-                        Button {
-                            editingAvatar = true
-                        } label: {
-                            AvatarView(name: app.myUsername, style: app.me?.style ?? .empty, size: 72)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Изменить аватар")
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(app.myUsername.isEmpty ? "Kilin" : app.myUsername)
-                                .font(.title3.weight(.bold))
-                            Text("@\(app.myUsername)")
-                                .foregroundStyle(.secondary)
-                        }
+                    ProfileHeader(
+                        name: app.myUsername,
+                        style: app.me?.style ?? .empty,
+                        bio: app.me?.bio ?? ""
+                    ) {
+                        editingProfile = true
                     }
-                    .padding(.vertical, 6)
-
-                    NavigationLink {
-                        EditProfileView()
-                    } label: {
-                        Label("О себе", systemImage: "text.quote")
-                    }
+                    .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
+                    .listRowBackground(Color.clear)
                 }
 
                 Section("Уведомления") {
@@ -98,16 +84,12 @@ struct SettingsView: View {
             }
             .navigationTitle("Настройки")
             .task { await app.push.refreshAuthorization() }
-            .sheet(isPresented: $editingAvatar) {
-                AvatarEditorView(name: app.myUsername, initial: app.me?.style ?? .empty) { style in
-                    Task {
-                        do {
-                            try await app.api.updateProfile(style: style)
-                            await app.reloadProfile()
-                        } catch {
-                            app.notice = error.localizedDescription
-                        }
-                    }
+            .navigationDestination(isPresented: $editingProfile) {
+                EditProfileView()
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Изменить") { editingProfile = true }
                 }
             }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
@@ -125,46 +107,40 @@ struct SettingsView: View {
     }
 }
 
-struct EditProfileView: View {
-    @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @State private var bio = ""
-    @State private var busy = false
-    @State private var error: String?
+/// Карточка профиля вверху настроек: аватар, имя, «о себе»
+/// и заметная кнопка редактирования.
+private struct ProfileHeader: View {
+    var name: String
+    var style: AvatarStyle
+    var bio: String
+    var onEdit: () -> Void
 
     var body: some View {
-        Form {
-            Section {
-                TextField("Пара слов о себе", text: $bio, axis: .vertical)
-                    .lineLimit(3...8)
-                    .onChange(of: bio) { _, new in
-                        if new.count > Palette.maxBioLength { bio = String(new.prefix(Palette.maxBioLength)) }
-                    }
-            } footer: {
-                Text(error ?? "\(bio.count)/\(Palette.maxBioLength)")
-                    .foregroundStyle(error == nil ? Color.secondary : Color.red)
+        VStack(spacing: 14) {
+            Button(action: onEdit) {
+                AvatarView(name: name, style: style, size: 96)
             }
-        }
-        .navigationTitle("О себе")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Сохранить") { Task { await save() } }
-                    .disabled(busy)
-            }
-        }
-        .onAppear { bio = app.me?.bio ?? "" }
-    }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Изменить профиль")
 
-    private func save() async {
-        busy = true
-        defer { busy = false }
-        do {
-            try await app.api.updateProfile(bio: bio)
-            await app.reloadProfile()
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
+            VStack(spacing: 4) {
+                Text(name.isEmpty ? "Kilin" : "@\(name)")
+                    .font(.title2.weight(.bold))
+                Text(bio.isEmpty ? "Расскажите о себе — это увидят собеседники" : bio)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+            }
+
+            Button(action: onEdit) {
+                Label("Редактировать профиль", systemImage: "pencil")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.glass)
         }
+        .frame(maxWidth: .infinity)
     }
 }
 

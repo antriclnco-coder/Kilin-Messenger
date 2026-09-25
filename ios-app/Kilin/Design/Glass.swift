@@ -72,8 +72,10 @@ struct KilinBackdrop: View {
         }
     }
 
+    /// Монохромный фон входа: мягкие оттенки серого, в тёмной теме — почти чёрный.
     private var meshColors: [Color] {
-        let base: [String] = ["#667eea", "#4facfe", "#764ba2", "#43e97b", "#2563eb", "#f093fb", "#30cfd0", "#7c3aed", "#fa709a"]
-        return base.map { Color(hex: $0).opacity(scheme == .dark ? 0.55 : 0.35) }
+        let light: [Double] = [1.00, 0.93, 0.97, 0.90, 0.99, 0.88, 0.95, 0.91, 1.00]
+        let dark: [Double] = [0.00, 0.10, 0.04, 0.13, 0.02, 0.16, 0.06, 0.11, 0.00]
+        return (scheme == .dark ? dark : light).map { Color(white: $0) }
     }
 }

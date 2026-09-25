@@ -37,9 +37,11 @@ struct AuthView: View {
                                         .fontWeight(.semibold)
                                 }
                             }
+                            .foregroundStyle(Color(.systemBackground))
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.glassProminent)
+                        .tint(.primary)
                         .controlSize(.extraLarge)
                         .disabled(!canSubmit)
 
@@ -70,15 +72,16 @@ struct AuthView: View {
                 if !AppConfig.isServerConfigured { showServer = true }
             }
         }
+        .tint(.primary)
     }
 
     private var header: some View {
         VStack(spacing: 14) {
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .font(.system(size: 44, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(.systemBackground))
                 .frame(width: 88, height: 88)
-                .glassEffect(.regular.tint(.accentColor), in: .rect(cornerRadius: 24))
+                .glassEffect(.regular.tint(.primary), in: .rect(cornerRadius: 24))
                 .accessibilityHidden(true)
             Text("Kilin")
                 .font(.largeTitle.weight(.bold))
@@ -112,8 +115,8 @@ struct AuthView: View {
 
             if let error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity)
             }
@@ -154,7 +157,7 @@ struct ServerSettingsView: View {
                     Text("Адрес сервера Kilin")
                 } footer: {
                     Text(error ?? "Тот же адрес, что у веб-версии. Его можно задать заранее в Config/Kilin.xcconfig.")
-                        .foregroundStyle(error == nil ? Color.secondary : Color.red)
+                        .foregroundStyle(error == nil ? Color.secondary : Color.primary)
                 }
             }
             .navigationTitle("Сервер")
@@ -168,6 +171,7 @@ struct ServerSettingsView: View {
                 }
             }
         }
+        .tint(.primary)
     }
 
     private func save() {
@@ -223,10 +227,10 @@ struct UsernameView: View {
                 .background(.background.opacity(0.8), in: .rect(cornerRadius: 16))
 
                 if case .taken(let reason) = status {
-                    Text(reason).font(.footnote).foregroundStyle(.red)
+                    Text(reason).font(.footnote.weight(.medium))
                 }
                 if let error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
+                    Text(error).font(.footnote.weight(.medium))
                 }
 
                 Button {
@@ -235,9 +239,11 @@ struct UsernameView: View {
                     Group {
                         if busy { ProgressView() } else { Text("Продолжить").fontWeight(.semibold) }
                     }
+                    .foregroundStyle(Color(.systemBackground))
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
+                .tint(.primary)
                 .controlSize(.extraLarge)
                 .disabled(status != .available || busy)
 
@@ -247,6 +253,7 @@ struct UsernameView: View {
             .padding(24)
             .frame(maxWidth: 480)
         }
+        .tint(.primary)
         .task(id: normalized) { await check() }
     }
 
@@ -254,8 +261,8 @@ struct UsernameView: View {
     private var statusIcon: some View {
         switch status {
         case .checking: ProgressView()
-        case .available: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .taken: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        case .available: Image(systemName: "checkmark.circle.fill").foregroundStyle(.primary)
+        case .taken: Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
         case .idle: EmptyView()
         }
     }

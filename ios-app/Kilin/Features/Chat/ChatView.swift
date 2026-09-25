@@ -63,8 +63,12 @@ struct ChatView: View {
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
                 .padding(.horizontal, 10)
+                .padding(.bottom, 8)
             }
             .defaultScrollAnchor(.bottom)
+            // Клавиатура, ответ/редактирование, рост поля ввода меняют высоту
+            // видимой области — держим низ ленты над панелью ввода.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -88,7 +92,7 @@ struct ChatView: View {
                 }
             }
             .animation(.snappy, value: atBottom)
-            .safeAreaBar(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isBlocked, let chat {
                     BlockedComposer(username: chat.name)
                 } else if store.error == "Чат не найден" {
@@ -100,6 +104,8 @@ struct ChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
+        // В чате таб-бар не нужен: он наезжал на панель ввода и ленту.
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             app.push.activeChatId = store.chatId
             app.chatList.markRead(store.chatId)
@@ -158,28 +164,17 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        // По центру — стеклянная капсула: имя и статус («в сети», «печатает…»).
         ToolbarItem(placement: .principal) {
-            Button {
-                openInfo()
-            } label: {
-                HStack(spacing: 10) {
-                    if let chat { ChatAvatar(chat: chat, size: 34) }
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 4) {
-                            Text(chat?.displayName ?? "Чат")
-                                .font(.headline)
-                                .lineLimit(1)
-                            if chat?.isSupport == true { VerifiedBadge() }
-                        }
-                        subtitle
-                            .font(.caption)
-                            .lineLimit(1)
-                    }
+            Button(action: openInfo) {
+                ChatTitlePill(title: chat?.displayName ?? "Чат", verified: chat?.isSupport == true) {
+                    subtitle
                 }
             }
             .buttonStyle(.plain)
             .accessibilityHint("Открыть профиль")
         }
+        .sharedBackgroundVisibility(.hidden)
 
         if let chat, chat.isPersonal, !isBlocked {
             ToolbarItem(placement: .topBarTrailing) {
@@ -187,9 +182,10 @@ struct ChatView: View {
             }
         }
 
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu("Ещё", systemImage: "ellipsis") {
-                if let chat {
+        // Справа — аватар: нажатие открывает профиль, долгое — меню чата.
+        if let chat {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
                     Button(chat.muted ? "Включить звук" : "Без звука", systemImage: chat.muted ? "bell" : "bell.slash") {
                         Task { await app.chatList.setMuted(chat.id, !chat.muted) }
                     }
@@ -199,8 +195,14 @@ struct ChatView: View {
                             Task { await app.setBlocked(chat.name, !isBlocked) }
                         }
                     }
+                } label: {
+                    ChatAvatar(chat: chat, size: 38)
+                } primaryAction: {
+                    openInfo()
                 }
+                .accessibilityLabel(chat.kind == .group ? "О группе" : "Профиль")
             }
+            .sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -210,14 +212,19 @@ struct ChatView: View {
             if let typing = Formatters.typing(store.typing, isGroup: chat.kind == .group) {
                 TypingLabel(text: typing)
             } else if chat.kind == .group {
-                Text(Formatters.members(chat.membersCount)).foregroundStyle(.secondary)
+                Text(Formatters.members(chat.membersCount))
             } else if chat.isSaved {
-                Text("заметки для себя").foregroundStyle(.secondary)
+                Text("заметки для себя")
             } else if chat.isSupport {
-                Text("официальный аккаунт").foregroundStyle(.secondary)
+                Text("официальный аккаунт")
+            } else if chat.online {
+                HStack(spacing: 4) {
+                    Circle().fill(.green).frame(width: 6, height: 6)
+                    Text("в сети")
+                }
+                .foregroundStyle(.green)
             } else {
-                Text(Formatters.presence(online: chat.online, lastSeenAt: chat.lastSeenAt))
-                    .foregroundStyle(chat.online ? Color.accentColor : .secondary)
+                Text(Formatters.presence(online: false, lastSeenAt: chat.lastSeenAt))
             }
         }
     }
@@ -387,5 +394,34 @@ private struct BlockedComposer: View {
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+}
+
+/// Заголовок чата в стеклянной капсуле: имя сверху, статус под ним,
+/// оба по центру; длинное имя обрезается, капсула не шире 220 pt.
+struct ChatTitlePill<Subtitle: View>: View {
+    var title: String
+    var verified: Bool
+    @ViewBuilder var subtitle: Subtitle
+
+    var body: some View {
+        VStack(spacing: 1) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if verified { VerifiedBadge() }
+            }
+            subtitle
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 5)
+        .frame(minWidth: 120, maxWidth: 220, minHeight: 44)
+        .contentShape(.capsule)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
