@@ -42,7 +42,10 @@ next-env.d.ts
 
 # локальная база (пользователи, сообщения, сессии)
 /.data/
-.claude/
+
+# локальные настройки Claude Code; скиллы проекта — в репозитории
+.claude/*
+!.claude/skills/
 
 # iOS (Xcode)
 ios-app/**/xcuserdata/
