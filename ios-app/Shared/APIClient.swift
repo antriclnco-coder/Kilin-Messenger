@@ -14,6 +14,33 @@ struct APIError: LocalizedError, Equatable {
     var errorDescription: String? { message }
 
     static let network = APIError(kind: .network, message: "Нет соединения с сервером")
+
+    /// Сетевая ошибка с понятной причиной: раньше любой сбой превращался
+    /// в одно «Нет соединения», и нельзя было понять, что не так.
+    static func networkFailure(_ error: Error) -> APIError {
+        guard let urlError = error as? URLError else { return .network }
+        let reason: String
+        switch urlError.code {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+            reason = "на телефоне нет интернета"
+        case .cannotFindHost, .dnsLookupFailed:
+            reason = "адрес не найден — проверьте, как он написан"
+        case .cannotConnectToHost, .networkConnectionLost:
+            reason = "сервер не отвечает — возможно, адрес недоступен из вашей сети, попробуйте другую сеть или VPN"
+        case .timedOut:
+            reason = "сервер не ответил вовремя — возможно, адрес недоступен из вашей сети, попробуйте другую сеть или VPN"
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected:
+            reason = "не удалось установить защищённое соединение (HTTPS)"
+        case .appTransportSecurityRequiresSecureConnection:
+            reason = "адрес должен начинаться с https://"
+        case .badURL, .unsupportedURL:
+            reason = "неверный адрес сервера"
+        default:
+            reason = "ошибка \(urlError.code.rawValue)"
+        }
+        return APIError(kind: .network, message: "Нет соединения с сервером: \(reason)")
+    }
 }
 
 /// Клиент REST API Kilin. Авторизация — заголовок `Authorization: Bearer`.
@@ -109,7 +136,7 @@ final class APIClient: @unchecked Sendable {
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch {
-            throw APIError.network
+            throw APIError.networkFailure(error)
         }
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -152,11 +179,73 @@ final class APIClient: @unchecked Sendable {
         } catch let error as APIError {
             throw error
         } catch {
-            throw APIError.network
+            throw APIError.networkFailure(error)
         }
     }
 
     private struct ServerError: Decodable { var error: String }
+
+    /// Адрес из поля ввода → `https://хост[:порт]`: без пути, лишних слэшей
+    /// и пробелов. Путь (`/chat`) ломал бы все запросы: к нему
+    /// дописывается `/api/...`.
+    static func normalizeServerAddress(_ input: String) -> URL? {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if !text.lowercased().hasPrefix("http://"), !text.lowercased().hasPrefix("https://") {
+            text = "https://" + text
+        }
+        guard var components = URLComponents(string: text),
+              let host = components.host?.lowercased(), !host.isEmpty, host.contains(".") || host == "localhost"
+        else { return nil }
+        components.scheme = components.scheme?.lowercased()
+        components.host = host
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        components.user = nil
+        components.password = nil
+        return components.url
+    }
+
+    /// Проверка адреса до сохранения: отвечает ли по нему сервер Kilin.
+    /// Возвращает текст ошибки или `nil`, если всё в порядке. Отдельная
+    /// сессия без токена — ответ 401 здесь не должен разлогинивать.
+    static func probeServer(_ base: URL) async -> String? {
+        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        components?.path = "/api/auth/username/available"
+        components?.queryItems = [URLQueryItem(name: "u", value: "kilin_check")]
+        guard let url = components?.url else { return "Неверный адрес сервера" }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        let session = URLSession(configuration: configuration)
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            return APIError.networkFailure(error).message
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let body = String(decoding: data.prefix(4000), as: UTF8.self).lowercased()
+        if (status == 401 || status == 403) && body.contains("vercel") {
+            return "Сайт закрыт защитой Vercel. Отключите её: Vercel → проект → Settings → Deployment Protection → Vercel Authentication → Disabled"
+        }
+        if status == 404 {
+            return "По этому адресу нет сервера Kilin (ответ 404). Проверьте адрес — нужен тот же, по которому открывается веб-версия"
+        }
+        guard (200..<300).contains(status) else {
+            return "Сервер ответил ошибкой \(status)"
+        }
+        struct Availability: Decodable { var available: Bool? }
+        guard (try? JSONDecoder().decode(Availability.self, from: data)) != nil, body.contains("available") else {
+            return "По этому адресу открывается сайт, но не сервер Kilin"
+        }
+        return nil
+    }
 }
 
 // MARK: - Эндпоинты

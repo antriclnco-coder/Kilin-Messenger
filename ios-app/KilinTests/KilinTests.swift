@@ -129,4 +129,19 @@ struct HelperTests {
     func jumboEmoji(text: String, expected: Bool) {
         #expect(Emoji.isJumbo(text) == expected)
     }
+
+    @Test(arguments: [
+        ("kilin.vercel.app", "https://kilin.vercel.app"),
+        ("  https://Kilin.Vercel.app/  ", "https://kilin.vercel.app"),
+        ("HTTPS://kilin.vercel.app/chat?x=1", "https://kilin.vercel.app"),
+        ("http://localhost:3000", "http://localhost:3000"),
+    ])
+    func normalizesServerAddress(input: String, expected: String) {
+        #expect(APIClient.normalizeServerAddress(input)?.absoluteString == expected)
+    }
+
+    @Test(arguments: ["", "   ", "kilin", "https://"])
+    func rejectsBadServerAddress(input: String) {
+        #expect(APIClient.normalizeServerAddress(input) == nil)
+    }
 }

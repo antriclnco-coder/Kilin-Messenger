@@ -171,6 +171,9 @@ struct ServerSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var address = AppConfig.isServerConfigured ? AppConfig.serverURL.absoluteString : ""
     @State private var error: String?
+    @State private var checking = false
+    /// Проверка не прошла — второе нажатие «Готово» сохраняет адрес как есть.
+    @State private var failedAddress: URL?
 
     var body: some View {
         NavigationStack {
@@ -180,11 +183,21 @@ struct ServerSettingsView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .onChange(of: address) { _, _ in
+                            error = nil
+                            failedAddress = nil
+                        }
                 } header: {
                     Text("Адрес сервера Kilin")
                 } footer: {
-                    Text(error ?? "Тот же адрес, что у веб-версии. Его можно задать заранее в Config/Kilin.xcconfig.")
-                        .foregroundStyle(error == nil ? Color.secondary : Color.primary)
+                    Text(footerText)
+                        .foregroundStyle(error == nil ? Color.secondary : Color.red)
+                }
+
+                if failedAddress != nil {
+                    Section {
+                        Button("Сохранить без проверки", action: saveUnchecked)
+                    }
                 }
             }
             .navigationTitle("Сервер")
@@ -194,21 +207,45 @@ struct ServerSettingsView: View {
                     Button("Отмена", systemImage: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово", systemImage: "checkmark") { save() }
+                    if checking {
+                        ProgressView()
+                    } else {
+                        Button("Готово", systemImage: "checkmark") {
+                            Task { await save() }
+                        }
+                    }
                 }
             }
         }
         .tint(.primary)
     }
 
-    private func save() {
-        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty, !text.hasPrefix("http") { text = "https://" + text }
-        guard let url = URL(string: text), url.host != nil else {
+    private var footerText: String {
+        if checking { return "Проверяем адрес…" }
+        return error ?? "Тот же адрес, что у веб-версии, например https://kilin.vercel.app. Его можно задать заранее в Config/Kilin.xcconfig."
+    }
+
+    private func save() async {
+        guard let url = APIClient.normalizeServerAddress(address) else {
             error = "Введите адрес вида https://example.com"
             return
         }
+        address = url.absoluteString
+        checking = true
+        let problem = await APIClient.probeServer(url)
+        checking = false
+        if let problem {
+            error = problem
+            failedAddress = url
+            return
+        }
         AppConfig.serverURL = url
+        dismiss()
+    }
+
+    private func saveUnchecked() {
+        guard let failedAddress else { return }
+        AppConfig.serverURL = failedAddress
         dismiss()
     }
 }
