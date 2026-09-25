@@ -2,12 +2,15 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(ThemeStore.self) private var themes
     @Environment(\.openURL) private var openURL
     @State private var editingProfile = false
     @State private var confirmLogout = false
     @State private var smartReplies = SmartReplyModel.isEnabled
 
     var body: some View {
+        @Bindable var themes = themes
+
         NavigationStack {
             List {
                 Section {
@@ -20,6 +23,26 @@ struct SettingsView: View {
                     }
                     .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
                     .listRowBackground(Color.clear)
+                }
+
+                Section("Оформление") {
+                    Picker(selection: $themes.appearance) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.symbol).tag(mode)
+                        }
+                    } label: {
+                        Label("Тема", systemImage: "circle.lefthalf.filled")
+                    }
+                    .pickerStyle(.menu)
+                    NavigationLink {
+                        AppearanceView()
+                    } label: {
+                        LabeledContent {
+                            Text(themes.current.name).foregroundStyle(.secondary)
+                        } label: {
+                            Label("Темы и цвета чата", systemImage: "paintpalette")
+                        }
+                    }
                 }
 
                 Section("Уведомления") {

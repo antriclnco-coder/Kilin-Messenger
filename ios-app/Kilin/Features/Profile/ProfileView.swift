@@ -37,7 +37,7 @@ struct ProfileView: View {
                     if let profile, !isSupport {
                         Text(Formatters.presence(online: profile.online, lastSeenAt: profile.lastSeenAt))
                             .font(.subheadline)
-                            .foregroundStyle(profile.online ? Color.accentColor : .secondary)
+                            .foregroundStyle(profile.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -138,7 +138,7 @@ struct ProfileView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(.tint)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
     }
 

@@ -109,8 +109,8 @@ struct AvatarEditorView: View {
                         .frame(width: 52, height: 52)
                 }
                 .buttonStyle(.plain)
-                .background(selected ? Color.accentColor.opacity(0.2) : Color(.tertiarySystemFill), in: .circle)
-                .overlay(Circle().stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
+                .background(selected ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.2)) : AnyShapeStyle(Color(.tertiarySystemFill)), in: .circle)
+                .overlay(Circle().stroke(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.clear), lineWidth: 2))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -155,7 +155,7 @@ struct AvatarEditorView: View {
                     }
                 }
                 .padding(2)
-                .overlay(Circle().stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
+                .overlay(Circle().stroke(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.clear), lineWidth: 2))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])

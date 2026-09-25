@@ -11,6 +11,7 @@ struct KilinApp: App {
         WindowGroup {
             RootView()
                 .environment(app)
+                .environment(ThemeStore.shared)
                 .task { await app.bootstrap() }
                 .onOpenURL { app.handleDeepLink($0) }
                 .onContinueUserActivity("INStartCallIntent") { app.handleCallIntent($0) }

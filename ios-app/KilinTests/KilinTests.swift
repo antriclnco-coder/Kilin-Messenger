@@ -145,3 +145,61 @@ struct HelperTests {
         #expect(APIClient.normalizeServerAddress(input) == nil)
     }
 }
+
+@MainActor
+@Suite("Темы оформления")
+struct ThemeTests {
+    private func makeStore() -> ThemeStore {
+        let defaults = UserDefaults(suiteName: "theme-tests-\(UUID().uuidString)")!
+        return ThemeStore(defaults: defaults)
+    }
+
+    @Test func defaultsToSystemAppearanceAndClassicTheme() {
+        let store = makeStore()
+        #expect(store.appearance == .system)
+        #expect(store.current.id == ChatTheme.classic.id)
+    }
+
+    @Test func persistsAppearanceAndCustomThemes() {
+        let defaults = UserDefaults(suiteName: "theme-tests-\(UUID().uuidString)")!
+        let store = ThemeStore(defaults: defaults)
+        store.appearance = .light
+        var theme = ChatTheme.draft(from: .classic)
+        theme.name = "  Ночь  "
+        theme.outgoing = ["#0f2027", "#2c5364"]
+        store.save(theme)
+
+        let reloaded = ThemeStore(defaults: defaults)
+        #expect(reloaded.appearance == .light)
+        #expect(reloaded.current.id == theme.id)
+        #expect(reloaded.current.name == "Ночь")
+        #expect(reloaded.current.outgoing == ["#0f2027", "#2c5364"])
+    }
+
+    @Test func deletingSelectedThemeFallsBackToClassic() {
+        let store = makeStore()
+        let theme = ChatTheme.draft(from: .classic)
+        store.save(theme)
+        store.delete(theme)
+        #expect(store.customThemes.isEmpty)
+        #expect(store.current.id == ChatTheme.classic.id)
+    }
+
+    @Test func picksReadableTextColorForBubbles() {
+        #expect(ChatTheme.isLight(["#fee140", "#fecfef"]))
+        #expect(!ChatTheme.isLight(["#0f2027", "#2c5364"]))
+        #expect(abs((ChatTheme.luminance("#ffffff") ?? 0) - 1) < 0.001)
+        #expect(ChatTheme.rgb("oops") == nil)
+    }
+
+    @Test func gradientAngleFollowsCSS() {
+        let (start, end) = ChatTheme.points(angle: 90)
+        #expect(abs(start.x - 0) < 0.001 && abs(end.x - 1) < 0.001)
+        #expect(abs(start.y - 0.5) < 0.001)
+    }
+
+    @Test func presetIdsAreUnique() {
+        let ids = ChatTheme.presets.map(\.id)
+        #expect(Set(ids).count == ids.count)
+    }
+}

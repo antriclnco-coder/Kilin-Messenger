@@ -36,6 +36,7 @@
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |
 | `Kilin/Features/*` | экраны; самые крупные — `ChatView` (~550 строк), `MessageRow`, `ComposerView` |
 | `Kilin/Design/*` | `AvatarView`, `Glass.swift`, `MarkdownText`, форматтеры |
+| `Kilin/Design/Theme.swift` | оформление: светлая/тёмная (`AppearanceMode`), темы чата (`ChatTheme`, готовые — `presets`), `ThemeStore` в окружении (UserDefaults), обои `ChatWallpaper`. Экраны — `Features/Settings/AppearanceView`, `ThemeEditorView`. Акцент — через `.tint` в `RootView`: вместо `Color.accentColor` писать `.tint` или `themes.current.accentColor` |
 | `Shared/*` | модели, `APIClient`, Keychain, `AppConfig` — общие с расширением |
 | `KilinNotificationService/` | NSE: аватар отправителя в уведомлении |
 | `Config/` | `Kilin.xcconfig` (адрес сервера, Bundle ID), Info.plist, entitlements (платные и `-Free`) |

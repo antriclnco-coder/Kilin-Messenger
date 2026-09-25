@@ -23,6 +23,7 @@ struct MessageRow: View, Equatable {
     var isGroup: Bool
     var isFirstInRun: Bool
     var isLastInRun: Bool
+    var theme: ChatTheme
     var actions: MessageActions
 
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
@@ -30,6 +31,7 @@ struct MessageRow: View, Equatable {
             && lhs.isGroup == rhs.isGroup
             && lhs.isFirstInRun == rhs.isFirstInRun
             && lhs.isLastInRun == rhs.isLastInRun
+            && lhs.theme == rhs.theme
     }
 
     @State private var dragOffset: CGFloat = 0
@@ -76,7 +78,7 @@ struct MessageRow: View, Equatable {
                     .sensoryFeedback(.impact(weight: .light), trigger: heartBurst)
 
                 if !message.reactions.isEmpty {
-                    ReactionsRow(reactions: message.reactions) { emoji in
+                    ReactionsRow(reactions: message.reactions, tint: theme.accentColor) { emoji in
                         actions.react(emoji, message)
                     }
                     .padding(.horizontal, 4)
@@ -103,7 +105,7 @@ struct MessageRow: View, Equatable {
                 Image(systemName: "arrowshape.turn.up.left.circle.fill")
                     .font(.title2)
                     .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(replyTriggered ? Color.accentColor : .secondary)
+                    .foregroundStyle(replyTriggered ? theme.accentColor : .secondary)
                     .scaleEffect(replyTriggered ? 1 : 0.8)
                     .opacity(min(1, Double(-dragOffset) / Self.replyThreshold))
                     .padding(.trailing, 6)
@@ -118,13 +120,14 @@ struct MessageRow: View, Equatable {
     // MARK: Пузырь
 
     private var bubbleShape: UnevenRoundedRectangle {
-        Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun)
+        Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, radius: theme.bubbleRadius)
     }
 
     /// Скругления как в «Сообщениях»: у серии внутренние углы со стороны
     /// автора поджаты, у последнего пузыря — «хвостик» внизу.
-    static func bubbleShape(own: Bool, first: Bool, last: Bool, inset: CGFloat = 0) -> UnevenRoundedRectangle {
-        let big: CGFloat = 18, small: CGFloat = 6, tail: CGFloat = 4
+    /// `radius` — большой радиус из темы; малые углы серии масштабируются вместе с ним.
+    static func bubbleShape(own: Bool, first: Bool, last: Bool, radius: Double = ChatTheme.defaultRadius, inset: CGFloat = 0) -> UnevenRoundedRectangle {
+        let big = CGFloat(radius), small = big / 3, tail = max(2, big * 2 / 9)
         func r(_ value: CGFloat) -> CGFloat { max(2, value - inset) }
         return UnevenRoundedRectangle(
             topLeadingRadius: r(!own && !first ? small : big),
@@ -135,11 +138,9 @@ struct MessageRow: View, Equatable {
         )
     }
 
-    private var bubbleFill: AnyShapeStyle {
-        own ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color(.systemGray5))
-    }
+    private var bubbleFill: AnyShapeStyle { own ? theme.outgoingFill : theme.incomingFill }
 
-    private var foreground: Color { own ? .white : .primary }
+    private var foreground: Color { own ? theme.outgoingText : theme.incomingText }
 
     /// Фото или видео без подписи, ответа и пересылки — картинка на весь
     /// пузырь, время поверх неё.
@@ -195,18 +196,18 @@ struct MessageRow: View, Equatable {
             }
 
             if let reply = message.reply {
-                ReplyQuote(reply: reply, own: own)
+                ReplyQuote(reply: reply, foreground: foreground, bar: theme.onBubble(own: own))
                     .layoutValue(key: BubblePartKey.self, value: .fill)
             }
 
             if let attachment = message.attachment {
-                AttachmentContent(message: message, kind: attachment.kind, own: own) {
+                AttachmentContent(message: message, kind: attachment.kind, own: own, theme: theme) {
                     actions.open(message)
                 }
             }
 
             if !message.text.isEmpty {
-                MarkdownText(text: message.text, foreground: foreground)
+                MarkdownText(text: message.text, foreground: foreground, linkTint: theme.onBubble(own: own))
                     .layoutValue(key: BubblePartKey.self, value: textCanShareLine ? .inlineText : .content)
             }
 
@@ -226,7 +227,8 @@ struct MessageRow: View, Equatable {
             message: message,
             kind: message.attachment?.kind ?? .image,
             own: own,
-            clipShape: AnyShape(Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, inset: 3))
+            theme: theme,
+            clipShape: AnyShape(Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, radius: theme.bubbleRadius, inset: 3))
         ) {
             actions.open(message)
         }
@@ -485,12 +487,14 @@ struct BubbleLayout: Layout {
 
 struct ReplyQuote: View {
     var reply: ReplyPreview
-    var own: Bool
+    /// Цвет текста пузыря и полоски цитаты — из темы.
+    var foreground: Color
+    var bar: Color
 
     var body: some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(own ? Color.white : Color.accentColor)
+                .fill(bar)
                 .frame(width: 3)
             VStack(alignment: .leading, spacing: 1) {
                 Text(reply.sender == SupportAccount.username ? SupportAccount.displayName : reply.sender)
@@ -504,18 +508,19 @@ struct ReplyQuote: View {
                 .opacity(0.8)
             }
         }
-        .foregroundStyle(own ? Color.white : Color.primary)
+        .foregroundStyle(foreground)
         .padding(.vertical, 5)
         .padding(.leading, 6)
         .padding(.trailing, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((own ? Color.white : Color.accentColor).opacity(0.14), in: .rect(cornerRadius: 8))
+        .background(bar.opacity(0.14), in: .rect(cornerRadius: 8))
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 struct ReactionsRow: View {
     var reactions: [ReactionSummary]
+    var tint: Color
     var onTap: (String) -> Void
 
     var body: some View {
@@ -533,10 +538,10 @@ struct ReactionsRow: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(
-                        reaction.mine ? Color.accentColor.opacity(0.22) : Color(.tertiarySystemFill),
+                        reaction.mine ? tint.opacity(0.22) : Color(.tertiarySystemFill),
                         in: .capsule
                     )
-                    .overlay(Capsule().stroke(reaction.mine ? Color.accentColor : .clear, lineWidth: 1))
+                    .overlay(Capsule().stroke(reaction.mine ? tint : .clear, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(reaction.emoji), \(reaction.count)")
@@ -553,6 +558,7 @@ struct AttachmentContent: View {
     var message: Message
     var kind: AttachmentKind
     var own: Bool
+    var theme: ChatTheme
     var clipShape = AnyShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     var onOpen: () -> Void
 
@@ -562,7 +568,7 @@ struct AttachmentContent: View {
     var body: some View {
         switch kind {
         case .audio:
-            VoiceMessageView(message: message, own: own)
+            VoiceMessageView(message: message, own: own, theme: theme)
         case .image, .video:
             Button(action: onOpen) {
                 ZStack {

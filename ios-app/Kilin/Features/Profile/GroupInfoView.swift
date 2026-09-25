@@ -131,7 +131,7 @@ struct GroupInfoView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(isMe ? "\(member.displayName) (вы)" : member.displayName)
                 if member.admin {
-                    Text("администратор").font(.caption).foregroundStyle(Color.accentColor)
+                    Text("администратор").font(.caption).foregroundStyle(.tint)
                 } else {
                     Text(member.online ? "в сети" : "не в сети").font(.caption).foregroundStyle(.secondary)
                 }

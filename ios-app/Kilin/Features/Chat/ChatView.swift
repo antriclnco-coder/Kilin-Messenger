@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatView: View {
     @Environment(AppModel.self) private var app
+    @Environment(ThemeStore.self) private var themes
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -60,6 +61,7 @@ struct ChatView: View {
                                     isGroup: isGroup,
                                     isFirstInRun: row.first,
                                     isLastInRun: row.last,
+                                    theme: themes.current,
                                     actions: actions
                                 )
                                 .equatable()
@@ -76,6 +78,8 @@ struct ChatView: View {
                 .padding(.bottom, 10)
             }
             .defaultScrollAnchor(.bottom)
+            // Обои темы — контентный слой под лентой, бары остаются системными.
+            .background { ChatWallpaper(theme: themes.current) }
             // Клавиатура, ответ/редактирование, рост поля ввода меняют высоту
             // видимой области — держим низ ленты над панелью ввода.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
@@ -109,7 +113,7 @@ struct ChatView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .frame(minWidth: 20, minHeight: 20)
-                                .background(Color.accentColor, in: .capsule)
+                                .background(themes.current.accentColor, in: .capsule)
                                 .offset(y: -10)
                                 .accessibilityHidden(true)
                         }
@@ -370,7 +374,7 @@ private struct StrangerNotice: View {
                 Image(systemName: "hand.raised.circle.fill")
                     .font(.title2)
                     .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.tint)
                     .symbolEffect(.bounce, value: appeared)
                     .accessibilityHidden(true)
 
@@ -481,11 +485,11 @@ private struct NoticeButtonStyle: ButtonStyle {
         }
     }
 
-    private var background: Color {
+    private var background: AnyShapeStyle {
         switch kind {
-        case .primary: .accentColor
-        case .secondary: Color.primary.opacity(0.08)
-        case .destructive: Color.red.opacity(0.12)
+        case .primary: AnyShapeStyle(.tint)
+        case .secondary: AnyShapeStyle(Color.primary.opacity(0.08))
+        case .destructive: AnyShapeStyle(Color.red.opacity(0.12))
         }
     }
 }

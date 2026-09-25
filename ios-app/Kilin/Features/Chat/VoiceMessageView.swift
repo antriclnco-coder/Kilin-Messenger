@@ -5,6 +5,7 @@ import AVFoundation
 struct VoiceMessageView: View {
     var message: Message
     var own: Bool
+    var theme: ChatTheme
 
     @State private var fileURL: URL?
     @State private var duration: TimeInterval?
@@ -13,7 +14,7 @@ struct VoiceMessageView: View {
 
     private var player: VoicePlayer { VoicePlayer.shared }
     private var isCurrent: Bool { player.currentId == message.id }
-    private var tint: Color { own ? .white : .accentColor }
+    private var tint: Color { theme.onBubble(own: own) }
 
     /// Псевдо-волна: сервер не хранит уровни, рисуем стабильный узор по id.
     /// Хэш FNV-1a, а не `hashValue`: тот случайный при каждом запуске,
@@ -32,13 +33,13 @@ struct VoiceMessageView: View {
                 Task { await toggle() }
             } label: {
                 ZStack {
-                    Circle().fill(own ? Color.white.opacity(0.25) : Color.accentColor)
+                    Circle().fill(own ? tint.opacity(0.25) : theme.accentColor)
                     if loading {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(own ? tint : .white)
                     } else {
                         Image(systemName: failed ? "exclamationmark" : (isCurrent && player.isPlaying ? "pause.fill" : "play.fill"))
                             .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(own ? tint : .white)
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }

@@ -150,11 +150,11 @@ struct ChatRow: View {
                         HStack(spacing: 3) {
                             if last.isOwn {
                                 ReadTicks(read: last.read)
-                                    .foregroundStyle(last.read ? Color.accentColor : .secondary)
+                                    .foregroundStyle(last.read ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                             }
                             Text(Formatters.listStamp(Date(timeIntervalSince1970: last.timestamp / 1000)))
                                 .font(.footnote.monospacedDigit())
-                                .foregroundStyle(hasUnread && !chat.muted ? Color.accentColor : .secondary)
+                                .foregroundStyle(hasUnread && !chat.muted ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         }
                         .fixedSize()
                     }
@@ -239,7 +239,7 @@ struct UnreadBadge: View {
             .foregroundStyle(muted ? Color.primary : Color.white)
             .padding(.horizontal, 6)
             .frame(minWidth: height, minHeight: height)
-            .background(muted ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(Color.accentColor), in: .capsule)
+            .background(muted ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(.tint), in: .capsule)
             .fixedSize()
             .accessibilityLabel("\(count) непрочитанных")
     }
@@ -254,7 +254,7 @@ struct TypingLabel: View {
             TypingDots()
             Text(text)
         }
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(.tint)
     }
 }
 
