@@ -63,8 +63,12 @@ struct ChatView: View {
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
                 .padding(.horizontal, 10)
+                .padding(.bottom, 8)
             }
             .defaultScrollAnchor(.bottom)
+            // Клавиатура, ответ/редактирование, рост поля ввода меняют высоту
+            // видимой области — держим низ ленты над панелью ввода.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -88,7 +92,7 @@ struct ChatView: View {
                 }
             }
             .animation(.snappy, value: atBottom)
-            .safeAreaBar(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isBlocked, let chat {
                     BlockedComposer(username: chat.name)
                 } else if store.error == "Чат не найден" {
@@ -100,6 +104,8 @@ struct ChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
+        // В чате таб-бар не нужен: он наезжал на панель ввода и ленту.
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             app.push.activeChatId = store.chatId
             app.chatList.markRead(store.chatId)

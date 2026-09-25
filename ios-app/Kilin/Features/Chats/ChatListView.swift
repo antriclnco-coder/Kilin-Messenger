@@ -124,7 +124,7 @@ struct ChatRow: View {
                     if let last = chat.lastMessage {
                         if last.isOwn {
                             ReadTicks(read: last.read)
-                                .font(.caption2)
+                                .foregroundStyle(last.read ? Color.accentColor : .secondary)
                         }
                         Text(Formatters.listStamp(Date(timeIntervalSince1970: last.timestamp / 1000)))
                             .font(.caption)
@@ -210,18 +210,39 @@ struct TypingDots: View {
 }
 
 /// Одна галочка — доставлено, две — прочитано.
+/// Галочки статуса — те же контуры, что в веб-версии (viewBox 18×12):
+/// одна — доставлено, вторая дорисовывается — прочитано.
 struct ReadTicks: View {
     var read: Bool
+    @ScaledMetric(relativeTo: .caption2) private var height: CGFloat = 11
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            Image(systemName: "checkmark")
-            if read {
-                Image(systemName: "checkmark").offset(x: 4)
-            }
+        TicksShape(read: read)
+            .stroke(style: StrokeStyle(lineWidth: 1.6 * height / 12, lineCap: .round, lineJoin: .round))
+            .frame(width: height * 18 / 12, height: height)
+            .animation(.easeOut(duration: 0.26), value: read)
+            .accessibilityElement()
+            .accessibilityLabel(read ? "Прочитано" : "Доставлено")
+    }
+}
+
+private struct TicksShape: Shape {
+    var read: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 18, sy = rect.height / 12
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
         }
-        .fontWeight(.semibold)
-        .padding(.trailing, read ? 4 : 0)
-        .accessibilityLabel(read ? "Прочитано" : "Доставлено")
+        var path = Path()
+        path.move(to: p(1.5, 6.5))
+        path.addLine(to: p(4.6, 9.6))
+        path.addLine(to: p(10.4, 2.6))
+        if read {
+            path.move(to: p(8.3, 9.1))
+            path.addLine(to: p(8.8, 9.6))
+            path.addLine(to: p(14.6, 2.6))
+        }
+        return path
     }
 }
