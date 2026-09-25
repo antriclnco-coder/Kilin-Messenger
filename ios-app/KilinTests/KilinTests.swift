@@ -122,6 +122,36 @@ struct HelperTests {
         #expect(rows[0].message.id == "srv-1")
     }
 
+    @MainActor
+    @Test func albumBecomesOneRow() throws {
+        let photo = #"{"kind":"image","name":"p.jpg","url":"/m"}"#
+        let json = """
+        [{"id":"1","text":"подпись","timestamp":1790000000000,"sender":"me","isOwn":true,"albumId":"alb-12345","attachment":\(photo)},
+         {"id":"2","text":"","timestamp":1790000001000,"sender":"me","isOwn":true,"albumId":"alb-12345","attachment":\(photo)},
+         {"id":"3","text":"","timestamp":1790000002000,"sender":"me","isOwn":true,"albumId":"alb-12345","attachment":\(photo)},
+         {"id":"4","text":"","timestamp":1790000003000,"sender":"me","isOwn":true,"albumId":"alb-other","attachment":\(photo)},
+         {"id":"5","text":"после","timestamp":1790000004000,"sender":"me","isOwn":true}]
+        """
+        let messages = try JSONDecoder().decode([Message].self, from: Data(json.utf8))
+        let rows = ChatTimeline.sections(messages).flatMap(\.rows)
+        #expect(rows.map(\.message.id) == ["1", "4", "5"])
+        #expect(rows[0].album.map(\.id) == ["1", "2", "3"])
+        #expect(rows[0].message.text == "подпись")
+        #expect(rows[1].album.isEmpty)
+        #expect(rows[0].first && !rows[0].last)
+        #expect(!rows[2].first && rows[2].last)
+    }
+
+    @Test func albumLayoutRows() {
+        #expect(AlbumLayout.rows(2) == [2])
+        #expect(AlbumLayout.rows(3) == [1, 2])
+        #expect(AlbumLayout.rows(4) == [2, 2])
+        #expect(AlbumLayout.rows(5) == [2, 3])
+        #expect(AlbumLayout.rows(7) == [2, 2, 3])
+        #expect(AlbumLayout.rows(10) == [2, 2, 3, 3])
+        for count in 2...10 { #expect(AlbumLayout.rows(count).reduce(0, +) == count) }
+    }
+
     @Test(arguments: [
         ("👍", true), ("❤️", true), ("😂🔥🎉", true), ("👨‍👩‍👧", true), ("1️⃣", true),
         ("😂😂😂😂", false), ("ок 👍", false), ("1", false), ("12", false), ("", false),

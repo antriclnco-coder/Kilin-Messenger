@@ -389,9 +389,11 @@ struct ComposerView: View {
         defer { processing = false }
         var caption = takeCaption()
         var sent = 0
+        // Несколько сразу — альбом: в ленте одна сетка, у получателя одно уведомление.
+        let albumId = items.count > 1 ? UUID().uuidString : nil
         for item in items {
             do {
-                store.send(attachment: try await encode(item), caption: caption)
+                store.send(attachment: try await encode(item), caption: caption, albumId: albumId)
                 caption = ""
                 sent += 1
             } catch {

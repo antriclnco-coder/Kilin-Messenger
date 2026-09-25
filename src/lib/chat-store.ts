@@ -128,6 +128,7 @@ export type ChatMessageView = {
   edited: boolean;
   forwardedFrom: string | null; // username автора оригинала у пересланных
   transcript: string | null; // расшифровка голосового, если её уже сделали
+  albumId: string | null; // общий у фото/видео, отправленных одним альбомом
 };
 
 export type AttachmentView = { kind: Attachment["kind"]; name: string; url: string };
@@ -406,6 +407,7 @@ export const getChatMessages = transaction(async function getChatMessages(
         edited: m.edited === true,
         forwardedFrom: m.forwardedFrom ?? null,
         transcript: m.transcript ?? null,
+        albumId: m.albumId ?? null,
       };
     });
 
@@ -477,7 +479,7 @@ export const sendMessage = transaction(async function sendMessage(
   replyTo?: string,
   attachment?: unknown,
   forwardedFrom?: string | null,
-  options: { clientId?: string; sendAt?: number } = {},
+  options: { clientId?: string; sendAt?: number; albumId?: string } = {},
 ): Promise<
   | {
       ok: true;
@@ -485,6 +487,8 @@ export const sendMessage = transaction(async function sendMessage(
       messageId: string;
       // Повтор уже принятого сообщения (тот же clientId): ничего не создано.
       duplicate: boolean;
+      // Не первое фото альбома: push уже ушёл с первым.
+      albumFollowUp: boolean;
       groupTitle: string | null;
       supportChat: boolean;
       recipients: { id: string; username: string | null; muted: boolean }[];
@@ -526,6 +530,14 @@ export const sendMessage = transaction(async function sendMessage(
       ? options.clientId
       : undefined;
 
+  // Альбом — только у фото и видео.
+  const albumId =
+    typeof options.albumId === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(options.albumId) &&
+    (file?.kind === "image" || file?.kind === "video")
+      ? options.albumId
+      : undefined;
+
   // Отложенное: время в будущем — сообщение ждёт своего часа отдельно.
   if (typeof options.sendAt === "number" && Number.isFinite(options.sendAt)) {
     if (options.sendAt - Date.now() >= MIN_SCHEDULE_AHEAD_MS) {
@@ -552,6 +564,7 @@ export const sendMessage = transaction(async function sendMessage(
         kind: "sent",
         messageId: existing.id,
         duplicate: true,
+        albumFollowUp: false,
         groupTitle: null,
         supportChat: false,
         recipients: [],
@@ -559,6 +572,9 @@ export const sendMessage = transaction(async function sendMessage(
     }
   }
 
+  const albumFollowUp =
+    albumId !== undefined &&
+    db.messages.some((m) => m.chatId === chatId && m.senderId === senderId && m.albumId === albumId);
   const messageId = randomBytes(10).toString("hex");
   db.messages.push({
     id: messageId,
@@ -572,6 +588,7 @@ export const sendMessage = transaction(async function sendMessage(
     attachment: file,
     forwardedFrom: forwardedFrom ?? null,
     clientId,
+    albumId,
   });
   await saveDb(db);
   return {
@@ -579,6 +596,7 @@ export const sendMessage = transaction(async function sendMessage(
     kind: "sent",
     messageId,
     duplicate: false,
+    albumFollowUp,
     groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
     // Пользователь написал в поддержку — админа надо уведомить в телеграме.
     supportChat: chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID,
@@ -628,16 +646,31 @@ export const deleteMessage = transaction(async function deleteMessage(
   }
   const index = db.messages.findIndex((m) => m.id === messageId && m.chatId === chatId);
   if (index < 0) return { ok: false, reason: "Сообщение не найдено" };
-  if (db.messages[index].senderId !== userId) {
+  const target = db.messages[index];
+  if (target.senderId !== userId) {
     return { ok: false, reason: "Можно удалять только свои" };
   }
 
-  // Чистим ответ-цитаты и закрепы, указывающие на удалённое сообщение.
-  db.messages = db.messages.filter((m, i) => i !== index);
+  // Фото из альбома удаляется вместе со всем альбомом — сетка одна.
+  const removed = new Set(
+    db.messages
+      .filter(
+        (m) =>
+          m.id === messageId ||
+          (target.albumId !== undefined &&
+            m.chatId === chatId &&
+            m.senderId === userId &&
+            m.albumId === target.albumId),
+      )
+      .map((m) => m.id),
+  );
+
+  // Чистим ответ-цитаты и закрепы, указывающие на удалённые сообщения.
+  db.messages = db.messages.filter((m) => !removed.has(m.id));
   for (const m of db.messages) {
-    if (m.replyTo === messageId) m.replyTo = undefined;
+    if (m.replyTo && removed.has(m.replyTo)) m.replyTo = undefined;
   }
-  chat.pinnedMessageIds = (chat.pinnedMessageIds ?? []).filter((id) => id !== messageId);
+  chat.pinnedMessageIds = (chat.pinnedMessageIds ?? []).filter((id) => !removed.has(id));
   await saveDb(db);
   return { ok: true };
 });

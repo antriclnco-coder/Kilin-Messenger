@@ -167,6 +167,9 @@ struct Message: Codable, Identifiable, Hashable {
     var forwardedFrom: String?
     /// Расшифровка голосового — её делает iPhone и сохраняет на сервере.
     var transcript: String?
+    /// Общий у фото и видео, отправленных одним альбомом: подряд идущие
+    /// с одинаковым albumId лента показывает одной сеткой.
+    var albumId: String?
 
     // Только на устройстве: неотправленные сообщения и локальный файл вложения.
     var delivery: DeliveryState = .sent
@@ -174,7 +177,7 @@ struct Message: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, text, timestamp, sender, senderAvatar, senderEmoji, senderColor, senderGradient
-        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom, transcript
+        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom, transcript, albumId
     }
 
     init(from decoder: Decoder) throws {
@@ -195,6 +198,7 @@ struct Message: Codable, Identifiable, Hashable {
         edited = try c.decodeIfPresent(Bool.self, forKey: .edited) ?? false
         forwardedFrom = try c.decodeIfPresent(String.self, forKey: .forwardedFrom)
         transcript = try c.decodeIfPresent(String.self, forKey: .transcript)
+        albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
     }
 
     /// Черновик своего сообщения, пока сервер его не подтвердил.

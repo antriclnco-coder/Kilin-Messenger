@@ -307,6 +307,14 @@ relay-кандидата + 300 мс), отправить SDP целиком (non
   `[A-Za-z0-9_.:-]`: повтор с тем же clientId не создаёт дубль и вернёт
   тот же `id`) и `sendAt` (мс; в будущем, минимум +20 с — сообщение
   отложено: ответ `{ok, scheduledId, sendAt}`).
+- Альбомы: `POST .../messages` принимает `albumId` (8–64 символа
+  `[A-Za-z0-9_-]`, только у фото и видео). Каждое фото — отдельное
+  сообщение с общим `albumId`, подпись — у первого; push уходит только по
+  первому. В `GET .../messages` у сообщения `albumId: string|null`:
+  подряд идущие фото/видео одного автора с одинаковым `albumId` клиенты
+  показывают одной сеткой (раскладка рядов одинаковая: `albumRows` в
+  `src/app/chat/album.tsx` и `AlbumLayout.rows` в iOS). Удаление любого
+  фото альбома (`.../delete`) удаляет весь альбом.
 - `GET .../messages` отдаёт ещё `pinned: [{id,text,sender,attachment,timestamp}]`
   (последнее закреплённое первым) и `scheduled: [{id,text,sendAt,attachment,replyTo}]`
   (только свои). У сообщения — `transcript: string|null`.

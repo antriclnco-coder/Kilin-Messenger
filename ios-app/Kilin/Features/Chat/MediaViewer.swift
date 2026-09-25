@@ -5,6 +5,10 @@ import AVKit
 /// прозрачное стекло (.clear) с затемнением, как советует HIG.
 struct MediaViewer: View {
     var message: Message
+    /// В листалке альбома видео играет только на текущей странице.
+    var isActive = true
+    /// «2 из 5» — место в альбоме.
+    var position: String?
     @Environment(\.dismiss) private var dismiss
 
     @State private var fileURL: URL?
@@ -35,6 +39,9 @@ struct MediaViewer: View {
         .statusBarHidden(!controlsVisible)
         .task { await load() }
         .onDisappear { player?.pause() }
+        .onChange(of: isActive) { _, active in
+            if active { player?.play() } else { player?.pause() }
+        }
         .sensoryFeedback(.success, trigger: saved)
     }
 
@@ -93,6 +100,15 @@ struct MediaViewer: View {
                 HStack(spacing: 12) {
                     viewerButton("xmark", label: "Закрыть") { dismiss() }
                     Spacer()
+                    if let position {
+                        Text(position)
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .glassEffect(.clear, in: .capsule)
+                        Spacer()
+                    }
                     if let fileURL {
                         ShareLink(item: fileURL) {
                             Image(systemName: "square.and.arrow.up")
@@ -151,7 +167,7 @@ struct MediaViewer: View {
             if message.attachment?.kind == .video {
                 let player = AVPlayer(url: url)
                 self.player = player
-                player.play()
+                if isActive { player.play() }
             } else {
                 image = UIImage(contentsOfFile: url.path)
             }
@@ -169,4 +185,42 @@ struct MediaViewer: View {
         }
         saved = true
     }
+}
+
+/// Альбом в полноэкранном просмотре: листание вбок между фото и видео.
+struct MediaPager: View {
+    var items: [Message]
+    @State private var selection: String
+
+    init(items: [Message], selected: String) {
+        self.items = items
+        _selection = State(initialValue: selected)
+    }
+
+    var body: some View {
+        if items.count <= 1, let only = items.first {
+            MediaViewer(message: only)
+        } else {
+            TabView(selection: $selection) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    MediaViewer(
+                        message: item,
+                        isActive: selection == item.id,
+                        position: "\(index + 1) из \(items.count)"
+                    )
+                    .tag(item.id)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .background(Color.black)
+            .ignoresSafeArea()
+        }
+    }
+}
+
+/// Что открыть в просмотре: сообщение и, если оно из альбома, соседей.
+struct MediaSelection: Identifiable {
+    var items: [Message]
+    var selected: String
+    var id: String { selected }
 }

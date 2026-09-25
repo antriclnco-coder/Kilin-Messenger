@@ -73,6 +73,7 @@ import { useRealtime } from "@/lib/realtime-client";
 import { clearOutbox, newClientId, readOutbox, writeOutbox, type OutboxItem } from "@/lib/outbox";
 import { formatSendAt, SchedulePicker } from "@/components/schedule-picker";
 import { FolderEditor, type ChatFolder } from "@/components/folder-editor";
+import { AlbumGrid, AttachmentThumb, isVisualMedia, MediaLightbox } from "./album";
 
 const MAX_MESSAGE_LENGTH = 1000;
 const COUNTER_THRESHOLD = 800;
@@ -163,9 +164,17 @@ type ChatMessage = {
   edited: boolean;
   forwardedFrom: string | null;
   transcript?: string | null; // расшифровка голосового (делает iOS-приложение)
+  // Общий у фото/видео, отправленных одним альбомом: подряд идущие — одна сетка.
+  albumId?: string | null;
   // Ещё летит на сервер: показываем сразу, с часиками вместо галочки.
   pending?: boolean;
 };
+
+// Сообщение в ленте; у первого фото альбома — все фото альбома по порядку.
+type ShownMessage = ChatMessage & { album?: ChatMessage[] };
+
+// Сколько фото и видео можно отправить одним альбомом.
+const MAX_ALBUM = 10;
 
 // Тот же набор, что на сервере (allowlist в chat-store).
 const QUICK_EMOJI = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉"];
@@ -400,7 +409,8 @@ export default function ChatClient({ me }: { me: Me }) {
   const [menuFor, setMenuFor] = useState<string | null>(null);
   // Черновики по чатам: пишем на каждое изменение поля, читаем при смене чата.
   const draftsRef = useRef(new Map<string, string>());
-  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  // Вложения перед отправкой: одно — обычное сообщение, несколько — альбом.
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // Меню открывается и закрывается только здесь: подтверждение удаления
@@ -411,7 +421,8 @@ export default function ChatClient({ me }: { me: Me }) {
     setMenuFor(next);
     setConfirmDelete(false);
   }
-  const [lightbox, setLightbox] = useState<string | null>(null);
+  // Полноэкранный просмотр: фото или видео, у альбома — листание.
+  const [lightbox, setLightbox] = useState<{ items: AttachmentView[]; index: number } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [popupUser, setPopupUser] = useState<string | null>(null);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
@@ -697,7 +708,7 @@ export default function ChatClient({ me }: { me: Me }) {
       setMessages([]);
       setReplyTo(null);
       setEditing(null);
-      setAttachment(null);
+      setAttachments([]);
       setMediaError(null);
       showMenu(null);
       // Черновик у каждого чата свой, как в Telegram.
@@ -1124,6 +1135,7 @@ export default function ChatClient({ me }: { me: Me }) {
         : null,
       edited: false,
       forwardedFrom: null,
+      albumId: item.albumId ?? null,
       pending: true,
     };
   }
@@ -1150,6 +1162,7 @@ export default function ChatClient({ me }: { me: Me }) {
           replyTo: item.replyId,
           attachment: item.attachment,
           clientId: item.clientId,
+          albumId: item.albumId ?? undefined,
         }),
       });
       if (response.ok) return "ok";
@@ -1242,21 +1255,13 @@ export default function ChatClient({ me }: { me: Me }) {
     withAttachment: Attachment | null,
     replyId: string | null,
   ): Promise<string | null> {
-    const replySource = replyId ? messages.find((m) => m.id === replyId) : undefined;
     const item: OutboxItem = {
       localId: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       clientId: newClientId(),
       chatId,
       text,
       replyId,
-      reply: replySource
-        ? {
-            id: replySource.id,
-            sender: replySource.sender,
-            text: replySource.text || attachmentLabel(replySource.attachment?.kind),
-            attachment: replySource.attachment?.kind ?? null,
-          }
-        : null,
+      reply: replyPreview(replyId),
       attachment: withAttachment,
       createdAt: Date.now(),
     };
@@ -1293,6 +1298,39 @@ export default function ChatClient({ me }: { me: Me }) {
     setPendingMessages((list) => list.filter((m) => m.id !== item.localId));
     void refreshChats();
     return null;
+  }
+
+  function replyPreview(replyId: string | null): OutboxItem["reply"] {
+    const source = replyId ? messages.find((m) => m.id === replyId) : undefined;
+    if (!source) return null;
+    return {
+      id: source.id,
+      sender: source.sender,
+      text: source.text || attachmentLabel(source.attachment?.kind),
+      attachment: source.attachment?.kind ?? null,
+    };
+  }
+
+  // Альбом: каждое фото — своё сообщение с общим albumId, подпись и ответ —
+  // у первого. Все встают в очередь разом, она досылает их по порядку.
+  function sendAlbum(chatId: string, items: Attachment[], caption: string, replyId: string | null) {
+    const albumId = newClientId();
+    const now = Date.now();
+    const reply = replyPreview(replyId);
+    const queued: OutboxItem[] = items.map((attachment, index) => ({
+      localId: `pending-${now}-${index}-${Math.random().toString(36).slice(2)}`,
+      clientId: newClientId(),
+      chatId,
+      text: index === 0 ? caption : "",
+      replyId: index === 0 ? replyId : null,
+      reply: index === 0 ? reply : null,
+      attachment,
+      albumId,
+      createdAt: now + index,
+    }));
+    setPendingMessages((list) => [...list, ...queued.map(pendingFromOutbox)]);
+    saveOutbox([...outboxRef.current, ...queued]);
+    void flushOutbox();
   }
 
   // Отложенная отправка: сообщение ждёт на сервере, в ленте его нет,
@@ -1509,7 +1547,7 @@ export default function ChatClient({ me }: { me: Me }) {
       draftsRef.current.set(chatId, shared.text);
       requestAnimationFrame(autoResize);
     }
-    if (shared.file) void pickAttachment(shared.file);
+    if (shared.file) void pickAttachments([shared.file]);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
@@ -1580,20 +1618,45 @@ export default function ChatClient({ me }: { me: Me }) {
   // Отправка поля ввода: сейчас (sendAt = null) или в выбранное время.
   async function submitComposer(sendAt: number | null) {
     const text = message.trim();
-    if ((!text && !attachment) || !selectedChat) return;
+    if ((!text && attachments.length === 0) || !selectedChat) return;
 
     setMessage("");
     draftsRef.current.delete(selectedChat);
     setReplyTo(null);
-    setAttachment(null);
+    setAttachments([]);
     setMediaError(null);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     // Своё сообщение показываем всегда, даже если листали историю выше.
     atBottomRef.current = true;
     setAtBottom(true);
     const chatId = selectedChat;
-    const sentAttachment = attachment;
+    const sentAttachments = attachments;
     const sentReply = replyTo;
+
+    // Несколько фото сейчас — альбомом через очередь: ошибки она покажет сама.
+    if (sentAttachments.length > 1 && sendAt === null) {
+      sendAlbum(chatId, sentAttachments, text, sentReply?.id ?? null);
+      return;
+    }
+    // Отложенные альбомом не собираются — каждое фото ждёт своего часа, подпись у первого.
+    if (sentAttachments.length > 1 && sendAt !== null) {
+      for (const [index, item] of sentAttachments.entries()) {
+        const failed = await scheduleMessage(
+          chatId,
+          index === 0 ? text : "",
+          item,
+          index === 0 ? (sentReply?.id ?? null) : null,
+          sendAt,
+        );
+        if (failed) {
+          setMediaError(`Не отправлено: ${failed}`);
+          return;
+        }
+      }
+      return;
+    }
+
+    const sentAttachment = sentAttachments[0] ?? null;
     const error =
       sendAt === null
         ? await sendMessage(chatId, text, sentAttachment, sentReply?.id ?? null)
@@ -1608,7 +1671,7 @@ export default function ChatClient({ me }: { me: Me }) {
         draftsRef.current.set(chatId, restored);
         return restored;
       });
-      setAttachment((current) => current ?? sentAttachment);
+      setAttachments((current) => (current.length > 0 ? current : sentAttachments));
       setReplyTo((current) => current ?? sentReply);
       setMediaError(`Не отправлено: ${error}`);
       requestAnimationFrame(autoResize);
@@ -2175,9 +2238,20 @@ export default function ChatClient({ me }: { me: Me }) {
     await loadMessages(selectedChat, false);
   }
 
+  // Несколько файлов разом (выбор, вставка): каждое — в список, не больше MAX_ALBUM.
+  async function pickAttachments(files: File[]) {
+    setMediaError(null);
+    const room = MAX_ALBUM - attachments.length;
+    if (files.length > room) setMediaError(`Не больше ${MAX_ALBUM} фото и видео за раз`);
+    for (const file of files.slice(0, Math.max(0, room))) await pickAttachment(file);
+  }
+
+  function addAttachment(item: Attachment) {
+    setAttachments((list) => (list.length >= MAX_ALBUM ? list : [...list, item]));
+  }
+
   // Фото сжимаем canvas'ом, видео берём как есть (с лимитом размера).
   async function pickAttachment(file: File) {
-    setMediaError(null);
     if (file.type.startsWith("image/")) {
       try {
         const bitmap = await createImageBitmap(file);
@@ -2194,7 +2268,7 @@ export default function ChatClient({ me }: { me: Me }) {
           setMediaError("Фото слишком большое даже после сжатия");
           return;
         }
-        setAttachment({ kind: "image", dataUrl, name: file.name });
+        addAttachment({ kind: "image", dataUrl, name: file.name });
       } catch {
         setMediaError("Не удалось прочитать картинку");
       }
@@ -2203,10 +2277,14 @@ export default function ChatClient({ me }: { me: Me }) {
         setMediaError("Видео — не больше 4 МБ");
         return;
       }
-      const reader = new FileReader();
-      reader.onload = () =>
-        setAttachment({ kind: "video", dataUrl: String(reader.result), name: file.name });
-      reader.readAsDataURL(file);
+      const dataUrl = await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+      if (dataUrl) addAttachment({ kind: "video", dataUrl, name: file.name });
+      else setMediaError("Не удалось прочитать видео");
     } else {
       setMediaError("Можно прикрепить только фото или видео");
     }
@@ -2327,14 +2405,28 @@ export default function ChatClient({ me }: { me: Me }) {
 
   // Группировка по календарным дням. Ключ — сам день, а не подпись:
   // «5 мая» прошлого и этого года не должны слипаться в одну группу.
-  const groupedMessages: { day: string; date: string; messages: ChatMessage[] }[] = [];
+  // Подряд идущие фото/видео одного альбома — одна сетка в пузыре первого.
+  const groupedMessages: { day: string; date: string; messages: ShownMessage[] }[] = [];
   currentMessages.forEach((msg) => {
     const day = new Date(msg.timestamp).toDateString();
     const last = groupedMessages[groupedMessages.length - 1];
+    const previous = last?.day === day ? last.messages[last.messages.length - 1] : undefined;
+    if (
+      previous &&
+      msg.albumId &&
+      previous.albumId === msg.albumId &&
+      previous.sender === msg.sender &&
+      isVisualMedia(previous.attachment) &&
+      isVisualMedia(msg.attachment)
+    ) {
+      previous.album = [...(previous.album ?? [previous]), msg];
+      return;
+    }
+    const shown: ShownMessage = { ...msg };
     if (last?.day === day) {
-      last.messages.push(msg);
+      last.messages.push(shown);
     } else {
-      groupedMessages.push({ day, date: getDateSeparator(msg.timestamp), messages: [msg] });
+      groupedMessages.push({ day, date: getDateSeparator(msg.timestamp), messages: [shown] });
     }
   });
 
@@ -3603,19 +3695,30 @@ export default function ChatClient({ me }: { me: Me }) {
                                 </span>
                               </button>
                             )}
-                            {msg.attachment?.kind === "image" && (
+                            {msg.album && msg.album.length > 1 && (
+                              <AlbumGrid
+                                items={msg.album}
+                                onOpen={(index) =>
+                                  setLightbox({
+                                    items: (msg.album ?? []).flatMap((m) => (m.attachment ? [m.attachment] : [])),
+                                    index,
+                                  })
+                                }
+                              />
+                            )}
+                            {!(msg.album && msg.album.length > 1) && msg.attachment?.kind === "image" && (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
                                 src={msg.attachment.url}
                                 alt={msg.attachment.name}
                                 onClick={() => {
-                                  const src = msg.attachment?.url;
-                                  if (src) setLightbox(src);
+                                  const view = msg.attachment;
+                                  if (view) setLightbox({ items: [view], index: 0 });
                                 }}
                                 className="my-1 max-h-64 w-auto cursor-zoom-in rounded-[12px] object-cover"
                               />
                             )}
-                            {msg.attachment?.kind === "video" && (
+                            {!(msg.album && msg.album.length > 1) && msg.attachment?.kind === "video" && (
                               <video
                                 src={msg.attachment.url}
                                 preload="metadata"
@@ -3841,17 +3944,14 @@ export default function ChatClient({ me }: { me: Me }) {
           )}
         </div>
 
-        {/* Полноэкранный просмотр фото */}
+        {/* Полноэкранный просмотр фото и видео; у альбома — листание */}
         {lightbox && (
-          <button
-            type="button"
-            aria-label="Закрыть просмотр"
-            onClick={() => setLightbox(null)}
-            className="viewport-fixed z-50 flex items-center justify-center bg-ink/80 p-6"
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={lightbox} alt="Фото" className="max-h-full max-w-full rounded-[12px]" />
-          </button>
+          <MediaLightbox
+            items={lightbox.items}
+            index={lightbox.index}
+            onIndex={(index) => setLightbox((current) => (current ? { ...current, index } : current))}
+            onClose={() => setLightbox(null)}
+          />
         )}
 
         {/* Оверлей закрывает меню сообщений по клику мимо */}
@@ -4009,23 +4109,59 @@ export default function ChatClient({ me }: { me: Me }) {
               </div>
             )}
 
-            {attachment && (
+            {attachments.length === 1 && (
               <div className="mb-2 flex items-center gap-2 rounded-[12px] bg-ink/5 px-3 py-2">
-                {attachment.kind === "image" ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={attachment.dataUrl} alt={attachment.name} className="size-10 rounded-[8px] object-cover" />
-                ) : (
-                  <video src={attachment.dataUrl} className="size-10 rounded-[8px] object-cover" />
-                )}
-                <span className="min-w-0 flex-1 truncate text-[0.8rem]">{attachment.name}</span>
+                <AttachmentThumb item={attachments[0]} className="size-10 rounded-[8px]" />
+                <span className="min-w-0 flex-1 truncate text-[0.8rem]">{attachments[0].name}</span>
                 <button
                   type="button"
                   aria-label="Убрать вложение"
-                  onClick={() => setAttachment(null)}
+                  onClick={() => setAttachments([])}
                   className="flex size-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-ink/8 hover:text-ink"
                 >
                   <CloseIcon size={16} strokeWidth={2} />
                 </button>
+              </div>
+            )}
+            {attachments.length > 1 && (
+              <div className="mb-2 rounded-[12px] bg-ink/5 px-3 py-2">
+                <div className="mb-1.5 flex items-center text-[0.8rem] text-ink-muted">
+                  <span className="flex-1">
+                    Альбом · {attachments.length} из {MAX_ALBUM}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments([])}
+                    className="rounded-full px-2 py-0.5 hover:bg-ink/8 hover:text-ink"
+                  >
+                    Убрать все
+                  </button>
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                  {attachments.map((item, index) => (
+                    <div key={`${index}-${item.name}`} className="relative shrink-0">
+                      <AttachmentThumb item={item} className="size-14 rounded-[10px]" />
+                      <button
+                        type="button"
+                        aria-label={`Убрать ${item.name}`}
+                        onClick={() => setAttachments((list) => list.filter((_, i) => i !== index))}
+                        className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-ink/60 text-white hover:bg-ink/80"
+                      >
+                        <CloseIcon size={12} strokeWidth={2.4} />
+                      </button>
+                    </div>
+                  ))}
+                  {attachments.length < MAX_ALBUM && (
+                    <button
+                      type="button"
+                      aria-label="Добавить ещё"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex size-14 shrink-0 items-center justify-center rounded-[10px] border border-dashed border-line text-[1.4rem] text-ink-muted hover:bg-ink/5 hover:text-ink"
+                    >
+                      +
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -4063,10 +4199,11 @@ export default function ChatClient({ me }: { me: Me }) {
                 ref={fileInputRef}
                 type="file"
                 accept="image/*,video/*"
+                multiple
                 hidden
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void pickAttachment(file);
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length > 0) void pickAttachments(files);
                   e.target.value = "";
                 }}
               />
@@ -4124,10 +4261,10 @@ export default function ChatClient({ me }: { me: Me }) {
                 disabled={!currentChat}
                 maxLength={MAX_MESSAGE_LENGTH}
                 className={`composer-textarea max-h-32 w-full resize-none rounded-[24px] border-none bg-field py-3 pl-5 text-base leading-[1.4] outline-none transition-colors focus:bg-card focus:ring-1 focus:ring-line disabled:opacity-60 ${
-                  message.trim() || attachment ? "pr-24" : "pr-14"
+                  message.trim() || attachments.length > 0 ? "pr-24" : "pr-14"
                 }`}
               />
-              {(message.trim() || attachment) && (
+              {(message.trim() || attachments.length > 0) && (
                 <button
                   type="button"
                   aria-label="Отправить позже"
@@ -4140,7 +4277,7 @@ export default function ChatClient({ me }: { me: Me }) {
                   <ClockIcon size={20} />
                 </button>
               )}
-              {message.trim() || attachment ? (
+              {message.trim() || attachments.length > 0 ? (
                 <button
                   type="submit"
                   aria-label="Отправить"
