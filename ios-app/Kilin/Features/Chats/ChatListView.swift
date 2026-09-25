@@ -49,9 +49,11 @@ struct ChatListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск")
             .toolbar { toolbarItems }
-            .toolbar(isSelecting ? .hidden : .automatic, for: .tabBar)
             .safeAreaInset(edge: .bottom) {
-                if isSelecting {
+                if !isSelecting {
+                    MainTabBar()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
                     ChatSelectionBar(
                         selected: selectedChats,
                         hasUnread: (selection.isEmpty ? app.chatList.chats : selectedChats).contains { $0.unread > 0 },
