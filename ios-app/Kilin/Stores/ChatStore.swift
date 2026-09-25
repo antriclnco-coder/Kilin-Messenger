@@ -18,7 +18,7 @@ final class ChatStore {
     private(set) var timeline: [Message] = []
     /// Лента по дням и сериям. Считается при изменении данных, а не при
     /// каждой перерисовке экрана.
-    private(set) var sections: [ChatDay] = []
+    private(set) var sections: [TimelineDay] = []
     private(set) var typing: [String] = []
     private(set) var loaded = false
     private(set) var total = 0

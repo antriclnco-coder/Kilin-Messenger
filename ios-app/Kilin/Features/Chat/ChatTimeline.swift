@@ -1,7 +1,7 @@
 import Foundation
 
 /// Строка ленты: сообщение и его место в серии подряд идущих от одного автора.
-struct ChatRow: Identifiable, Equatable {
+struct TimelineRow: Identifiable, Equatable {
     /// Стабильный id строки: у своего сообщения остаётся локальным и после
     /// того, как сервер выдал настоящий id, — пузырь не пересоздаётся.
     var id: String
@@ -11,15 +11,15 @@ struct ChatRow: Identifiable, Equatable {
 }
 
 /// Сообщения одного дня.
-struct ChatDay: Identifiable, Equatable {
+struct TimelineDay: Identifiable, Equatable {
     var date: Date
-    var rows: [ChatRow]
+    var rows: [TimelineRow]
     var id: Date { date }
 }
 
 enum ChatTimeline {
     /// По дням; подряд идущие сообщения одного автора (в пределах 5 минут) — серия.
-    static func sections(_ messages: [Message], stableIds: [String: String] = [:]) -> [ChatDay] {
+    static func sections(_ messages: [Message], stableIds: [String: String] = [:]) -> [TimelineDay] {
         let calendar = Calendar.current
         func sameRun(_ a: Message?, _ b: Message) -> Bool {
             guard let a else { return false }
@@ -28,11 +28,11 @@ enum ChatTimeline {
                 && calendar.isDate(a.date, inSameDayAs: b.date)
         }
 
-        var result: [ChatDay] = []
+        var result: [TimelineDay] = []
         for (index, message) in messages.enumerated() {
             let previous = index > 0 ? messages[index - 1] : nil
             let next = index + 1 < messages.count ? messages[index + 1] : nil
-            let row = ChatRow(
+            let row = TimelineRow(
                 id: stableIds[message.id] ?? message.id,
                 message: message,
                 first: !sameRun(previous, message),
@@ -42,7 +42,7 @@ enum ChatTimeline {
             if result.last?.date == day {
                 result[result.count - 1].rows.append(row)
             } else {
-                result.append(ChatDay(date: day, rows: [row]))
+                result.append(TimelineDay(date: day, rows: [row]))
             }
         }
         return result
