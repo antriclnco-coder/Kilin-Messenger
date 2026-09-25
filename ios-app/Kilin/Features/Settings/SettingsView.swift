@@ -1,129 +1,37 @@
 import SwiftUI
 
+/// Настройки в духе Telegram: шапка профиля и короткие группы строк
+/// с контурными значками в цвет темы. Подробности — на вложенных экранах.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(ThemeStore.self) private var themes
     @Environment(\.openURL) private var openURL
     @State private var editingProfile = false
+    @State private var showingQR = false
     @State private var confirmLogout = false
     @State private var smartReplies = SmartReplyModel.isEnabled
 
     var body: some View {
-        @Bindable var themes = themes
-
         NavigationStack {
             List {
-                Section {
-                    ProfileHeader(
-                        name: app.myUsername,
-                        fullName: app.me?.fullName,
-                        phone: app.me?.phone,
-                        style: app.me?.style ?? .empty,
-                        bio: app.me?.bio ?? ""
-                    ) {
-                        editingProfile = true
-                    }
-                    .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
-                    .listRowBackground(Color.clear)
-                }
-
-                Section {
-                    NavigationLink {
-                        ContactsView()
-                    } label: {
-                        Label("Контакты", systemImage: "person.crop.circle")
-                    }
-                }
-
-                Section("Оформление") {
-                    Picker(selection: $themes.appearance) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Label(mode.title, systemImage: mode.symbol).tag(mode)
-                        }
-                    } label: {
-                        Label("Тема", systemImage: "circle.lefthalf.filled")
-                    }
-                    .pickerStyle(.menu)
-                    NavigationLink {
-                        AppearanceView()
-                    } label: {
-                        LabeledContent {
-                            Text(themes.current.name).foregroundStyle(.secondary)
-                        } label: {
-                            Label("Темы и цвета чата", systemImage: "paintpalette")
-                        }
-                    }
-                }
-
-                Section("Уведомления") {
-                    LabeledContent {
-                        Text(notificationStatus).foregroundStyle(.secondary)
-                    } label: {
-                        Label("Push-уведомления", systemImage: "bell.badge")
-                    }
-                    if app.push.authorization == .denied {
-                        Button("Открыть настройки iPhone") {
-                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                        }
-                    } else if app.push.authorization == .notDetermined {
-                        Button("Включить уведомления") { Task { await app.push.requestAuthorization() } }
-                    }
-                }
-
-                if SmartReplyModel.isSupported {
-                    Section {
-                        Toggle(isOn: $smartReplies) {
-                            Label("Быстрые ответы", systemImage: "sparkles")
-                        }
-                        .onChange(of: smartReplies) { _, value in SmartReplyModel.isEnabled = value }
-                    } footer: {
-                        Text("Apple Intelligence предлагает варианты ответа прямо на iPhone. Переписка никуда не отправляется.")
-                    }
-                }
-
-                Section("Конфиденциальность") {
-                    NavigationLink {
-                        BlockedUsersView()
-                    } label: {
-                        LabeledContent {
-                            Text("\(app.blocked.count)").foregroundStyle(.secondary)
-                        } label: {
-                            Label("Заблокированные", systemImage: "hand.raised")
-                        }
-                    }
-                }
-
-                Section("Помощь") {
-                    Button {
-                        Task { await app.startChat(with: SupportAccount.username) }
-                    } label: {
-                        Label("Написать в поддержку", systemImage: "questionmark.bubble")
-                    }
-                    LabeledContent("Сервер", value: AppConfig.serverURL.host() ?? AppConfig.serverURL.absoluteString)
-                    LabeledContent("Версия", value: AppConfig.appVersion)
-                }
-
-                Section {
-                    Button("Выйти", systemImage: "rectangle.portrait.and.arrow.right") {
-                        confirmLogout = true
-                    }
-                    NavigationLink {
-                        DeleteAccountView()
-                    } label: {
-                        Label("Удалить аккаунт", systemImage: "person.crop.circle.badge.xmark")
-                            .foregroundStyle(.red)
-                    }
-                }
+                header
+                photoSection
+                peopleSection
+                preferencesSection
+                helpSection
+                accountSection
             }
+            .listSectionSpacing(.compact)
             .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbar }
             .task { await app.push.refreshAuthorization() }
             .navigationDestination(isPresented: $editingProfile) {
                 EditProfileView()
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Изменить") { editingProfile = true }
-                }
+            .sheet(isPresented: $showingQR) {
+                ProfileQRSheet(username: app.myUsername, link: profileLink)
+                    .presentationDetents([.medium])
             }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { Task { await app.logout() } }
@@ -131,59 +39,167 @@ struct SettingsView: View {
         }
     }
 
-    private var notificationStatus: String {
-        switch app.push.authorization {
-        case .authorized, .provisional, .ephemeral: "включены"
-        case .denied: "выключены"
-        default: "не настроены"
+    // MARK: Части экрана
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if !app.myUsername.isEmpty {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("QR-код профиля", systemImage: "qrcode") { showingQR = true }
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Изменить") { editingProfile = true }
         }
     }
-}
 
-/// Карточка профиля вверху настроек: аватар, имя, «о себе»
-/// и заметная кнопка редактирования.
-private struct ProfileHeader: View {
-    var name: String
-    var fullName: String?
-    var phone: String?
-    var style: AvatarStyle
-    var bio: String
-    var onEdit: () -> Void
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Button(action: onEdit) {
-                AvatarView(name: fullName ?? name, style: style, size: 96)
+    private var header: some View {
+        Section {
+            SettingsHeader(
+                username: app.myUsername,
+                fullName: app.me?.fullName,
+                phone: app.me?.phone,
+                style: app.me?.style ?? .empty
+            ) {
+                editingProfile = true
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Изменить профиль")
-
-            VStack(spacing: 4) {
-                Text(fullName ?? (name.isEmpty ? "Kilin" : "@\(name)"))
-                    .font(.title2.weight(.bold))
-                if fullName != nil || phone != nil {
-                    Text([fullName == nil || name.isEmpty ? nil : "@\(name)", phone.map(PhoneCountry.display)]
-                        .compactMap { $0 }
-                        .joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                Text(bio.isEmpty ? "Расскажите о себе — это увидят собеседники" : bio)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-            }
-
-            Button(action: onEdit) {
-                Label("Редактировать профиль", systemImage: "pencil")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 6)
-            }
-            .buttonStyle(.glass)
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+            .listRowBackground(Color.clear)
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    /// Как «Set Profile Photo» в Telegram — только пока фото нет.
+    @ViewBuilder
+    private var photoSection: some View {
+        if app.me?.style.avatar == nil {
+            Section {
+                Button { editingProfile = true } label: {
+                    Label {
+                        Text("Выбрать фотографию")
+                    } icon: {
+                        Image("settings-camera")
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 22, height: 22)
+                    }
+                }
+                .foregroundStyle(.tint)
+            }
+        }
+    }
+
+    private var peopleSection: some View {
+        Section {
+            NavigationLink {
+                ProfileView(username: app.myUsername)
+            } label: {
+                SettingsLabel(title: "Мой профиль", icon: "profile")
+            }
+            .disabled(app.myUsername.isEmpty)
+            NavigationLink {
+                ContactsView()
+            } label: {
+                SettingsLabel(title: "Контакты", icon: "contacts")
+            }
+        }
+    }
+
+    private var preferencesSection: some View {
+        Section {
+            Button(action: openNotificationSettings) {
+                LabeledContent {
+                    Text(notificationStatus)
+                } label: {
+                    SettingsLabel(title: "Уведомления", icon: "bell")
+                }
+            }
+            .foregroundStyle(.primary)
+
+            NavigationLink {
+                BlockedUsersView()
+            } label: {
+                LabeledContent {
+                    if !app.blocked.isEmpty { Text("\(app.blocked.count)") }
+                } label: {
+                    SettingsLabel(title: "Заблокированные", icon: "lock")
+                }
+            }
+
+            NavigationLink {
+                AppearanceView()
+            } label: {
+                LabeledContent {
+                    Text(themes.current.name)
+                } label: {
+                    SettingsLabel(title: "Оформление", icon: "appearance")
+                }
+            }
+
+            if SmartReplyModel.isSupported {
+                Toggle(isOn: $smartReplies) {
+                    SettingsLabel(title: "Быстрые ответы", icon: "sparkles")
+                }
+                .onChange(of: smartReplies) { _, value in SmartReplyModel.isEnabled = value }
+                .accessibilityHint("Apple Intelligence предлагает ответы прямо на iPhone, переписка никуда не отправляется")
+            }
+        }
+    }
+
+    private var helpSection: some View {
+        Section {
+            Button {
+                Task { await app.startChat(with: SupportAccount.username) }
+            } label: {
+                SettingsLabel(title: "Поддержка", icon: "support")
+            }
+            NavigationLink {
+                AboutView()
+            } label: {
+                LabeledContent {
+                    Text(AppConfig.appVersion)
+                } label: {
+                    SettingsLabel(title: "О приложении", icon: "info")
+                }
+            }
+        }
+    }
+
+    private var accountSection: some View {
+        Section {
+            Button { confirmLogout = true } label: {
+                SettingsLabel(title: "Выйти", icon: "logout", destructive: true)
+            }
+            NavigationLink {
+                DeleteAccountView()
+            } label: {
+                SettingsLabel(title: "Удалить аккаунт", icon: "trash", destructive: true)
+            }
+        }
+    }
+
+    // MARK: Данные
+
+    private var profileLink: URL {
+        AppConfig.serverURL.appending(path: "profile").appending(path: app.myUsername)
+    }
+
+    private var notificationStatus: String {
+        switch app.push.authorization {
+        case .authorized, .provisional, .ephemeral: "Вкл."
+        case .denied: "Выкл."
+        default: "Включить"
+        }
+    }
+
+    /// Ещё не спрашивали — спрашиваем; иначе — в настройки iPhone,
+    /// где уведомления включают и выключают.
+    private func openNotificationSettings() {
+        if app.push.authorization == .notDetermined {
+            Task { await app.push.requestAuthorization() }
+        } else if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            openURL(url)
+        }
     }
 }
 
