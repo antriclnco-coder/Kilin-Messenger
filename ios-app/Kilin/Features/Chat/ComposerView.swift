@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -14,9 +15,12 @@ struct ComposerView: View {
 
     @State private var recorder = VoiceRecorder()
     @State private var smartReplies = SmartReplyModel()
-    @State private var photoItem: PhotosPickerItem?
+    @State private var showAttachments = false
+    /// Выбор из листа вложений — выполняется, когда лист закроется.
+    @State private var attachmentAction: AttachmentAction?
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
-    @State private var showCamera = false
+    @State private var showFiles = false
     @State private var processing = false
     @State private var sentCount = 0
     @State private var mediaError: String?
@@ -131,22 +135,36 @@ struct ComposerView: View {
         .onChange(of: store.replyTo?.id) { _, id in
             if id != nil { focused = true }
         }
+        .sheet(isPresented: $showAttachments, onDismiss: runAttachmentAction) {
+            AttachmentSheet(caption: $store.draft) { attachmentAction = $0 }
+                .presentationDetents([.medium, .large])
+        }
+        // Системная медиатека — когда доступа к фото нет: ей он не нужен.
         .photosPicker(
             isPresented: $showPhotoPicker,
-            selection: $photoItem,
+            selection: $photoItems,
+            maxSelectionCount: AttachmentSheet.maxSelection,
+            selectionBehavior: .ordered,
             matching: .any(of: [.images, .videos]),
             preferredItemEncoding: .compatible
         )
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            photoItem = nil
-            Task { await sendPicked(item) }
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            Task { await sendEach(items, encode: Self.encodePicked) }
         }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { result in
-                Task { await sendCaptured(result) }
+        .fileImporter(
+            isPresented: $showFiles,
+            allowedContentTypes: [.image, .movie],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                let picked = Array(urls.prefix(AttachmentSheet.maxSelection))
+                Task { await sendEach(picked, encode: Self.encodeFile) }
+            case .failure(let error):
+                mediaError = error.localizedDescription
             }
-            .ignoresSafeArea()
         }
         .sensoryFeedback(.success, trigger: sentCount)
         .task(id: store.timeline.last?.id) {
@@ -158,11 +176,9 @@ struct ComposerView: View {
 
     @ViewBuilder
     private var inputControls: some View {
-        Menu {
-            Button("Фото или видео", systemImage: "photo.on.rectangle") { showPhotoPicker = true }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button("Камера", systemImage: "camera") { showCamera = true }
-            }
+        Button {
+            focused = false
+            showAttachments = true
         } label: {
             Group {
                 if processing {
@@ -175,6 +191,7 @@ struct ComposerView: View {
             .frame(width: 44, height: 44)
             .contentShape(Circle())
         }
+        .buttonStyle(.plain)
         .foregroundStyle(.primary)
         .glassEffect(.regular.interactive(), in: .circle)
         .glassEffectID("attach", in: glass)
@@ -348,45 +365,83 @@ struct ComposerView: View {
         }
     }
 
-    private func sendPicked(_ item: PhotosPickerItem) async {
-        processing = true
-        defer { processing = false }
-        do {
-            let isMovie = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
-            if isMovie {
-                guard let movie = try await item.loadTransferable(type: PickedMovie.self) else {
-                    mediaError = "Не удалось открыть видео"
-                    return
-                }
-                store.send(attachment: try await MediaEncoder.video(at: movie.url), caption: takeCaption())
-            } else {
-                let data = try await item.loadTransferable(type: Data.self)
-                guard let data, let image = UIImage(data: data) else {
-                    mediaError = "Не удалось открыть фото"
-                    return
-                }
-                store.send(attachment: try await MediaEncoder.image(image), caption: takeCaption())
-            }
-            sentCount += 1
-        } catch {
-            mediaError = error.localizedDescription
+    /// Лист вложений закрылся — выполнить то, что в нём выбрали.
+    private func runAttachmentAction() {
+        guard let action = attachmentAction else { return }
+        attachmentAction = nil
+        switch action {
+        case .sendAssets(let assets):
+            Task { await sendEach(assets, encode: Self.encodeAsset) }
+        case .sendCaptured(let result):
+            Task { await sendEach([result], encode: Self.encodeCaptured) }
+        case .openFiles:
+            showFiles = true
+        case .openPhotoPicker:
+            showPhotoPicker = true
         }
     }
 
-    private func sendCaptured(_ result: CameraPicker.Result) async {
+    /// Вложения уходят по одному, по порядку выбора. Подпись — к первому
+    /// отправленному; ошибка одного не останавливает остальные.
+    private func sendEach<Item>(_ items: [Item], encode: (Item) async throws -> OutgoingAttachment) async {
+        guard !items.isEmpty else { return }
         processing = true
         defer { processing = false }
-        do {
-            switch result {
-            case .image(let image):
-                store.send(attachment: try await MediaEncoder.image(image), caption: takeCaption())
-            case .video(let url):
-                store.send(attachment: try await MediaEncoder.video(at: url), caption: takeCaption())
+        var caption = takeCaption()
+        var sent = 0
+        for item in items {
+            do {
+                store.send(attachment: try await encode(item), caption: caption)
+                caption = ""
+                sent += 1
+            } catch {
+                mediaError = error.localizedDescription
             }
-            sentCount += 1
-        } catch {
-            mediaError = error.localizedDescription
         }
+        // Ничего не ушло — подпись возвращается в поле, а не теряется.
+        if !caption.isEmpty, store.draft.isEmpty { store.draft = caption }
+        if sent > 0 { sentCount += 1 }
+    }
+
+    private static func encodeAsset(_ asset: PHAsset) async throws -> OutgoingAttachment {
+        if asset.mediaType == .video {
+            return try await MediaEncoder.video(PhotoLibrary.video(for: asset))
+        }
+        return try await MediaEncoder.image(PhotoLibrary.image(for: asset))
+    }
+
+    private static func encodeCaptured(_ result: CameraPicker.Result) async throws -> OutgoingAttachment {
+        switch result {
+        case .image(let image): return try await MediaEncoder.image(image)
+        case .video(let url): return try await MediaEncoder.video(at: url)
+        }
+    }
+
+    private static func encodePicked(_ item: PhotosPickerItem) async throws -> OutgoingAttachment {
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+            guard let movie = try await item.loadTransferable(type: PickedMovie.self) else {
+                throw MediaEncoder.EncodeError.cannotOpen("Не удалось открыть видео")
+            }
+            return try await MediaEncoder.video(at: movie.url)
+        }
+        guard let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+            throw MediaEncoder.EncodeError.cannotOpen("Не удалось открыть фото")
+        }
+        return try await MediaEncoder.image(image)
+    }
+
+    /// Файл из «Файлов»: ссылка с ограниченным доступом — открываем на время чтения.
+    private static func encodeFile(_ url: URL) async throws -> OutgoingAttachment {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+            return try await MediaEncoder.video(at: url)
+        }
+        let data = try Data(contentsOf: url)
+        guard let image = UIImage(data: data) else {
+            throw MediaEncoder.EncodeError.cannotOpen("Не удалось открыть фото")
+        }
+        return try await MediaEncoder.image(image)
     }
 
     /// Текст из поля уходит подписью к фото/видео.
