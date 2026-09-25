@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// Нижняя панель: общий стеклянный пузырь «Контакты · Звонки · Чаты»
-/// и отдельный круг с аватаркой справа — профиль и настройки.
-/// Системный таб-бар так разделить не умеет, поэтому панель своя.
+/// Нижняя панель: один компактный стеклянный пузырь по центру —
+/// «Контакты · Звонки · Чаты» и аватарка (профиль и настройки).
+/// Своя, а не системная: системный таб-бар всегда во всю ширину.
 /// Ставится на корневые экраны вкладок (`mainTabBar()`), поэтому при
 /// переходе в чат уезжает вместе с экраном.
 struct MainTabBar: View {
     @Environment(AppModel.self) private var app
     @Namespace private var selection
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 58
+    /// Ширина одной вкладки: пузырь не тянется во всю ширину экрана.
+    @ScaledMetric(relativeTo: .body) private var itemWidth: CGFloat = 70
 
     var body: some View {
         VStack(spacing: 8) {
@@ -19,20 +21,15 @@ struct MainTabBar: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
-                    HStack(spacing: 0) {
-                        item(.contacts, title: "Контакты", systemImage: "person.crop.circle")
-                        item(.calls, title: "Звонки", systemImage: "phone", badge: missedCalls)
-                        item(.chats, title: "Чаты", systemImage: "bubble.left.and.bubble.right", badge: app.chatList.totalUnread)
-                    }
-                    .padding(4)
-                    .frame(height: height)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-
-                    profileButton
-                }
+            HStack(spacing: 0) {
+                item(.contacts, title: "Контакты", systemImage: "person.crop.circle")
+                item(.calls, title: "Звонки", systemImage: "phone", badge: missedCalls)
+                item(.chats, title: "Чаты", systemImage: "bubble.left.and.bubble.right", badge: app.chatList.totalUnread)
+                profileItem
             }
+            .padding(4)
+            .frame(height: height)
+            .glassEffect(.regular.interactive(), in: .capsule)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 2)
@@ -58,7 +55,8 @@ struct MainTabBar: View {
                     .minimumScaleFactor(0.8)
             }
             .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: itemWidth)
+            .frame(maxHeight: .infinity)
             .background {
                 if selected {
                     Capsule()
@@ -74,22 +72,37 @@ struct MainTabBar: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var profileButton: some View {
+    /// Аватарка вместо значка: профиль и настройки.
+    private var profileItem: some View {
         let selected = app.selectedTab == .profile
         return Button { select(.profile) } label: {
-            AvatarView(
-                name: app.me?.displayName ?? app.myUsername,
-                style: app.me?.style ?? .empty,
-                size: height - 14
-            )
-            .overlay {
-                Circle().strokeBorder(.tint, lineWidth: selected ? 2 : 0)
+            VStack(spacing: 2) {
+                AvatarView(
+                    name: app.me?.displayName ?? app.myUsername,
+                    style: app.me?.style ?? .empty,
+                    size: 26
+                )
+                .overlay {
+                    Circle().strokeBorder(.tint, lineWidth: selected ? 2 : 0)
+                }
+                Text("Профиль")
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
             }
-            .padding(7)
-            .contentShape(.circle)
+            .frame(maxWidth: itemWidth)
+            .frame(maxHeight: .infinity)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                        .matchedGeometryEffect(id: "selection", in: selection)
+                }
+            }
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Профиль и настройки")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

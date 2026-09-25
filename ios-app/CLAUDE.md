@@ -25,7 +25,7 @@
 | Где | Что |
 |---|---|
 | `Kilin/App/AppModel.swift` | сессия (`Phase`), навигация (`MainTab`, `ChatRoute`), блокировки, deep link `kilin://chat/<id>` |
-| `Kilin/Features/Root/MainTabBar.swift` | своя нижняя панель: пузырь «Контакты · Звонки · Чаты» + круг с аватаркой (профиль и настройки). Системного `TabView` нет — вкладки лежат в `ZStack` (`MainTabView`), панель ставится на корневые экраны через `.mainTabBar()` |
+| `Kilin/Features/Root/MainTabBar.swift` | своя нижняя панель: один компактный пузырь по центру: «Контакты · Звонки · Чаты» и аватарка (профиль и настройки). Системного `TabView` нет — вкладки лежат в `ZStack` (`MainTabView`), панель ставится на корневые экраны через `.mainTabBar()` |
 | `Kilin/App/PushManager.swift` | APNs-токены, категории `MESSAGE`/`CALL`, действия «Ответить»/«Прочитано», `PKPushRegistry` |
 | `Kilin/Calls/CallManager.swift` | конечный автомат звонка, `CXProvider`/`CXCallController`, опрос `/api/calls`, ICE restart по `NWPathMonitor`, история |
 | `Kilin/Calls/WebRTCClient.swift` | `RTCPeerConnection` на своей `DispatchQueue`, non-trickle → trickle |
