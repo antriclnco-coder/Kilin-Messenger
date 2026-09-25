@@ -128,15 +128,19 @@ struct MainTabView: View {
         @Bindable var app = app
 
         TabView(selection: $app.selectedTab) {
-            Tab("Чаты", systemImage: "bubble.left.and.bubble.right", value: MainTab.chats) {
-                ChatsTab()
+            Tab("Контакты", systemImage: "person.crop.circle", value: MainTab.contacts) {
+                ContactsTab()
             }
-            .badge(app.chatList.totalUnread)
 
             Tab("Звонки", systemImage: "phone", value: MainTab.calls) {
                 CallsView()
             }
-            .badge(app.calls.history.records.prefix(20).filter { $0.missed && $0.date > Date().addingTimeInterval(-86_400) }.count)
+            .badge(missedCalls)
+
+            Tab("Чаты", systemImage: "bubble.left.and.bubble.right", value: MainTab.chats) {
+                ChatsTab()
+            }
+            .badge(app.chatList.totalUnread)
 
             Tab("Настройки", systemImage: "gearshape", value: MainTab.settings) {
                 SettingsView()
@@ -155,6 +159,12 @@ struct MainTabView: View {
                 await app.push.requestAuthorization()
             }
         }
+    }
+
+    /// Пропущенные за последние сутки — счётчик на вкладке «Звонки».
+    private var missedCalls: Int {
+        let dayAgo = Date().addingTimeInterval(-86_400)
+        return app.calls.history.records.prefix(20).filter { $0.missed && $0.date > dayAgo }.count
     }
 }
 
@@ -175,6 +185,14 @@ private extension View {
                         .padding(.bottom, 64)
                 }
             }
+        }
+    }
+}
+
+struct ContactsTab: View {
+    var body: some View {
+        NavigationStack {
+            ContactsView()
         }
     }
 }

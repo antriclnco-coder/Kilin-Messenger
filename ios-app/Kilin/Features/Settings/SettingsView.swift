@@ -24,7 +24,7 @@ struct SettingsView: View {
             .listSectionSpacing(.compact)
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
+            .toolbar { toolbarItems }
             .task { await app.push.refreshAuthorization() }
             .navigationDestination(isPresented: $editingProfile) {
                 EditProfileView()
@@ -42,7 +42,7 @@ struct SettingsView: View {
     // MARK: Части экрана
 
     @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
+    private var toolbarItems: some ToolbarContent {
         if !app.myUsername.isEmpty {
             ToolbarItem(placement: .topBarLeading) {
                 Button("QR-код профиля", systemImage: "qrcode") { showingQR = true }
@@ -97,11 +97,6 @@ struct SettingsView: View {
                 SettingsLabel(title: "Мой профиль", icon: "profile")
             }
             .disabled(app.myUsername.isEmpty)
-            NavigationLink {
-                ContactsView()
-            } label: {
-                SettingsLabel(title: "Контакты", icon: "contacts")
-            }
         }
     }
 

@@ -12,6 +12,9 @@ struct ChatListView: View {
     @State private var filter = ""
     @State private var chatFilter: ChatFilter = .all
     @State private var editingFolders = false
+    /// Режим «Изменить»: выбор нескольких чатов, как в Telegram.
+    @State private var isSelecting = false
+    @State private var selection: Set<String> = []
 
     private var activeFolder: ChatFolder? {
         guard case .folder(let id) = chatFilter else { return nil }
@@ -40,13 +43,26 @@ struct ChatListView: View {
 
     var body: some View {
         content
+            // Заголовок нужен для кнопки «назад» и VoiceOver; на экране
+            // его место занимает `ChatListStatus`.
             .navigationTitle("Чаты")
-            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск по чатам")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Новый чат", systemImage: "square.and.pencil") { showNewChat = true }
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск")
+            .toolbar { toolbarItems }
+            .toolbar(isSelecting ? .hidden : .automatic, for: .tabBar)
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting {
+                    ChatSelectionBar(
+                        selected: selectedChats,
+                        hasUnread: (selection.isEmpty ? app.chatList.chats : selectedChats).contains { $0.unread > 0 },
+                        onRead: readSelected,
+                        onMute: muteSelected,
+                        onPin: pinSelected
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.snappy, value: isSelecting)
             .refreshable { await app.chatList.refresh() }
             .sheet(isPresented: $showNewChat) {
                 NewChatView()
@@ -62,7 +78,92 @@ struct ChatListView: View {
                     chatFilter = .all
                 }
             }
+            .onChange(of: app.chatList.chats) { _, chats in
+                // Выбранный чат исчез (удалили, вышли из группы) — убираем из выбора.
+                let ids = Set(chats.map(\.id))
+                if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
+            }
     }
+
+    // MARK: Панель
+
+    @ToolbarContentBuilder
+    private var toolbarItems: some ToolbarContent {
+        if isSelecting || !app.chatList.chats.isEmpty {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(isSelecting ? "Готово" : "Изменить") { setSelecting(!isSelecting) }
+                    .fontWeight(isSelecting ? .semibold : .regular)
+            }
+        }
+        ToolbarItem(placement: .principal) {
+            ChatListStatus(
+                selectedCount: isSelecting ? selection.count : nil,
+                offline: app.chatList.loaded && app.chatList.error != nil
+            )
+        }
+        if !isSelecting {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Новый чат", systemImage: "square.and.pencil") { showNewChat = true }
+            }
+        }
+    }
+
+    // MARK: Выбор чатов
+
+    private var selectedChats: [ChatSummary] {
+        app.chatList.chats.filter { selection.contains($0.id) }
+    }
+
+    private func setSelecting(_ value: Bool) {
+        withAnimation(.snappy) {
+            isSelecting = value
+            selection = []
+        }
+    }
+
+    private func toggleSelection(_ chatId: String) {
+        if selection.contains(chatId) {
+            selection.remove(chatId)
+        } else {
+            selection.insert(chatId)
+        }
+    }
+
+    /// Ничего не выбрано — читаем все чаты.
+    private func readSelected() {
+        let targets = (selection.isEmpty ? app.chatList.chats : selectedChats).filter { $0.unread > 0 }
+        for chat in targets { app.chatList.markRead(chat.id) }
+        setSelecting(false)
+        Task {
+            for chat in targets {
+                _ = try? await app.api.messages(chat.id, markRead: true, limit: 1)
+            }
+        }
+    }
+
+    private func muteSelected() {
+        let chats = selectedChats
+        let mute = !chats.allSatisfy(\.muted)
+        setSelecting(false)
+        Task {
+            for chat in chats where chat.muted != mute {
+                await app.chatList.setMuted(chat.id, mute)
+            }
+        }
+    }
+
+    private func pinSelected() {
+        let chats = selectedChats
+        let pin = !chats.allSatisfy(\.pinned)
+        setSelecting(false)
+        Task {
+            for chat in chats where chat.pinned != pin {
+                await app.chatList.setPinned(chat.id, pin)
+            }
+        }
+    }
+
+    // MARK: Список
 
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -146,12 +247,7 @@ struct ChatListView: View {
                         .listRowSeparator(.hidden)
                 }
                 ForEach(chats) { chat in
-                    // Ссылка прозрачная — без системной стрелки справа.
-                    ChatRow(chat: chat, showsDivider: chat.id != chats.last?.id)
-                    .background {
-                        NavigationLink(value: ChatRoute.chat(chat.id)) { EmptyView() }
-                            .opacity(0)
-                    }
+                    row(for: chat)
                     .listRowInsets(EdgeInsets(top: 0, leading: ChatRow.inset, bottom: 0, trailing: ChatRow.inset))
                     .listRowSeparator(.hidden)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -210,6 +306,32 @@ struct ChatListView: View {
             }
             .listStyle(.plain)
             .contentMargins(.top, 4, for: .scrollContent)
+        }
+    }
+
+    /// Обычно строка открывает чат; в режиме «Изменить» — отмечает его.
+    @ViewBuilder
+    private func row(for chat: ChatSummary) -> some View {
+        let divider = chat.id != chats.last?.id
+        if isSelecting {
+            let selected = selection.contains(chat.id)
+            Button { toggleSelection(chat.id) } label: {
+                HStack(spacing: 12) {
+                    SelectionMark(selected: selected)
+                    ChatRow(chat: chat, showsDivider: divider)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .transition(.move(edge: .leading).combined(with: .opacity))
+        } else {
+            // Ссылка прозрачная — без системной стрелки справа.
+            ChatRow(chat: chat, showsDivider: divider)
+                .background {
+                    NavigationLink(value: ChatRoute.chat(chat.id)) { EmptyView() }
+                        .opacity(0)
+                }
         }
     }
 }
