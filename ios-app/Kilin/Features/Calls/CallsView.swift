@@ -23,9 +23,10 @@ struct CallsView: View {
                     ContentUnavailableView(
                         filter == .missed ? "Пропущенных нет" : "Звонков пока не было",
                         systemImage: "phone",
-                        description: Text("Позвонить можно из личного чата — кнопка с трубкой вверху.")
+                        description: Text("Позвонить можно из профиля собеседника или долгим нажатием на чат.")
                     )
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
                 ForEach(records) { record in
                     CallRecordRow(record: record) { callBack(record) }
@@ -36,7 +37,9 @@ struct CallsView: View {
                         }
                 }
             }
+            .listStyle(.plain)
             .navigationTitle("Звонки")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Picker("Фильтр", selection: $filter) {
