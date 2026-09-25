@@ -179,7 +179,7 @@ private struct PopOnChange<Value: Equatable>: ViewModifier {
 
     func body(content: Content) -> some View {
         let still = reduceMotion
-        content.keyframeAnimator(initialValue: 1.0, trigger: value) { view, scale in
+        return content.keyframeAnimator(initialValue: CGFloat(1), trigger: value) { view, scale in
             view.scaleEffect(still ? 1 : scale)
         } keyframes: { _ in
             KeyframeTrack {
