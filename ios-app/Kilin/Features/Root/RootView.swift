@@ -2,29 +2,50 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var onboarding
 
     var body: some View {
         @Bindable var app = app
         @Bindable var calls = app.calls
 
-        Group {
-            switch app.phase {
-            case .launching:
-                SplashView()
-            case .signedOut:
-                AuthView()
-            case .needsUsername:
-                UsernameView()
-            case .signedIn:
-                if app.needsProfileSetup {
-                    ProfileSetupView()
-                } else {
-                    MainTabView()
+        ZStack {
+            // Один фон на все экраны входа: при смене шага он не мигает,
+            // а перетекает (см. KilinBackdrop).
+            if isOnboarding {
+                KilinBackdrop(step: onboardingStep ?? 0)
+                    .transition(.opacity)
+            }
+
+            Group {
+                switch app.phase {
+                case .launching:
+                    SplashView()
+                case .signedOut:
+                    AuthView()
+                case .needsUsername:
+                    UsernameView()
+                case .signedIn:
+                    if app.needsProfileSetup {
+                        ProfileSetupView()
+                    } else {
+                        MainTabView()
+                    }
                 }
             }
+            .transition(.onboardingStep(reduceMotion: reduceMotion))
         }
-        .animation(.smooth, value: app.phase)
-        .animation(.smooth, value: app.needsProfileSetup)
+        .environment(\.onboardingNamespace, onboarding)
+        .animation(stepAnimation, value: app.phase)
+        .animation(stepAnimation, value: app.needsProfileSetup)
+        .overlay(alignment: .top) {
+            if let step = onboardingStep {
+                OnboardingProgress(step: step)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(stepAnimation, value: onboardingStep)
         .fullScreenCover(isPresented: $calls.isScreenPresented) {
             CallScreen()
                 .environment(app)
@@ -42,21 +63,36 @@ struct RootView: View {
         }
         .animation(.snappy, value: app.notice)
     }
+
+    /// Экраны до основного интерфейса: заставка, вход, имя, профиль.
+    private var isOnboarding: Bool {
+        app.phase != .signedIn || app.needsProfileSetup
+    }
+
+    /// Шаг регистрации для индикатора; nil — индикатор не нужен
+    /// (заставка, обычный вход, основной интерфейс).
+    private var onboardingStep: Int? {
+        switch app.phase {
+        case .launching: nil
+        case .signedOut: app.signUpMode ? 0 : nil
+        case .needsUsername: 1
+        case .signedIn: app.needsProfileSetup ? 2 : nil
+        }
+    }
+
+    private var stepAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.25) : .spring(duration: 0.65, bounce: 0.18)
+    }
 }
 
 private struct SplashView: View {
     var body: some View {
-        ZStack {
-            KilinBackdrop()
-            VStack(spacing: 16) {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 56, weight: .semibold))
-                    .foregroundStyle(Color(.systemBackground))
-                    .frame(width: 104, height: 104)
-                    .glassEffect(.regular.tint(.primary), in: .rect(cornerRadius: 28))
-                ProgressView()
-            }
+        VStack(spacing: 20) {
+            KilinLogo(size: 104, breathing: true)
+            ProgressView()
+                .staggeredAppear(1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
