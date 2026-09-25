@@ -35,7 +35,8 @@
 | `Kilin/Stores/RealtimeClient.swift` | поток `/api/events` (SSE): сигнал `.kilinRealtimeChange`, переподключение с паузой |
 | `Kilin/Stores/Outbox.swift` | очередь неотправленных на диске: переживает перезапуск, досылает по сети/сигналу, `clientId` против дублей |
 | `Kilin/Features/Chat/ChatExtras.swift` | плашка закреплённых, поиск по чату, выбор времени и список отложенных |
-| `Kilin/Features/Chat/AttachmentSheet.swift` | лист «+» в чате: сетка фото/видео из медиатеки, альбомы, камера первой плиткой (живое превью — `CameraPreview.swift`, только если доступ к камере уже дан), выбор до 10 с номерами, подпись = черновик чата. Выбор (`AttachmentAction`) выполняет `ComposerView` после закрытия листа: «Файлы» и системная медиатека открываются уже без листа |
+| `Kilin/Features/Chat/AttachmentSheet.swift` | лист «+» в чате: сетка фото/видео из медиатеки, альбомы, камера первой плиткой (живое превью — `CameraPreview.swift`, только если доступ к камере уже дан), выбор до 10 с номерами (несколько — уходят альбомом), долгое нажатие — крупный предпросмотр, подпись = черновик чата. Выбор (`AttachmentAction`) выполняет `ComposerView` после закрытия листа: «Файлы» и системная медиатека открываются уже без листа |
+| `Kilin/Features/Chat/AlbumGrid.swift` | альбом в пузыре: раскладка рядов `AlbumLayout` (как `albumRows` в вебе), плитки. Склейку сообщений с одним `albumId` делает `ChatTimeline` (`TimelineRow.album`), листание в просмотре — `MediaPager` в `MediaViewer.swift` |
 | `Kilin/Media/PhotoLibrary.swift` | PhotoKit: доступ (полный / «только выбранные» / нет), альбомы, миниатюры потоком (черновая → чёткая), оригиналы для отправки с докачкой из iCloud |
 | `Kilin/Intelligence/Transcriber.swift` | расшифровка голосовых (`SFSpeechRecognizer`, на устройстве, если язык поддерживается) |
 | `KilinWidget/` | виджет «Чаты Kilin» (WidgetKit): читает `WidgetSnapshot` из группы приложений |

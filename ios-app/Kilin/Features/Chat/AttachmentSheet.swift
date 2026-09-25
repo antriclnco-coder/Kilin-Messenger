@@ -1,3 +1,4 @@
+import AVFoundation
 import Photos
 import SwiftUI
 
@@ -115,6 +116,18 @@ struct AttachmentSheet: View {
                         AssetCell(asset: asset, library: library, side: thumbnailSide, order: position, accent: accent)
                     }
                     .buttonStyle(.plain)
+                    // Долгое нажатие — крупный предпросмотр (видео играет) и действия.
+                    .contextMenu {
+                        Button(
+                            position == nil ? "Выбрать" : "Убрать из выбранных",
+                            systemImage: position == nil ? "checkmark.circle" : "circle"
+                        ) { toggle(asset) }
+                        if selection.isEmpty {
+                            Button("Отправить", systemImage: "arrow.up.circle") { finish(.sendAssets([asset])) }
+                        }
+                    } preview: {
+                        AssetPreview(asset: asset, library: library)
+                    }
                     .accessibilityLabel(AssetCell.accessibilityLabel(for: asset))
                     .accessibilityValue(AssetCell.accessibilityValue(for: position))
                     .accessibilityAddTraits(position != nil ? .isSelected : [])
@@ -441,5 +454,70 @@ private struct SelectionBadge: View {
         .frame(width: 24, height: 24)
         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
         .animation(.bouncy, value: order)
+    }
+}
+
+/// Крупный предпросмотр по долгому нажатию: фото целиком, видео играет без звука.
+private struct AssetPreview: View {
+    let asset: PHAsset
+    let library: PhotoLibrary
+
+    @State private var image: UIImage?
+    @State private var player: AVPlayer?
+
+    /// Размер под пропорции снимка, в пределах 340×460.
+    private var size: CGSize {
+        let width = CGFloat(max(asset.pixelWidth, 1)), height = CGFloat(max(asset.pixelHeight, 1))
+        let scale = min(340 / width, 460 / height)
+        return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ProgressView().tint(.white)
+            }
+            if let player {
+                PlayerLayerView(player: player)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .task {
+            for await thumbnail in library.thumbnails(for: asset, side: 1200) {
+                image = thumbnail
+            }
+            guard asset.mediaType == .video, let item = await PhotoLibrary.playerItem(for: asset) else { return }
+            let player = AVPlayer(playerItem: item)
+            player.isMuted = true
+            self.player = player
+            player.play()
+        }
+        .onDisappear { player?.pause() }
+    }
+}
+
+/// Слой проигрывателя без системных контролов — для предпросмотра.
+private struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerView {
+        let view = PlayerView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateUIView(_ view: PlayerView, context: Context) {
+        view.playerLayer.player = player
+    }
+
+    final class PlayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 }

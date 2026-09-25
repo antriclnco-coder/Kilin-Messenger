@@ -45,6 +45,8 @@ export async function POST(request: Request, ctx: Ctx) {
     clientId?: string;
     // Время отправки (мс): в будущем — сообщение станет отложенным.
     sendAt?: number;
+    // Общий id фото/видео, отправленных одним альбомом.
+    albumId?: string;
   };
   try {
     body = await request.json();
@@ -60,7 +62,7 @@ export async function POST(request: Request, ctx: Ctx) {
     body.replyTo,
     body.attachment ?? null,
     null,
-    { clientId: body.clientId, sendAt: body.sendAt },
+    { clientId: body.clientId, sendAt: body.sendAt, albumId: body.albumId },
   );
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
@@ -70,7 +72,8 @@ export async function POST(request: Request, ctx: Ctx) {
   }
 
   // Push и пересылка в поддержку не должны тормозить ответ клиенту.
-  if (!result.duplicate) {
+  // У альбома уведомление одно — по первому фото.
+  if (!result.duplicate && !result.albumFollowUp) {
     void announceMessage({
       chatId: id,
       messageId: result.messageId,

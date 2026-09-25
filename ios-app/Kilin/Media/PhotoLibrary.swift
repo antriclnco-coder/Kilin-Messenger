@@ -169,6 +169,18 @@ final class PhotoLibrary {
         }
     }
 
+    /// Видео для предпросмотра в листе (без перекодирования).
+    nonisolated static func playerItem(for asset: PHAsset) async -> AVPlayerItem? {
+        await withCheckedContinuation { continuation in
+            let options = PHVideoRequestOptions()
+            options.deliveryMode = .automatic
+            options.isNetworkAccessAllowed = true
+            PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                continuation.resume(returning: item)
+            }
+        }
+    }
+
     // MARK: Выборки
 
     nonisolated private static func currentAccess() -> Access {

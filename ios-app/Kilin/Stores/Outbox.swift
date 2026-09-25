@@ -25,6 +25,8 @@ struct OutboxItem: Codable, Identifiable, Hashable {
     /// Копия медиа для превью в ленте (фото, голосовое).
     var mediaFile: String?
     var createdAt: Double
+    /// Общий id фото/видео одного альбома.
+    var albumId: String?
     /// Сервер не принял: причина. Такое сообщение ждёт «Повторить» или «Удалить».
     var failure: String?
 }
@@ -92,7 +94,7 @@ final class Outbox {
     // MARK: Постановка в очередь
 
     @discardableResult
-    func enqueue(chatId: String, text: String, reply: Message?, attachment: OutgoingAttachment?) -> OutboxItem {
+    func enqueue(chatId: String, text: String, reply: Message?, attachment: OutgoingAttachment?, albumId: String? = nil) -> OutboxItem {
         let id = "local-" + UUID().uuidString
         var item = OutboxItem(
             id: id,
@@ -105,7 +107,8 @@ final class Outbox {
             },
             attachmentKind: attachment?.kind,
             attachmentName: attachment?.name,
-            createdAt: Date().timeIntervalSince1970 * 1000
+            createdAt: Date().timeIntervalSince1970 * 1000,
+            albumId: albumId
         )
         if let attachment {
             let payload = id + ".dataurl"
@@ -135,6 +138,7 @@ final class Outbox {
             localURL: item.mediaFile.map { Self.folder.appendingPathComponent($0) }
         )
         message.timestamp = item.createdAt
+        message.albumId = item.albumId
         message.delivery = item.failure.map { .failed($0) } ?? .sending
         return message
     }
@@ -192,7 +196,8 @@ final class Outbox {
                     text: item.text,
                     replyTo: item.replyTo,
                     attachment: attachment,
-                    clientId: item.clientId
+                    clientId: item.clientId,
+                    albumId: item.albumId
                 )
                 delivered(item, serverId: response.id)
                 retryDelay = 5

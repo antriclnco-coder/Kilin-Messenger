@@ -194,16 +194,17 @@ final class ChatStore {
         enqueue(text: text, reply: reply, attachment: nil)
     }
 
-    func send(attachment: OutgoingAttachment, caption: String = "") {
+    /// albumId — общий у фото/видео, отправленных вместе: лента покажет их одной сеткой.
+    func send(attachment: OutgoingAttachment, caption: String = "", albumId: String? = nil) {
         let reply = replyTo
         replyTo = nil
-        enqueue(text: caption, reply: reply, attachment: attachment)
+        enqueue(text: caption, reply: reply, attachment: attachment, albumId: albumId)
     }
 
     /// Сообщение уходит в очередь на диске (Outbox): она досылает его сама,
     /// даже если сети сейчас нет или приложение закроют.
-    private func enqueue(text: String, reply: Message?, attachment: OutgoingAttachment?) {
-        let item = Outbox.shared.enqueue(chatId: chatId, text: text, reply: reply, attachment: attachment)
+    private func enqueue(text: String, reply: Message?, attachment: OutgoingAttachment?, albumId: String? = nil) {
+        let item = Outbox.shared.enqueue(chatId: chatId, text: text, reply: reply, attachment: attachment, albumId: albumId)
         withAnimation(.snappy) { pending.append(Outbox.shared.message(for: item, sender: myUsername)) }
     }
 
@@ -336,7 +337,10 @@ final class ChatStore {
     /// Id строки ленты для сообщения: у своих подтверждённых он локальный.
     func rowId(for messageId: String) -> String? {
         for day in sections {
-            if let row = day.rows.first(where: { $0.message.id == messageId }) { return row.id }
+            // Фото из середины альбома живёт в строке его первого фото.
+            if let row = day.rows.first(where: { $0.message.id == messageId || $0.album.contains { $0.id == messageId } }) {
+                return row.id
+            }
         }
         return nil
     }
@@ -395,8 +399,11 @@ final class ChatStore {
         await mutate { try await api.editMessage(chatId, message.id, text: text) }
     }
 
+    /// Фото из альбома сервер удаляет вместе со всем альбомом — и лента тоже.
     func delete(_ message: Message) async {
-        withAnimation(.snappy) { messages.removeAll { $0.id == message.id } }
+        withAnimation(.snappy) {
+            messages.removeAll { $0.id == message.id || (message.albumId != nil && $0.isOwn && $0.albumId == message.albumId) }
+        }
         await mutate { try await api.deleteMessage(chatId, message.id) }
     }
 

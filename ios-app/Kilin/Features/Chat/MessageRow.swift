@@ -30,10 +30,13 @@ struct MessageRow: View, Equatable {
     var isTranscribing = false
     /// Подсветка после перехода к сообщению (поиск, закреп, цитата).
     var isHighlighted = false
+    /// Альбом: все его фото/видео, `message` — первое (с подписью). Пусто — обычное сообщение.
+    var album: [Message] = []
     var actions: MessageActions
 
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
         lhs.message == rhs.message
+            && lhs.album == rhs.album
             && lhs.isGroup == rhs.isGroup
             && lhs.isFirstInRun == rhs.isFirstInRun
             && lhs.isLastInRun == rhs.isLastInRun
@@ -105,11 +108,11 @@ struct MessageRow: View, Equatable {
                     .transition(.scale(scale: 0.6, anchor: own ? .topTrailing : .topLeading).combined(with: .opacity))
                 }
 
-                if case .failed(let reason) = message.delivery {
+                if let failed = failedMessage, case .failed(let reason) = failed.delivery {
                     HStack(spacing: 10) {
                         Text(reason).font(.caption2).foregroundStyle(.red).lineLimit(1)
-                        Button("Повторить") { actions.retry(message) }.font(.caption2.weight(.semibold))
-                        Button("Удалить", role: .destructive) { actions.discard(message) }.font(.caption2)
+                        Button("Повторить") { actions.retry(failed) }.font(.caption2.weight(.semibold))
+                        Button("Удалить", role: .destructive) { actions.discard(failed) }.font(.caption2)
                     }
                     .padding(.horizontal, 4)
                 }
@@ -161,6 +164,22 @@ struct MessageRow: View, Equatable {
 
     private var bubbleFill: AnyShapeStyle { own ? theme.outgoingFill : theme.incomingFill }
 
+    /// Состояние отправки для часиков и галочек: у альбома — по всем фото.
+    private var displayDelivery: DeliveryState {
+        guard !album.isEmpty else { return message.delivery }
+        if let failed = failedMessage { return failed.delivery }
+        return album.contains { $0.delivery == .sending } ? .sending : .sent
+    }
+
+    private var displayRead: Bool { album.last?.read ?? message.read }
+
+    /// Не ушедшее сообщение («Повторить» / «Удалить»): у альбома — первое такое фото.
+    private var failedMessage: Message? {
+        (album.isEmpty ? [message] : album).first { item in
+            if case .failed = item.delivery { true } else { false }
+        }
+    }
+
     private var foreground: Color { own ? theme.outgoingText : theme.incomingText }
 
     /// Фото или видео без подписи, ответа и пересылки — картинка на весь
@@ -185,7 +204,9 @@ struct MessageRow: View, Equatable {
     @ViewBuilder
     private var bubble: some View {
         Group {
-            if isJumboEmoji {
+            if !album.isEmpty {
+                albumBubble
+            } else if isJumboEmoji {
                 jumboEmoji
             } else if isMediaOnly {
                 mediaBubble
@@ -193,7 +214,7 @@ struct MessageRow: View, Equatable {
                 textBubble
             }
         }
-        .opacity(message.delivery == .sending ? 0.7 : 1)
+        .opacity(displayDelivery == .sending ? 0.7 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
         // Свайп VoiceOver не повторить — «Ответить» доступно действием.
@@ -348,6 +369,78 @@ struct MessageRow: View, Equatable {
         ))
     }
 
+    /// Альбом: сетка фото/видео почти до краёв пузыря, подпись — под ней.
+    private var albumBubble: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isGroup && !own && isFirstInRun {
+                Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.fallbackColor(for: message.sender))
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+            }
+            if let reply = message.reply {
+                ReplyQuote(reply: reply, foreground: foreground, bar: theme.onBubble(own: own))
+                    .frame(width: AlbumGrid.width - 18, alignment: .leading)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+            }
+
+            AlbumGrid(items: album, clipShape: albumShape) { actions.open($0) }
+                .overlay(alignment: .bottomTrailing) {
+                    if message.text.isEmpty {
+                        footer(tint: .white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.4), in: .capsule)
+                            .padding(7)
+                            .allowsHitTesting(false)
+                    }
+                }
+
+            if !message.text.isEmpty {
+                VStack(alignment: .trailing, spacing: 2) {
+                    MarkdownText(text: message.text, foreground: foreground, linkTint: theme.onBubble(own: own))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    footer(tint: foreground.opacity(0.7))
+                }
+                .padding(.horizontal, 9)
+                .padding(.top, 5)
+                .padding(.bottom, 3)
+                .frame(width: AlbumGrid.width)
+            }
+
+            if !message.reactions.isEmpty {
+                ReactionsRow(reactions: message.reactions, style: .inBubble(color: theme.onBubble(own: own))) { emoji in
+                    actions.react(emoji, message)
+                }
+                .padding(.horizontal, 5)
+                .padding(.top, 5)
+                .padding(.bottom, 3)
+            }
+        }
+        .padding(3)
+        .background(bubbleShape.fill(bubbleFill))
+        .contentShape(bubbleShape)
+        .contentShape(.contextMenuPreview, bubbleShape)
+    }
+
+    /// Углы сетки альбома повторяют пузырь там, где она у его края.
+    private var albumShape: AnyShape {
+        let outer = Self.bubbleShape(own: own, first: isFirstInRun, last: isLastInRun, radius: theme.bubbleRadius, inset: 3)
+        let atTop = !(isGroup && !own && isFirstInRun) && message.reply == nil
+        let atBottom = message.text.isEmpty && message.reactions.isEmpty
+        return AnyShape(UnevenRoundedRectangle(
+            topLeadingRadius: atTop ? outer.cornerRadii.topLeading : 8,
+            bottomLeadingRadius: atBottom ? outer.cornerRadii.bottomLeading : 8,
+            bottomTrailingRadius: atBottom ? outer.cornerRadii.bottomTrailing : 8,
+            topTrailingRadius: atTop ? outer.cornerRadii.topTrailing : 8,
+            style: .continuous
+        ))
+    }
+
     private var jumboEmoji: some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 2) {
             if isGroup && !own && isFirstInRun {
@@ -375,13 +468,13 @@ struct MessageRow: View, Equatable {
             }
             Text(Formatters.time(message.date))
             if own {
-                switch message.delivery {
+                switch displayDelivery {
                 case .sending:
                     Image(systemName: "clock")
                 case .failed:
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
                 case .sent:
-                    ReadTicks(read: message.read)
+                    ReadTicks(read: displayRead)
                 }
             }
         }
@@ -394,7 +487,11 @@ struct MessageRow: View, Equatable {
         var parts: [String] = []
         parts.append(own ? "Вы" : message.sender)
         if let from = message.forwardedFrom { parts.append("переслано от \(from)") }
-        if let kind = message.attachment?.kind { parts.append(kind.label) }
+        if album.count > 1 {
+            parts.append("альбом, \(album.count) фото и видео")
+        } else if let kind = message.attachment?.kind {
+            parts.append(kind.label)
+        }
         if !message.text.isEmpty { parts.append(message.text) }
         parts.append(Formatters.time(message.date))
         if message.edited { parts.append("изменено") }
@@ -404,10 +501,10 @@ struct MessageRow: View, Equatable {
         }
         if isPinned { parts.append("закреплено") }
         if own {
-            switch message.delivery {
+            switch displayDelivery {
             case .sending: parts.append("отправляется")
             case .failed: parts.append("не отправлено")
-            case .sent: parts.append(message.read ? "прочитано" : "доставлено")
+            case .sent: parts.append(displayRead ? "прочитано" : "доставлено")
             }
         }
         return parts.joined(separator: ", ")
@@ -452,7 +549,9 @@ struct MessageRow: View, Equatable {
                 if !message.text.isEmpty || message.attachment != nil {
                     Button("Изменить", systemImage: "pencil") { actions.edit(message) }
                 }
-                Button("Удалить", systemImage: "trash", role: .destructive) { actions.delete(message) }
+                Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {
+                    actions.delete(message)
+                }
             } else {
                 Button("Пожаловаться", systemImage: "exclamationmark.bubble", role: .destructive) { actions.report(message) }
             }

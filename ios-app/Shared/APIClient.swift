@@ -377,11 +377,13 @@ extension APIClient {
         replyTo: String?,
         attachment: OutgoingAttachment?,
         clientId: String? = nil,
-        sendAt: Date? = nil
+        sendAt: Date? = nil,
+        albumId: String? = nil
     ) async throws -> SendResponse {
         var body: [String: Any] = ["text": text]
         if let replyTo { body["replyTo"] = replyTo }
         if let clientId { body["clientId"] = clientId }
+        if let albumId { body["albumId"] = albumId }
         if let sendAt { body["sendAt"] = (sendAt.timeIntervalSince1970 * 1000).rounded() }
         if let attachment {
             body["attachment"] = ["kind": attachment.kind.rawValue, "dataUrl": attachment.dataURL, "name": attachment.name]

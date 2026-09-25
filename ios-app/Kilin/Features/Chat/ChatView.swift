@@ -10,7 +10,7 @@ struct ChatView: View {
     @State private var atBottom = true
     /// Сколько чужих сообщений пришло, пока лента прокручена вверх.
     @State private var unseenCount = 0
-    @State private var viewerMessage: Message?
+    @State private var viewer: MediaSelection?
     @State private var forwarding: Message?
     @State private var reporting: Message?
     @State private var deleting: Message?
@@ -70,6 +70,7 @@ struct ChatView: View {
                                     isPinned: store.pinned.contains { $0.id == row.message.id },
                                     isTranscribing: store.transcribing.contains(row.message.id),
                                     isHighlighted: highlightId == row.message.id,
+                                    album: row.album,
                                     actions: actions
                                 )
                                 .equatable()
@@ -198,8 +199,8 @@ struct ChatView: View {
             store.isVisible = phase == .active
             if phase == .active { store.start() } else { store.stop() }
         }
-        .fullScreenCover(item: $viewerMessage) { message in
-            MediaViewer(message: message)
+        .fullScreenCover(item: $viewer) { selection in
+            MediaPager(items: selection.items, selected: selection.selected)
         }
         .sheet(isPresented: $searching) {
             ChatSearchSheet(store: store) { hit in
@@ -373,7 +374,12 @@ struct ChatView: View {
             delete: { deleting = $0 },
             forward: { forwarding = $0 },
             report: { reporting = $0 },
-            open: { viewerMessage = $0 },
+            open: { message in
+                // Фото из альбома открывается вместе с соседями — можно листать.
+                let album = store.sections.lazy.flatMap(\.rows)
+                    .first { $0.album.contains { $0.id == message.id } }?.album
+                viewer = MediaSelection(items: album ?? [message], selected: message.id)
+            },
             retry: { store.retry($0) },
             discard: { store.discard($0) },
             openProfile: { username in app.chatPath.append(.profile(username)) },

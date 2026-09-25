@@ -15,6 +15,8 @@ export type OutboxItem = {
   replyId: string | null;
   reply: { id: string; sender: string; text: string; attachment: OutboxAttachment["kind"] | null } | null;
   attachment: OutboxAttachment | null;
+  // Общий у фото/видео одного альбома (см. albumId на сервере).
+  albumId?: string | null;
   createdAt: number;
 };
 
