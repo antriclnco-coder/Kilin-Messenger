@@ -3,9 +3,9 @@ import Intents
 import UserNotifications
 
 /// Вкладки в порядке таб-бара, как в Telegram: контакты, звонки,
-/// чаты, настройки и отдельная кнопка поиска.
+/// чаты, настройки и отдельный пузырёк справа — свой профиль.
 enum MainTab: Hashable {
-    case contacts, calls, chats, settings, search
+    case contacts, calls, chats, settings, profile
 }
 
 enum ChatRoute: Hashable {
