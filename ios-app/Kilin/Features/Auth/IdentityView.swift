@@ -31,102 +31,12 @@ struct IdentityView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 24) {
-                KilinLogo(size: 64)
-                    .padding(.top, 56)
-
-                VStack(spacing: 10) {
-                    Text("Как вас зовут?")
-                        .font(.largeTitle.weight(.bold))
-                    Text("Имя увидят собеседники в чатах. Фамилию и телефон можно не указывать.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .staggeredAppear(0)
-
-                VStack(spacing: 10) {
-                    OnboardingField(systemImage: "person", focused: focus == .firstName) {
-                        TextField("Имя", text: $firstName)
-                            .textContentType(.givenName)
-                            .textInputAutocapitalization(.words)
-                            .focused($focus, equals: .firstName)
-                            .submitLabel(.next)
-                            .onSubmit { focus = .lastName }
-                    }
-                    OnboardingField(systemImage: "person.text.rectangle", focused: focus == .lastName) {
-                        TextField("Фамилия (по желанию)", text: $lastName)
-                            .textContentType(.familyName)
-                            .textInputAutocapitalization(.words)
-                            .focused($focus, equals: .lastName)
-                            .submitLabel(.next)
-                            .onSubmit { focus = .username }
-                    }
-                }
-                .onChange(of: firstName) { _, value in firstName = String(value.prefix(PersonName.maxLength)) }
-                .onChange(of: lastName) { _, value in lastName = String(value.prefix(PersonName.maxLength)) }
-                .staggeredAppear(1)
-
-                VStack(spacing: 8) {
-                    OnboardingField(systemImage: "at", focused: focus == .username, highlighted: status == .available) {
-                        TextField("логин", text: $username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .textContentType(.username)
-                            .focused($focus, equals: .username)
-                            .submitLabel(.next)
-                            .onSubmit { focus = .phone }
-                        UsernameStatusIcon(status: status)
-                    }
-                    .shake(errorCount)
-
-                    Text(usernameHint)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(usernameHintIsError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 6)
-                        .contentTransition(.opacity)
-                }
-                .animation(.snappy, value: status)
-                .staggeredAppear(2)
-
-                VStack(spacing: 8) {
-                    OnboardingField(systemImage: "phone", focused: focus == .phone) {
-                        PhoneInput(country: $phone.country, local: $phone.local, focus: $focus, field: .phone)
-                    }
-                    Text(phone.isIncomplete
-                         ? "Осталось цифр: \(phone.missingDigits)"
-                         : "Номер увидят только те, кого вы добавите в контакты")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 6)
-                        .contentTransition(.numericText())
-                }
-                .staggeredAppear(3)
-
-                if let error {
-                    Label(error, systemImage: "exclamationmark.circle.fill")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                Button {
-                    Task { await save() }
-                } label: {
-                    PrimaryButtonLabel(title: "Продолжить", busy: busy)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(.primary)
-                .controlSize(.extraLarge)
-                .disabled(!canSave)
-                .animation(.snappy, value: canSave)
-                .staggeredAppear(4)
-
-                Button("Выйти") { Task { await app.logout() } }
-                    .buttonStyle(.glass)
-                    .staggeredAppear(5)
+                header
+                nameFields.staggeredAppear(1)
+                usernameSection.staggeredAppear(2)
+                phoneSection.staggeredAppear(3)
+                errorLabel
+                actions
             }
             .padding(24)
             .frame(maxWidth: 480)
@@ -146,6 +56,132 @@ struct IdentityView: View {
             try? await Task.sleep(for: .milliseconds(700))
             focus = .firstName
         }
+    }
+
+    // Тело разбито на части: одним выражением компилятор его не осиливает.
+
+    private var header: some View {
+        VStack(spacing: 24) {
+            KilinLogo(size: 64)
+                .padding(.top, 56)
+
+            VStack(spacing: 10) {
+                Text("Как вас зовут?")
+                    .font(.largeTitle.weight(.bold))
+                Text("Имя увидят собеседники в чатах. Фамилию и телефон можно не указывать.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .staggeredAppear(0)
+        }
+    }
+
+    private var nameFields: some View {
+        VStack(spacing: 10) {
+            OnboardingField(systemImage: "person", focused: focus == .firstName) {
+                TextField("Имя", text: limited($firstName))
+                    .textContentType(.givenName)
+                    .textInputAutocapitalization(.words)
+                    .focused($focus, equals: .firstName)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .lastName }
+            }
+            OnboardingField(systemImage: "person.text.rectangle", focused: focus == .lastName) {
+                TextField("Фамилия (по желанию)", text: limited($lastName))
+                    .textContentType(.familyName)
+                    .textInputAutocapitalization(.words)
+                    .focused($focus, equals: .lastName)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .username }
+            }
+        }
+    }
+
+    private var usernameSection: some View {
+        VStack(spacing: 8) {
+            OnboardingField(systemImage: "at", focused: focus == .username, highlighted: status == .available) {
+                TextField("логин", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.username)
+                    .focused($focus, equals: .username)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .phone }
+                UsernameStatusIcon(status: status)
+            }
+            .shake(errorCount)
+
+            Text(usernameHint)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(usernameHintStyle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 6)
+                .contentTransition(.opacity)
+        }
+        .animation(.snappy, value: status)
+    }
+
+    private var phoneSection: some View {
+        VStack(spacing: 8) {
+            OnboardingField(systemImage: "phone", focused: focus == .phone) {
+                PhoneInput(country: $phone.country, local: $phone.local, focus: $focus, field: Field.phone)
+            }
+            Text(phoneHint)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 6)
+                .contentTransition(.numericText())
+        }
+    }
+
+    @ViewBuilder
+    private var errorLabel: some View {
+        if let error {
+            Label(error, systemImage: "exclamationmark.circle.fill")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private var actions: some View {
+        VStack(spacing: 24) {
+            Button {
+                Task { await save() }
+            } label: {
+                PrimaryButtonLabel(title: "Продолжить", busy: busy)
+            }
+            .buttonStyle(.glassProminent)
+            .tint(.primary)
+            .controlSize(.extraLarge)
+            .disabled(!canSave)
+            .animation(.snappy, value: canSave)
+            .staggeredAppear(4)
+
+            Button("Выйти") { Task { await app.logout() } }
+                .buttonStyle(.glass)
+                .staggeredAppear(5)
+        }
+    }
+
+    /// Привязка к полю имени, которая не пускает длиннее `PersonName.maxLength`.
+    private func limited(_ text: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { text.wrappedValue },
+            set: { text.wrappedValue = String($0.prefix(PersonName.maxLength)) }
+        )
+    }
+
+    private var phoneHint: String {
+        if phone.isIncomplete { return "Осталось цифр: \(phone.missingDigits)" }
+        return "Номер увидят только те, кого вы добавите в контакты"
+    }
+
+    private var usernameHintStyle: Color {
+        usernameHintIsError ? .red : .secondary
     }
 
     private var usernameHint: String {

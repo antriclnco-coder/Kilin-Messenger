@@ -31,6 +31,11 @@ struct AddContactView: View {
         }
     }
 
+    private var phoneHint: String {
+        if phone.isIncomplete { return "Осталось цифр: \(phone.missingDigits)" }
+        return "Найдётся, если человек указал этот номер в своём профиле."
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -62,9 +67,7 @@ struct AddContactView: View {
                     if let error {
                         Text(error).foregroundStyle(.red)
                     } else if method == .phone {
-                        Text(phone.isIncomplete
-                             ? "Осталось цифр: \(phone.missingDigits)"
-                             : "Найдётся, если человек указал этот номер в своём профиле.")
+                        Text(phoneHint)
                     }
                 }
             }
