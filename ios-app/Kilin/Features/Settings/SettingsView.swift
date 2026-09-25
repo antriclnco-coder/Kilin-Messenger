@@ -16,6 +16,8 @@ struct SettingsView: View {
                 Section {
                     ProfileHeader(
                         name: app.myUsername,
+                        fullName: app.me?.fullName,
+                        phone: app.me?.phone,
                         style: app.me?.style ?? .empty,
                         bio: app.me?.bio ?? ""
                     ) {
@@ -23,6 +25,14 @@ struct SettingsView: View {
                     }
                     .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
                     .listRowBackground(Color.clear)
+                }
+
+                Section {
+                    NavigationLink {
+                        ContactsView()
+                    } label: {
+                        Label("Контакты", systemImage: "person.crop.circle")
+                    }
                 }
 
                 Section("Оформление") {
@@ -134,6 +144,8 @@ struct SettingsView: View {
 /// и заметная кнопка редактирования.
 private struct ProfileHeader: View {
     var name: String
+    var fullName: String?
+    var phone: String?
     var style: AvatarStyle
     var bio: String
     var onEdit: () -> Void
@@ -141,14 +153,22 @@ private struct ProfileHeader: View {
     var body: some View {
         VStack(spacing: 14) {
             Button(action: onEdit) {
-                AvatarView(name: name, style: style, size: 96)
+                AvatarView(name: fullName ?? name, style: style, size: 96)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Изменить профиль")
 
             VStack(spacing: 4) {
-                Text(name.isEmpty ? "Kilin" : "@\(name)")
+                Text(fullName ?? (name.isEmpty ? "Kilin" : "@\(name)"))
                     .font(.title2.weight(.bold))
+                if fullName != nil || phone != nil {
+                    Text([fullName == nil || name.isEmpty ? nil : "@\(name)", phone.map(PhoneCountry.display)]
+                        .compactMap { $0 }
+                        .joined(separator: " · "))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
                 Text(bio.isEmpty ? "Расскажите о себе — это увидят собеседники" : bio)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

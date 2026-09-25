@@ -1,13 +1,13 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { AuthForm } from "./auth-form";
-import { getUserBySessionToken, SESSION_COOKIE } from "@/lib/auth";
+import { getUserBySessionToken, needsSetup, SESSION_COOKIE } from "@/lib/auth";
 
 export default async function Home() {
   const cookieStore = await cookies();
   const user = await getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
   if (user) {
-    redirect(user.username ? "/chat" : "/onboarding");
+    redirect(needsSetup(user) ? "/onboarding" : "/chat");
   }
 
   return (

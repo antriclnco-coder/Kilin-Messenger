@@ -70,6 +70,9 @@ export type User = {
   passwordHash: string;
   salt: string;
   username: string | null;
+  firstName: string; // имя — обязательно после регистрации; "" у старых записей
+  lastName: string; // фамилия — по желанию
+  phone: string | null; // номер в формате E.164 (+79161234567) или null
   createdAt: number;
   lastSeenAt: number; // время последней активности; 0 — до появления поля
   bio: string;
@@ -166,6 +169,10 @@ export type ApnsTokenRecord = {
   createdAt: number;
 };
 
+// userId добавил contactId в свои контакты. Односторонняя связь, как
+// в телефонной книге: собеседник об этом не узнаёт.
+export type ContactRecord = { userId: string; contactId: string; createdAt: number };
+
 // userId заблокировал blockedId: тот не может писать ему в личку и звонить.
 export type BlockRecord = { userId: string; blockedId: string; createdAt: number };
 
@@ -190,6 +197,7 @@ export type Db = {
   reports?: ReportRecord[];
   scheduled?: ScheduledMessage[];
   userPrefs?: UserPrefs[];
+  contacts?: ContactRecord[];
 };
 
 function normalize(parsed: Partial<Db>): Db {
@@ -216,6 +224,9 @@ function normalize(parsed: Partial<Db>): Db {
   const users = (parsed.users ?? []).map((u) => ({
     ...u,
     lastSeenAt: u.lastSeenAt ?? 0,
+    firstName: u.firstName ?? "",
+    lastName: u.lastName ?? "",
+    phone: u.phone ?? null,
     bio: u.bio ?? "",
     avatar: u.avatar ?? null,
     emoji: u.emoji ?? null,
@@ -233,6 +244,7 @@ function normalize(parsed: Partial<Db>): Db {
     reports: parsed.reports ?? [],
     scheduled: (parsed.scheduled ?? []).filter((m) => chatIds.has(m.chatId)),
     userPrefs: parsed.userPrefs ?? [],
+    contacts: parsed.contacts ?? [],
   };
 }
 

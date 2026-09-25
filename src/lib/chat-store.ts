@@ -10,6 +10,7 @@ import {
 import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
 import { SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
 import { blockReason } from "./moderation";
+import { fullName } from "./phone";
 import {
   announceAll,
   foldersFor,
@@ -81,6 +82,7 @@ export type ChatSummary = {
   id: string;
   kind: "dm" | "group" | "saved";
   name: string; // username собеседника или название группы
+  fullName: string | null; // «Имя Фамилия» собеседника в личном чате
   online: boolean;
   lastSeenAt: number | null;
   avatar: string | null; // аватарка чата (data-URL): фото собеседника или группы
@@ -168,6 +170,9 @@ function ensureSupport(db: Db, userId: string): boolean {
       passwordHash: "",
       salt: "",
       username: SUPPORT_USERNAME,
+      firstName: "",
+      lastName: "",
+      phone: null,
       createdAt: Date.now(),
       lastSeenAt: Date.now(),
       bio: "Официальный аккаунт Kilin. Напишите вопрос — ответим здесь.",
@@ -244,6 +249,7 @@ export const listChats = transaction(async function listChats(
         id: chat.id,
         kind: "saved",
         name: SAVED_TITLE,
+        fullName: null,
         online: false,
         lastSeenAt: null,
         avatar: null,
@@ -299,6 +305,7 @@ export const listChats = transaction(async function listChats(
       id: chat.id,
       kind: isGroup ? "group" : "dm",
       name: isGroup ? chat.title ?? "Группа" : usernameById.get(others[0] ?? "") ?? "Пользователь",
+      fullName: companion ? fullName(companion.firstName, companion.lastName) || null : null,
       // Поддержка всегда «в сети».
       online: companion
         ? companion.id === SUPPORT_USER_ID ||
@@ -703,6 +710,7 @@ export const createDm = transaction(async function createDm(
 
 export type UserSearchResult = {
   username: string;
+  fullName: string | null;
   avatar: string | null;
   emoji: string | null;
   color: string | null;
@@ -712,25 +720,32 @@ export type UserSearchResult = {
 
 const USER_SEARCH_LIMIT = 8;
 
-// Поиск людей по имени для нового чата: сначала те, чьё имя начинается
-// с запроса, потом — содержит его. Себя не показываем.
+// Поиск людей для нового чата — по логину, имени и фамилии: сначала те,
+// у кого что-то из этого начинается с запроса, потом — содержит его.
+// Себя не показываем.
 export async function searchUsers(userId: string, query: string): Promise<UserSearchResult[]> {
   const q = query.trim().toLowerCase().replace(/^@/, "");
   if (q.length < 2) return [];
 
   const db = await loadDb();
+  const nameOf = (u: User) => fullName(u.firstName, u.lastName).toLocaleLowerCase("ru");
+  const startsWith = (u: User & { username: string }) =>
+    u.username.startsWith(q) || nameOf(u).split(" ").some((word) => word.startsWith(q));
   const matches = db.users.filter(
     (u): u is User & { username: string } =>
-      u.id !== userId && typeof u.username === "string" && u.username.includes(q),
+      u.id !== userId &&
+      typeof u.username === "string" &&
+      (u.username.includes(q) || nameOf(u).includes(q)),
   );
   matches.sort((a, b) => {
-    const aStarts = a.username.startsWith(q) ? 0 : 1;
-    const bStarts = b.username.startsWith(q) ? 0 : 1;
+    const aStarts = startsWith(a) ? 0 : 1;
+    const bStarts = startsWith(b) ? 0 : 1;
     if (aStarts !== bStarts) return aStarts - bStarts;
     return a.username.length - b.username.length || a.username.localeCompare(b.username);
   });
   return matches.slice(0, USER_SEARCH_LIMIT).map((u) => ({
     username: u.username,
+    fullName: fullName(u.firstName, u.lastName) || null,
     avatar: u.avatar,
     emoji: u.emoji,
     color: u.color,
@@ -802,6 +817,7 @@ export type ChatInfo = {
   members: {
     id: string;
     username: string | null;
+    fullName: string | null;
     avatar: string | null;
     emoji: string | null;
     color: string | null;
@@ -841,6 +857,7 @@ export async function getChatInfo(
         return {
           id: memberId,
           username: u?.username ?? null,
+          fullName: u ? fullName(u.firstName, u.lastName) || null : null,
           avatar: u?.avatar ?? null,
           emoji: u?.emoji ?? null,
           color: u?.color ?? null,
@@ -886,6 +903,7 @@ export async function getChatInfo(
           {
             id: companion.id,
             username: companion.username,
+            fullName: fullName(companion.firstName, companion.lastName) || null,
             avatar: companion.avatar,
             emoji: companion.emoji,
             color: companion.color,

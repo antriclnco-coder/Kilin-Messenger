@@ -1,24 +1,48 @@
 import SwiftUI
 
-/// Черновик профиля: аватар и «о себе» правятся локально и уходят
-/// на сервер одним запросом.
+/// Черновик профиля: имя, номер, аватар и «о себе» правятся локально
+/// и уходят на сервер одним запросом.
 @MainActor
 @Observable
 final class ProfileDraft {
+    var firstName = ""
+    var lastName = ""
+    var phone = PhoneDraft()
     var style: AvatarStyle = .empty
     var bio = ""
     var busy = false
     var error: String?
 
-    private var original: (style: AvatarStyle, bio: String) = (.empty, "")
+    private var original: Snapshot = Snapshot()
 
-    func load(from profile: MyProfile?) {
-        style = profile?.style ?? .empty
-        bio = profile?.bio ?? ""
-        original = (style, bio)
+    private struct Snapshot: Equatable {
+        var firstName = ""
+        var lastName = ""
+        var phone = PhoneDraft()
+        var style: AvatarStyle = .empty
+        var bio = ""
     }
 
-    var hasChanges: Bool { style != original.style || bio != original.bio }
+    private var current: Snapshot {
+        Snapshot(firstName: firstName, lastName: lastName, phone: phone, style: style, bio: bio)
+    }
+
+    func load(from profile: MyProfile?) {
+        firstName = profile?.firstName ?? ""
+        lastName = profile?.lastName ?? ""
+        phone = PhoneDraft(phone: profile?.phone)
+        style = profile?.style ?? .empty
+        bio = profile?.bio ?? ""
+        original = current
+    }
+
+    var hasChanges: Bool { current != original }
+    var canSave: Bool { hasChanges && !PersonName.clean(firstName).isEmpty && !phone.isIncomplete }
+
+    func limitNames() {
+        if firstName.count > PersonName.maxLength { firstName = String(firstName.prefix(PersonName.maxLength)) }
+        if lastName.count > PersonName.maxLength { lastName = String(lastName.prefix(PersonName.maxLength)) }
+    }
 
     func limitBio() {
         if bio.count > Palette.maxBioLength { bio = String(bio.prefix(Palette.maxBioLength)) }
@@ -31,7 +55,13 @@ final class ProfileDraft {
         defer { busy = false }
         do {
             let trimmed = bio.trimmingCharacters(in: .whitespacesAndNewlines)
-            try await app.api.updateProfile(bio: trimmed, style: style)
+            try await app.api.updateProfile(
+                firstName: PersonName.clean(firstName),
+                lastName: PersonName.clean(lastName),
+                phone: .some(phone.phone),
+                bio: trimmed,
+                style: style
+            )
             await app.reloadProfile()
             load(from: app.me)
             return true
@@ -91,22 +121,58 @@ struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ProfileDraft()
     @State private var editingAvatar = false
+    @FocusState private var focus: Field?
+
+    enum Field: Hashable { case firstName, lastName, phone }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
                 VStack(spacing: 12) {
-                    EditableAvatar(name: app.myUsername, style: draft.style) { editingAvatar = true }
+                    EditableAvatar(name: app.me?.displayName ?? app.myUsername, style: draft.style) { editingAvatar = true }
                     Button("Изменить аватар") { editingAvatar = true }
                         .font(.subheadline.weight(.semibold))
                 }
                 .padding(.top, 8)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Имя")
-                        .font(.footnote.weight(.semibold))
+                    sectionTitle("Имя")
+                    VStack(spacing: 0) {
+                        TextField("Имя", text: $draft.firstName)
+                            .textContentType(.givenName)
+                            .focused($focus, equals: .firstName)
+                            .submitLabel(.next)
+                            .onSubmit { focus = .lastName }
+                            .padding(14)
+                        Divider().padding(.leading, 14)
+                        TextField("Фамилия (по желанию)", text: $draft.lastName)
+                            .textContentType(.familyName)
+                            .focused($focus, equals: .lastName)
+                            .submitLabel(.next)
+                            .onSubmit { focus = .phone }
+                            .padding(14)
+                    }
+                    .textInputAutocapitalization(.words)
+                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
+                    .onChange(of: draft.firstName) { _, _ in draft.limitNames() }
+                    .onChange(of: draft.lastName) { _, _ in draft.limitNames() }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTitle("Телефон")
+                    PhoneInput(country: $draft.phone.country, local: $draft.phone.local, focus: $focus, field: .phone)
+                        .padding(14)
+                        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
+                    Text(draft.phone.isIncomplete
+                         ? "Осталось цифр: \(draft.phone.missingDigits)"
+                         : "Номер видят только те, кого вы добавили в контакты. Чтобы убрать номер, сотрите цифры.")
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .padding(.leading, 6)
+                        .padding(.horizontal, 6)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTitle("Логин")
                     HStack {
                         Text("@\(app.myUsername)")
                         Spacer()
@@ -117,14 +183,11 @@ struct EditProfileView: View {
                     .padding(14)
                     .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
                     .accessibilityElement(children: .combine)
-                    .accessibilityHint("Имя изменить нельзя")
+                    .accessibilityHint("Логин изменить нельзя")
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("О себе")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 6)
+                    sectionTitle("О себе")
                     BioField(draft: draft)
                 }
 
@@ -150,16 +213,23 @@ struct EditProfileView: View {
                     Button("Сохранить", systemImage: "checkmark") {
                         Task { if await draft.save(app: app) { dismiss() } }
                     }
-                    .disabled(!draft.hasChanges)
+                    .disabled(!draft.canSave)
                 }
             }
         }
         .onAppear { draft.load(from: app.me) }
         .sheet(isPresented: $editingAvatar) {
-            AvatarEditorView(name: app.myUsername, initial: draft.style) { style in
+            AvatarEditorView(name: app.me?.displayName ?? app.myUsername, initial: draft.style) { style in
                 draft.style = style
             }
         }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 6)
     }
 }
 
@@ -188,10 +258,15 @@ struct ProfileSetupView: View {
 
                 VStack(spacing: 10) {
                     // Аватар «подпрыгивает», когда его поменяли в редакторе.
-                    EditableAvatar(name: app.myUsername, style: draft.style, size: 120) { editingAvatar = true }
+                    EditableAvatar(name: app.me?.displayName ?? app.myUsername, style: draft.style, size: 120) { editingAvatar = true }
                         .popOnChange(of: draft.style)
-                    Text("@\(app.myUsername)")
-                        .font(.headline)
+                    VStack(spacing: 2) {
+                        Text(app.me?.displayName ?? app.myUsername)
+                            .font(.headline)
+                        Text("@\(app.myUsername)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .staggeredAppear(1)
 
@@ -231,7 +306,7 @@ struct ProfileSetupView: View {
         .sensoryFeedback(.error, trigger: errorCount)
         .onAppear { draft.load(from: app.me) }
         .sheet(isPresented: $editingAvatar) {
-            AvatarEditorView(name: app.myUsername, initial: draft.style) { style in
+            AvatarEditorView(name: app.me?.displayName ?? app.myUsername, initial: draft.style) { style in
                 draft.style = style
             }
         }

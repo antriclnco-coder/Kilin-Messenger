@@ -8,6 +8,7 @@ import { IOSNotifications, type NotifItem } from "@/components/ios-notification"
 import { ProfilePopup } from "@/components/profile-popup";
 import { GroupInfoPopup } from "@/components/group-info";
 import { SettingsPopup } from "@/components/settings-popup";
+import { ContactsPopup } from "@/components/contacts-popup";
 import { VoiceMessage } from "@/components/voice-message";
 import { VerifiedBadge } from "@/components/verified";
 import {
@@ -37,6 +38,7 @@ import {
   SearchIcon,
   SendIcon,
   SettingsIcon,
+  ContactsIcon,
   ShieldIcon,
   TextLinesIcon,
   TrashIcon,
@@ -79,6 +81,7 @@ const TYPING_PING_MS = 2500;
 
 export type Me = {
   username: string;
+  fullName: string | null;
   avatar: string | null;
   emoji: string | null;
   color: string | null;
@@ -89,6 +92,7 @@ type ChatSummary = {
   id: string;
   kind: "dm" | "group" | "saved";
   name: string;
+  fullName?: string | null; // «Имя Фамилия» собеседника в личном чате
   online: boolean;
   lastSeenAt: number | null;
   avatar: string | null;
@@ -412,6 +416,7 @@ export default function ChatClient({ me }: { me: Me }) {
   const [popupUser, setPopupUser] = useState<string | null>(null);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [forwarding, setForwarding] = useState<ChatMessage | null>(null);
   // Поиск внутри открытого чата: по загруженным сообщениям, без сервера.
@@ -532,7 +537,7 @@ export default function ChatClient({ me }: { me: Me }) {
         if (!incoming || chat.id === selectedChatRef.current || chat.muted) continue;
         pushNotif({
           chatId: chat.id,
-          name: displayName(chat.name),
+          name: displayName(chat.name, chat.fullName),
           verified: !chat.kind || chat.kind === "dm" ? isSupportUsername(chat.name) : false,
           body: last.text,
           time: formatTime(last.timestamp),
@@ -746,7 +751,7 @@ export default function ChatClient({ me }: { me: Me }) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (popupUser || settingsOpen || groupInfoOpen) return;
+      if (popupUser || settingsOpen || contactsOpen || groupInfoOpen) return;
       if (lightbox) setLightbox(null);
       else if (menuFor) showMenu(null);
       else if (forwarding) setForwarding(null);
@@ -761,7 +766,7 @@ export default function ChatClient({ me }: { me: Me }) {
     return () => window.removeEventListener("keydown", onKey);
   // openChat и showMenu трогают только refs и сеттеры — старое замыкание работает верно.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing, replyTo, lightbox, menuFor, forwarding, chatSearchOpen, popupUser, settingsOpen, groupInfoOpen]);
+  }, [editing, replyTo, lightbox, menuFor, forwarding, chatSearchOpen, popupUser, settingsOpen, contactsOpen, groupInfoOpen]);
 
   // Ctrl/Cmd+K — к строке поиска, откуда бы ни был фокус.
   useEffect(() => {
@@ -1072,7 +1077,7 @@ export default function ChatClient({ me }: { me: Me }) {
     const name = normalizeUsernameQuery(q);
     return (
       chat.name.toLowerCase().includes(name) ||
-      displayName(chat.name).toLowerCase().includes(q) ||
+      displayName(chat.name, chat.fullName).toLowerCase().includes(q) ||
       (chat.lastMessage?.text.toLowerCase().includes(q) ?? false)
     );
   });
@@ -2650,6 +2655,16 @@ export default function ChatClient({ me }: { me: Me }) {
         />
       )}
       {settingsOpen && <SettingsPopup onClose={() => setSettingsOpen(false)} />}
+      {contactsOpen && (
+        <ContactsPopup
+          onClose={() => setContactsOpen(false)}
+          onWrite={async (username) => {
+            const error = await startDm(username);
+            if (!error) setContactsOpen(false);
+            return error;
+          }}
+        />
+      )}
       {groupInfoOpen && currentChat && (
         <GroupInfoPopup
           chatId={currentChat.id}
@@ -2695,7 +2710,7 @@ export default function ChatClient({ me }: { me: Me }) {
                       size={36}
                     />
                     <span className="min-w-0 flex-1 truncate text-[0.9rem]">
-                      {displayName(chat.name)}
+                      {displayName(chat.name, chat.fullName)}
                     </span>
                   </button>
                 ))}
@@ -2734,7 +2749,7 @@ export default function ChatClient({ me }: { me: Me }) {
                     gradient={chat.gradient}
                     size={36}
                   />
-                  <span className="min-w-0 flex-1 truncate text-[0.9rem]">{displayName(chat.name)}</span>
+                  <span className="min-w-0 flex-1 truncate text-[0.9rem]">{displayName(chat.name, chat.fullName)}</span>
                 </button>
               ))}
             </div>
@@ -2827,7 +2842,7 @@ export default function ChatClient({ me }: { me: Me }) {
         return (
           <CallOverlay
             phase={callPhase}
-            peerName={callChat ? displayName(callChat.name) : "Абонент"}
+            peerName={callChat ? displayName(callChat.name, callChat.fullName) : "Абонент"}
             peerAvatar={{
               avatar: callChat?.avatar ?? null,
               emoji: callChat?.emoji ?? null,
@@ -3029,7 +3044,7 @@ export default function ChatClient({ me }: { me: Me }) {
                       {chat.kind === "group" && (
                         <UsersIcon size={15} strokeWidth={2} className="shrink-0 text-ink-muted" label="Группа" />
                       )}
-                      <span className="truncate font-medium">{displayName(chat.name)}</span>
+                      <span className="truncate font-medium">{displayName(chat.name, chat.fullName)}</span>
                       {chat.kind !== "group" && isSupportUsername(chat.name) && (
                         <VerifiedBadge size={13} />
                       )}
@@ -3156,7 +3171,7 @@ export default function ChatClient({ me }: { me: Me }) {
                     size={36}
                   />
                   <div className="min-w-0">
-                    <p className="truncate text-[0.9rem] font-medium">{me.username}</p>
+                    <p className="truncate text-[0.9rem] font-medium">{me.fullName ?? me.username}</p>
                     <p className="truncate text-[0.75rem] text-ink-muted">в сети</p>
                   </div>
                 </button>
@@ -3166,6 +3181,16 @@ export default function ChatClient({ me }: { me: Me }) {
                 >
                   <UserIcon size={18} className="text-ink-muted" />
                   Мой профиль
+                </button>
+                <button
+                  onClick={() => {
+                    setProfileOpen(false);
+                    setContactsOpen(true);
+                  }}
+                  className="mt-1 flex w-full items-center gap-2.5 rounded-[10px] px-2 py-2 text-left text-[0.85rem] hover:bg-ink/5"
+                >
+                  <ContactsIcon size={18} className="text-ink-muted" />
+                  Контакты
                 </button>
                 <button
                   onClick={() => {
@@ -3201,7 +3226,7 @@ export default function ChatClient({ me }: { me: Me }) {
                     gradient={me.gradient}
                     size={36}
                   />
-            <span className="truncate text-[0.9rem] font-medium">{me.username}</span>
+            <span className="truncate text-[0.9rem] font-medium">{me.fullName ?? me.username}</span>
           </button>
         </div>
       </aside>
@@ -3263,7 +3288,7 @@ export default function ChatClient({ me }: { me: Me }) {
                 />
                 <div className="min-w-0 text-left">
                   <h2 className="flex items-center gap-1.5 truncate font-display text-[1.05rem] font-semibold leading-tight group-enabled/head:hover:underline">
-                    <span className="truncate">{displayName(currentChat.name)}</span>
+                    <span className="truncate">{displayName(currentChat.name, currentChat.fullName)}</span>
                     {currentChat.kind !== "group" && isSupportUsername(currentChat.name) && (
                       <VerifiedBadge size={15} />
                     )}
@@ -3853,7 +3878,7 @@ export default function ChatClient({ me }: { me: Me }) {
                   <ShieldIcon size={20} className="mt-0.5 shrink-0 text-blue-deep" />
                   <div className="min-w-0 flex-1 text-[0.8125rem] leading-snug">
                     <p className="font-medium text-ink">
-                      {displayName(currentChat.name)} пишет вам впервые
+                      {displayName(currentChat.name, currentChat.fullName)} пишет вам впервые
                     </p>
                     <p className="mt-0.5 text-ink-muted">
                       Вы раньше не переписывались, общих групп нет.

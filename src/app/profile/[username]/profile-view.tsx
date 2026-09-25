@@ -4,14 +4,21 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Avatar } from "@/components/avatar";
 import { AvatarEditor } from "@/components/avatar-editor";
-import { ArrowLeftIcon, CheckIcon } from "@/components/icons";
+import { ArrowLeftIcon, CheckIcon, UserPlusIcon } from "@/components/icons";
+import { PhoneField, phoneFromValue, phoneValueFrom, type PhoneValue } from "@/components/phone-field";
 import { VerifiedBadge } from "@/components/verified";
 import { displayName, isSupportUsername } from "@/lib/support";
 import { subscribeToPush, unsubscribeFromPush, isPushSupported } from "@/lib/push-client";
 import type { AvatarValue } from "@/lib/palette";
+import { cleanName, formatPhone, MAX_NAME_LENGTH } from "@/lib/phone";
 
 export type ProfileData = {
   username: string;
+  firstName: string;
+  lastName: string;
+  fullName: string | null;
+  phone: string | null; // виден, только если владелец добавил вас в контакты
+  isContact: boolean;
   bio: string;
   avatar: string | null;
   emoji: string | null;
@@ -37,7 +44,13 @@ function formatLastSeen(ts: number | null): string {
 }
 
 export function ProfileView({ profile, own }: { profile: ProfileData; own: boolean }) {
-  const [editing, setEditing] = useState(false);  const [bio, setBio] = useState(profile.bio);
+  const [editing, setEditing] = useState(false);
+  const [bio, setBio] = useState(profile.bio);
+  const [firstName, setFirstName] = useState(profile.firstName);
+  const [lastName, setLastName] = useState(profile.lastName);
+  const [phone, setPhone] = useState<PhoneValue>(() => phoneValueFrom(profile.phone));
+  const [isContact, setIsContact] = useState(profile.isContact);
+  const [contactBusy, setContactBusy] = useState(false);
   const [value, setValue] = useState<AvatarValue>({
     avatar: profile.avatar,
     emoji: profile.emoji,
@@ -51,7 +64,8 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
   // Тумблер системных уведомлений: состояние берём из Notification.permission.
   // Отозвать разрешение из браузера нельзя — выключение даёт подсказку.
   const [notifPermission, setNotifPermission] = useState<"default" | "granted" | "denied" | "na">(
-    () => ("Notification" in window ? Notification.permission : "na"),
+    // На сервере window нет — там считаем уведомления недоступными.
+    () => (typeof window !== "undefined" && "Notification" in window ? Notification.permission : "na"),
   );
   async function enableNotifications() {
     if (!isPushSupported()) return;
@@ -88,13 +102,28 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
 
   async function handleSave() {
     if (busy) return;
+    const phoneValue = phoneFromValue(phone);
+    if (!cleanName(firstName)) {
+      setError("Введите имя");
+      return;
+    }
+    if (phoneValue === undefined) {
+      setError(`Номер введён не полностью: нужно ${phone.country.digits} цифр после +${phone.country.code}`);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const response = await fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bio, ...value }),
+        body: JSON.stringify({
+          firstName: cleanName(firstName),
+          lastName: cleanName(lastName),
+          phone: phoneValue,
+          bio,
+          ...value,
+        }),
       });
       const data = (await response.json()) as { error?: string };
       if (!response.ok) {
@@ -109,6 +138,29 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
       setError("Нет связи с сервером");
     } finally {
       setBusy(false);
+    }
+  }
+
+  // Добавить в контакты или убрать оттуда. Сразу меняем кнопку, при
+  // ошибке возвращаем как было.
+  async function toggleContact() {
+    if (contactBusy) return;
+    const next = !isContact;
+    setContactBusy(true);
+    setIsContact(next);
+    setError(null);
+    try {
+      const response = await fetch("/api/contacts", {
+        method: next ? "POST" : "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: profile.username }),
+      });
+      if (!response.ok) throw new Error(String(response.status));
+    } catch {
+      setIsContact(!next);
+      setError(next ? "Не получилось добавить в контакты" : "Не получилось удалить из контактов");
+    } finally {
+      setContactBusy(false);
     }
   }
 
@@ -165,13 +217,64 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
               size={112}
             />
             <h1 className="mt-4 flex items-center justify-center gap-1.5 font-display text-[1.4rem] font-semibold tracking-[-0.02em]">
-              <span className="truncate">{displayName(profile.username)}</span>
+              <span className="truncate">{displayName(profile.username, profile.fullName)}</span>
               {isSupportUsername(profile.username) && <VerifiedBadge size={16} />}
             </h1>
             <p className="text-[0.85rem] text-ink-muted">
               {own ? "это вы" : profile.online ? "в сети" : formatLastSeen(profile.lastSeenAt)}
             </p>
           </div>
+        )}
+
+        {editing ? (
+          <div className="mt-8 space-y-2">
+            <h2 className="mb-2 text-[0.8rem] font-medium uppercase tracking-wide text-ink-muted">
+              Имя
+            </h2>
+            <input
+              value={firstName}
+              onChange={(e) => setFirstName(e.target.value)}
+              maxLength={MAX_NAME_LENGTH}
+              autoComplete="given-name"
+              aria-label="Имя"
+              aria-required
+              placeholder="Имя"
+              className="field"
+            />
+            <input
+              value={lastName}
+              onChange={(e) => setLastName(e.target.value)}
+              maxLength={MAX_NAME_LENGTH}
+              autoComplete="family-name"
+              aria-label="Фамилия, по желанию"
+              placeholder="Фамилия (по желанию)"
+              className="field"
+            />
+            <h2 className="mb-2 pt-4 text-[0.8rem] font-medium uppercase tracking-wide text-ink-muted">
+              Телефон
+            </h2>
+            <PhoneField value={phone} onChange={setPhone} disabled={busy} />
+            <p className="text-[0.75rem] text-ink-muted">
+              Номер видят только те, кого вы добавили в контакты. Чтобы убрать номер — сотрите цифры.
+            </p>
+          </div>
+        ) : (
+          <dl className="mt-8 space-y-4">
+            <div>
+              <dt className="text-[0.8rem] font-medium uppercase tracking-wide text-ink-muted">Логин</dt>
+              <dd className="mt-0.5 text-[0.95rem]">@{profile.username}</dd>
+            </div>
+            {profile.phone && (
+              <div>
+                <dt className="text-[0.8rem] font-medium uppercase tracking-wide text-ink-muted">Телефон</dt>
+                <dd className="mt-0.5 text-[0.95rem] tabular-nums">
+                  <a href={`tel:${profile.phone}`} className="link">
+                    {formatPhone(profile.phone)}
+                  </a>
+                </dd>
+              </div>
+            )}
+          </dl>
         )}
 
         {/* Описание */}
@@ -259,6 +362,9 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
                   onClick={() => {
                     setEditing(false);
                     setBio(profile.bio);
+                    setFirstName(profile.firstName);
+                    setLastName(profile.lastName);
+                    setPhone(phoneValueFrom(profile.phone));
                     setValue({
                       avatar: profile.avatar,
                       emoji: profile.emoji,
@@ -281,15 +387,29 @@ export function ProfileView({ profile, own }: { profile: ProfileData; own: boole
               </button>
             )
           ) : (
-            <button
-              onClick={handleWrite}
-              disabled={dmBusy}
-              className={`press w-full rounded-control bg-btn px-6 py-3 text-[0.95rem] font-medium text-white ${
-                dmBusy ? "cursor-wait opacity-80" : "hover:opacity-90"
-              }`}
-            >
-              {dmBusy ? "Открываем…" : "Написать сообщение"}
-            </button>
+            <>
+              <button
+                onClick={handleWrite}
+                disabled={dmBusy}
+                className={`press w-full rounded-control bg-btn px-6 py-3 text-[0.95rem] font-medium text-white ${
+                  dmBusy ? "cursor-wait opacity-80" : "hover:opacity-90"
+                }`}
+              >
+                {dmBusy ? "Открываем…" : "Написать сообщение"}
+              </button>
+              {!isSupportUsername(profile.username) && (
+                <button
+                  onClick={toggleContact}
+                  disabled={contactBusy}
+                  className={`press flex w-full items-center justify-center gap-2 rounded-control px-6 py-3 text-[0.95rem] ${
+                    isContact ? "text-ink-muted hover:text-danger" : "bg-ink/5 font-medium hover:bg-ink/8"
+                  }`}
+                >
+                  {!isContact && <UserPlusIcon size={19} />}
+                  {isContact ? "Удалить из контактов" : "Добавить в контакты"}
+                </button>
+              )}
+            </>
           )}
         </div>
 

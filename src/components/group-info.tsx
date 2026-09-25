@@ -255,7 +255,7 @@ export function GroupInfoPopup({ chatId, onClose, onUpdated, onLeft }: Props) {
                   />
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-1.5 truncate text-[0.9rem] font-medium">
-                      {member.username ?? "Пользователь"}
+                      <span className="truncate">{member.fullName ?? member.username ?? "Пользователь"}</span>
                       {member.admin && (
                         <span className="shrink-0 rounded-full bg-blue/12 px-1.5 py-px text-[0.65rem] font-medium text-blue-deep">
                           админ

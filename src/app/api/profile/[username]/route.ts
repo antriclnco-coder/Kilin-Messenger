@@ -1,5 +1,5 @@
-import { getUserByUsername, getUserFromRequest } from "@/lib/auth";
-import { isOnline } from "@/lib/chat-store";
+import { getUserFromRequest } from "@/lib/auth";
+import { publicProfile } from "@/lib/contacts";
 
 // Профиль любого пользователя для попапа в чате.
 export async function GET(
@@ -12,23 +12,9 @@ export async function GET(
     return Response.json({ error: "Требуется вход" }, { status: 401 });
   }
 
-  const user = await getUserByUsername(username);
-  if (!user) {
+  const result = await publicProfile(me.id, username);
+  if (!result) {
     return Response.json({ error: "Пользователь не найден" }, { status: 404 });
   }
-
-  return Response.json({
-    own: user.id === me.id,
-    profile: {
-      username: user.username ?? username,
-      bio: user.bio,
-      avatar: user.avatar,
-      emoji: user.emoji,
-      color: user.color,
-      gradient: user.gradient,
-      memberSince: user.createdAt,
-      online: isOnline(user.lastSeenAt),
-      lastSeenAt: user.lastSeenAt || null,
-    },
-  });
+  return Response.json(result);
 }
