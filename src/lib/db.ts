@@ -125,12 +125,40 @@ export type PushSubscriptionRecord = {
   createdAt: number;
 };
 
+// Токен устройства iOS для APNs: alert — обычные уведомления, voip — PushKit
+// для входящих звонков. environment — sandbox у сборок из Xcode, production
+// у TestFlight и App Store.
+export type ApnsTokenRecord = {
+  userId: string;
+  token: string;
+  kind: "alert" | "voip";
+  environment: "sandbox" | "production";
+  bundleId: string;
+  createdAt: number;
+};
+
+// userId заблокировал blockedId: тот не может писать ему в личку и звонить.
+export type BlockRecord = { userId: string; blockedId: string; createdAt: number };
+
+export type ReportRecord = {
+  id: string;
+  reporterId: string;
+  chatId: string | null;
+  messageId: string | null;
+  targetUserId: string | null;
+  reason: string;
+  createdAt: number;
+};
+
 export type Db = {
   users: User[];
   sessions: Session[];
   chats: Chat[];
   messages: Message[];
   pushSubscriptions?: PushSubscriptionRecord[];
+  apnsTokens?: ApnsTokenRecord[];
+  blocks?: BlockRecord[];
+  reports?: ReportRecord[];
 };
 
 function normalize(parsed: Partial<Db>): Db {
@@ -168,6 +196,9 @@ function normalize(parsed: Partial<Db>): Db {
     chats,
     messages,
     pushSubscriptions: parsed.pushSubscriptions ?? [],
+    apnsTokens: parsed.apnsTokens ?? [],
+    blocks: parsed.blocks ?? [],
+    reports: parsed.reports ?? [],
   };
 }
 

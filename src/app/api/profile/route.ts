@@ -1,4 +1,6 @@
-import { updateProfile, getUserFromRequest } from "@/lib/auth";
+import { cookies } from "next/headers";
+import { deleteAccount, getUserFromRequest, SESSION_COOKIE, updateProfile } from "@/lib/auth";
+import { hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
   const user = await getUserFromRequest(request);
@@ -42,5 +44,31 @@ export async function POST(request: Request) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
 
+  return Response.json({ ok: true });
+}
+
+// Удаление аккаунта из приложения. Пароль — подтверждение владельца.
+export async function DELETE(request: Request) {
+  const user = await getUserFromRequest(request);
+  if (!user) {
+    return Response.json({ error: "Требуется вход" }, { status: 401 });
+  }
+
+  const limited = await hitRateLimit(`delete-account:${user.id}`, 5, 15 * 60);
+  if (!limited.ok) return tooManyAttempts(limited.retryAfter);
+
+  let body: { password?: string };
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: "Некорректный запрос" }, { status: 400 });
+  }
+
+  const result = await deleteAccount(user.id, body.password ?? "");
+  if (!result.ok) {
+    return Response.json({ error: result.reason }, { status: 400 });
+  }
+  const cookieStore = await cookies();
+  cookieStore.delete(SESSION_COOKIE);
   return Response.json({ ok: true });
 }

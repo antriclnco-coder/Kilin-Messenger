@@ -1,0 +1,19 @@
+// Настройки сборки Kilin. Меняйте здесь, а не в Build Settings.
+
+// Адрес сервера Kilin (Next.js). В xcconfig "//" начинает комментарий,
+// поэтому двойной слэш пишется как /$()/. Адрес можно поменять и в самом
+// приложении: экран входа → «Сервер».
+KILIN_BASE_URL = https:/$()/kilin.example.com
+
+// Bundle ID должен быть уникальным в App Store. Если Xcode пишет, что он
+// занят, — замените на свой, например com.вашеимя.kilin.
+KILIN_BUNDLE_ID = app.kilin.messenger
+
+// Группа приложений: общий кэш приложения и расширения уведомлений.
+KILIN_APP_GROUP = group.$(KILIN_BUNDLE_ID)
+
+// Права приложения (push, звонки, группа приложений).
+// С БЕСПЛАТНЫМ Apple ID push и группы приложений недоступны — для запуска
+// на своём iPhone замените оба значения на ...-Free.entitlements.
+KILIN_APP_ENTITLEMENTS = Config/Kilin.entitlements
+KILIN_NSE_ENTITLEMENTS = Config/KilinNotificationService.entitlements

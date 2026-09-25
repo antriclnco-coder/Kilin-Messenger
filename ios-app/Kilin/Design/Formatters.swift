@@ -1,0 +1,98 @@
+import Foundation
+
+enum Formatters {
+    private static let time: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let dayMonth: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM"
+        return f
+    }()
+
+    private static let dayMonthYear: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM yyyy"
+        return f
+    }()
+
+    private static let shortDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "dd.MM.yy"
+        return f
+    }()
+
+    private static let weekday: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "EE"
+        return f
+    }()
+
+    static func time(_ date: Date) -> String { time.string(from: date) }
+
+    /// Время в списке чатов: сегодня — часы, на неделе — день, иначе дата.
+    static func listStamp(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return time.string(from: date) }
+        if calendar.isDateInYesterday(date) { return "вчера" }
+        if let days = calendar.dateComponents([.day], from: date, to: .now).day, days < 7 {
+            return weekday.string(from: date)
+        }
+        return shortDate.string(from: date)
+    }
+
+    /// Заголовок дня в ленте.
+    static func dayTitle(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "Сегодня" }
+        if calendar.isDateInYesterday(date) { return "Вчера" }
+        if calendar.isDate(date, equalTo: .now, toGranularity: .year) { return dayMonth.string(from: date) }
+        return dayMonthYear.string(from: date)
+    }
+
+    static func memberSince(_ ms: Double) -> String {
+        "в Kilin с " + dayMonthYear.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+
+    /// «в сети» / «был(а) 5 мин назад».
+    static func presence(online: Bool, lastSeenAt: Double?) -> String {
+        if online { return "в сети" }
+        guard let lastSeenAt, lastSeenAt > 0 else { return "не в сети" }
+        let date = Date(timeIntervalSince1970: lastSeenAt / 1000)
+        let minutes = Int(Date.now.timeIntervalSince(date) / 60)
+        if minutes < 1 { return "был(а) только что" }
+        if minutes < 60 { return "был(а) \(minutes) мин назад" }
+        if Calendar.current.isDateInToday(date) { return "был(а) в \(time.string(from: date))" }
+        if Calendar.current.isDateInYesterday(date) { return "был(а) вчера в \(time.string(from: date))" }
+        return "был(а) \(dayMonth.string(from: date))"
+    }
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    static func members(_ count: Int) -> String {
+        let mod10 = count % 10, mod100 = count % 100
+        let word: String
+        if mod10 == 1 && mod100 != 11 { word = "участник" }
+        else if (2...4).contains(mod10) && !(12...14).contains(mod100) { word = "участника" }
+        else { word = "участников" }
+        return "\(count) \(word)"
+    }
+
+    static func typing(_ names: [String], isGroup: Bool) -> String? {
+        guard !names.isEmpty else { return nil }
+        if !isGroup { return "печатает…" }
+        if names.count == 1 { return "\(names[0]) печатает…" }
+        return "\(names.count) печатают…"
+    }
+}

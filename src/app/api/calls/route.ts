@@ -16,6 +16,8 @@ import {
   type Sdp,
 } from "@/lib/call-store";
 import { pushToUser } from "@/lib/push";
+import { loadDb } from "@/lib/db";
+import { isBlockedBetween } from "@/lib/moderation";
 
 // Опрос состояния звонка: что происходит в моём чате + ICE-кандидаты для меня.
 export async function GET(request: Request) {
@@ -80,6 +82,12 @@ export async function POST(request: Request) {
   switch (body.action) {
     case "start": {
       if (!body.sdp) return Response.json({ error: "Нужен offer" }, { status: 400 });
+      const db = await loadDb();
+      const chat = db.chats.find((c) => c.id === chatId);
+      const other = chat?.members.find((id) => id !== user.id);
+      if (other && isBlockedBetween(db, user.id, other)) {
+        return Response.json({ error: "Звонок недоступен" }, { status: 409 });
+      }
       const result = await startCall(chatId, user.id, body.sdp);
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });
       // Приложение у собеседника может быть свёрнуто: зовём push-уведомлением.
@@ -90,6 +98,8 @@ export async function POST(request: Request) {
           chatId,
           tag: `call-${chatId}`,
           kind: "call",
+          callId: result.call.id,
+          sender: user.username ?? undefined,
         }).catch(() => undefined),
       );
       return Response.json({ ok: true, call: { id: result.call.id, chatId } });

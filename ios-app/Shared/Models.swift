@@ -1,0 +1,398 @@
+import Foundation
+
+// Модели ответов сервера Kilin. Декодирование «мягкое»: отсутствующее поле
+// получает значение по умолчанию, чтобы старые записи базы не роняли экран.
+
+enum ChatKind: String, Codable, Hashable {
+    case dm, group, saved
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ChatKind(rawValue: raw) ?? .dm
+    }
+}
+
+enum AttachmentKind: String, Codable, Hashable {
+    case image, video, audio
+
+    var label: String {
+        switch self {
+        case .image: "Фото"
+        case .video: "Видео"
+        case .audio: "Голосовое сообщение"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .image: "photo"
+        case .video: "video"
+        case .audio: "mic"
+        }
+    }
+}
+
+/// Оформление аватарки: фото (data-URL), эмодзи, цвет, индекс градиента.
+struct AvatarStyle: Codable, Hashable {
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+
+    static let empty = AvatarStyle()
+}
+
+struct LastMessage: Codable, Hashable {
+    var text: String
+    var timestamp: Double
+    var isOwn: Bool
+    var read: Bool
+    var attachment: AttachmentKind?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        timestamp = try c.decodeIfPresent(Double.self, forKey: .timestamp) ?? 0
+        isOwn = try c.decodeIfPresent(Bool.self, forKey: .isOwn) ?? false
+        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
+        attachment = try? c.decodeIfPresent(AttachmentKind.self, forKey: .attachment)
+    }
+
+    init(text: String, timestamp: Double, isOwn: Bool, read: Bool, attachment: AttachmentKind?) {
+        self.text = text
+        self.timestamp = timestamp
+        self.isOwn = isOwn
+        self.read = read
+        self.attachment = attachment
+    }
+}
+
+struct ChatSummary: Codable, Identifiable, Hashable {
+    var id: String
+    var kind: ChatKind
+    var name: String
+    var online: Bool
+    var lastSeenAt: Double?
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var membersCount: Int
+    var muted: Bool
+    var typing: [String]
+    var lastMessage: LastMessage?
+    var unread: Int
+    var stranger: Bool
+    var memberSince: Double?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decodeIfPresent(ChatKind.self, forKey: .kind) ?? .dm
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Чат"
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
+        avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
+        membersCount = try c.decodeIfPresent(Int.self, forKey: .membersCount) ?? 2
+        muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        typing = try c.decodeIfPresent([String].self, forKey: .typing) ?? []
+        lastMessage = try c.decodeIfPresent(LastMessage.self, forKey: .lastMessage)
+        unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
+        stranger = try c.decodeIfPresent(Bool.self, forKey: .stranger) ?? false
+        memberSince = try c.decodeIfPresent(Double.self, forKey: .memberSince)
+    }
+
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var isSupport: Bool { kind == .dm && name == SupportAccount.username }
+    var isSaved: Bool { kind == .saved }
+    var displayName: String { isSupport ? SupportAccount.displayName : name }
+    /// Личный чат с настоящим человеком: можно позвонить, открыть профиль.
+    var isPersonal: Bool { kind == .dm && !isSupport }
+}
+
+enum SupportAccount {
+    static let username = "support"
+    static let displayName = "Поддержка"
+}
+
+struct ReactionSummary: Codable, Hashable {
+    var emoji: String
+    var count: Int
+    var mine: Bool
+}
+
+struct ReplyPreview: Codable, Hashable {
+    var id: String
+    var sender: String
+    var text: String
+    var attachment: AttachmentKind?
+}
+
+struct AttachmentInfo: Codable, Hashable {
+    var kind: AttachmentKind
+    var name: String
+    var url: String
+}
+
+enum DeliveryState: Hashable {
+    case sent
+    case sending
+    case failed(String)
+}
+
+struct Message: Codable, Identifiable, Hashable {
+    var id: String
+    var text: String
+    var timestamp: Double
+    var sender: String
+    var senderAvatar: String?
+    var senderEmoji: String?
+    var senderColor: String?
+    var senderGradient: Int?
+    var isOwn: Bool
+    var read: Bool
+    var reactions: [ReactionSummary]
+    var reply: ReplyPreview?
+    var attachment: AttachmentInfo?
+    var edited: Bool
+    var forwardedFrom: String?
+
+    // Только на устройстве: неотправленные сообщения и локальный файл вложения.
+    var delivery: DeliveryState = .sent
+    var localAttachmentURL: URL?
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, timestamp, sender, senderAvatar, senderEmoji, senderColor, senderGradient
+        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        timestamp = try c.decodeIfPresent(Double.self, forKey: .timestamp) ?? 0
+        sender = try c.decodeIfPresent(String.self, forKey: .sender) ?? "Пользователь"
+        senderAvatar = try c.decodeIfPresent(String.self, forKey: .senderAvatar)
+        senderEmoji = try c.decodeIfPresent(String.self, forKey: .senderEmoji)
+        senderColor = try c.decodeIfPresent(String.self, forKey: .senderColor)
+        senderGradient = try c.decodeIfPresent(Int.self, forKey: .senderGradient)
+        isOwn = try c.decodeIfPresent(Bool.self, forKey: .isOwn) ?? false
+        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
+        reactions = try c.decodeIfPresent([ReactionSummary].self, forKey: .reactions) ?? []
+        reply = try? c.decodeIfPresent(ReplyPreview.self, forKey: .reply)
+        attachment = try? c.decodeIfPresent(AttachmentInfo.self, forKey: .attachment)
+        edited = try c.decodeIfPresent(Bool.self, forKey: .edited) ?? false
+        forwardedFrom = try c.decodeIfPresent(String.self, forKey: .forwardedFrom)
+    }
+
+    /// Черновик своего сообщения, пока сервер его не подтвердил.
+    init(pendingId: String, text: String, sender: String, reply: ReplyPreview?, attachmentKind: AttachmentKind?, localURL: URL?) {
+        id = pendingId
+        self.text = text
+        timestamp = Date().timeIntervalSince1970 * 1000
+        self.sender = sender
+        isOwn = true
+        read = false
+        reactions = []
+        self.reply = reply
+        attachment = attachmentKind.map { AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? "файл", url: "") }
+        edited = false
+        delivery = .sending
+        localAttachmentURL = localURL
+    }
+
+    var date: Date { Date(timeIntervalSince1970: timestamp / 1000) }
+    var senderStyle: AvatarStyle {
+        AvatarStyle(avatar: senderAvatar, emoji: senderEmoji, color: senderColor, gradient: senderGradient)
+    }
+    var isPending: Bool { delivery != .sent }
+    var previewText: String {
+        if !text.isEmpty { return text }
+        return attachment?.kind.label ?? ""
+    }
+}
+
+struct ChatMember: Codable, Identifiable, Hashable {
+    var id: String
+    var username: String?
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var admin: Bool
+    var online: Bool
+
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var displayName: String {
+        guard let username else { return "Пользователь" }
+        return username == SupportAccount.username ? SupportAccount.displayName : username
+    }
+}
+
+struct ChatInfo: Codable, Hashable {
+    var id: String
+    var kind: ChatKind
+    var title: String
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var membersCount: Int
+    var muted: Bool
+    var isAdmin: Bool
+    var members: [ChatMember]
+
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+}
+
+struct MyProfile: Codable, Hashable {
+    var username: String?
+    var bio: String
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+
+    var style: AvatarStyle {
+        get { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+        set {
+            avatar = newValue.avatar
+            emoji = newValue.emoji
+            color = newValue.color
+            gradient = newValue.gradient
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        bio = try c.decodeIfPresent(String.self, forKey: .bio) ?? ""
+        avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
+    }
+}
+
+struct PublicProfile: Codable, Hashable {
+    var username: String
+    var bio: String
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var memberSince: Double?
+    var online: Bool
+    var lastSeenAt: Double?
+
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : username }
+}
+
+struct UserSearchResult: Codable, Identifiable, Hashable {
+    var username: String
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var online: Bool
+
+    var id: String { username }
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : username }
+}
+
+// MARK: - Звонки
+
+struct SessionDescription: Codable, Hashable {
+    var type: String
+    var sdp: String
+}
+
+struct IceCandidateDTO: Codable, Hashable {
+    var candidate: String
+    var sdpMid: String?
+    var sdpMLineIndex: Int32?
+}
+
+enum CallStatus: String, Codable {
+    case ringing, active, ended
+}
+
+struct CallInfo: Codable, Hashable {
+    var id: String
+    var chatId: String
+    var status: CallStatus
+    var role: String // "from" | "to"
+    var rev: Int
+    var endedBy: String?
+    var lost: Bool
+    var offer: SessionDescription?
+    var answer: SessionDescription?
+
+    var isCaller: Bool { role == "from" }
+}
+
+struct CallPoll: Codable {
+    var call: CallInfo?
+    var ice: [IceCandidateDTO]
+}
+
+struct IceServerDTO: Codable {
+    var urls: [String]
+    var username: String?
+    var credential: String?
+
+    enum CodingKeys: String, CodingKey { case urls, username, credential }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let list = try? c.decode([String].self, forKey: .urls) {
+            urls = list
+        } else {
+            urls = [try c.decode(String.self, forKey: .urls)]
+        }
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        credential = try c.decodeIfPresent(String.self, forKey: .credential)
+    }
+}
+
+// MARK: - Ответы API
+
+struct AuthResponse: Decodable {
+    var needsUsername: Bool
+    var session: String
+}
+
+struct OKResponse: Decodable {}
+
+struct UsernameAvailability: Decodable {
+    var available: Bool
+    var reason: String?
+}
+
+struct ChatsResponse: Decodable { var chats: [ChatSummary] }
+struct MessagesResponse: Decodable {
+    var messages: [Message]
+    var typing: [String]
+    var total: Int?
+}
+struct SendResponse: Decodable { var id: String? }
+struct CreateChatResponse: Decodable { var chatId: String }
+struct ChatInfoResponse: Decodable { var chat: ChatInfo }
+struct ProfileResponse: Decodable { var profile: MyProfile }
+struct PublicProfileResponse: Decodable {
+    var own: Bool
+    var profile: PublicProfile
+}
+struct UsersResponse: Decodable { var users: [UserSearchResult] }
+struct IceServersResponse: Decodable { var iceServers: [IceServerDTO] }
+struct StartCallResponse: Decodable {
+    struct Started: Decodable { var id: String }
+    var call: Started?
+}
+struct ReofferResponse: Decodable { var rev: Int? }
+struct BlockedResponse: Decodable { var usernames: [String] }

@@ -200,6 +200,51 @@ export const setUserUsername = transaction(async function setUserUsername(
   return { ok: true, user };
 });
 
+// Удаление аккаунта (App Store 5.1.1(v)): пароль подтверждает, что это
+// владелец. Уходит всё личное: сессии, подписки, личные чаты и сообщения;
+// из групп пользователь выходит, права админа передаются дальше.
+export const deleteAccount = transaction(async function deleteAccount(
+  userId: string,
+  password: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = await loadDb();
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) return { ok: false, reason: "Сессия недействительна" };
+  if (!(await verifyUser(user.email, password))) {
+    return { ok: false, reason: "Неверный пароль" };
+  }
+
+  const removedChats = new Set<string>();
+  for (const chat of db.chats) {
+    if (!chat.members.includes(userId)) continue;
+    if (chat.kind !== "group") {
+      removedChats.add(chat.id); // личные и «Избранное»
+      continue;
+    }
+    chat.members = chat.members.filter((id) => id !== userId);
+    chat.adminIds = (chat.adminIds ?? []).filter((id) => id !== userId);
+    chat.mutedBy = (chat.mutedBy ?? []).filter((id) => id !== userId);
+    if (chat.members.length === 0) removedChats.add(chat.id);
+    else if (chat.adminIds.length === 0) chat.adminIds = [chat.members[0]];
+  }
+
+  db.chats = db.chats.filter((c) => !removedChats.has(c.id));
+  db.messages = db.messages
+    .filter((m) => !removedChats.has(m.chatId) && m.senderId !== userId)
+    .map((m) => ({
+      ...m,
+      readBy: m.readBy.filter((id) => id !== userId),
+      reactions: m.reactions.filter((r) => r.userId !== userId),
+    }));
+  db.users = db.users.filter((u) => u.id !== userId);
+  db.sessions = db.sessions.filter((s) => s.userId !== userId);
+  db.pushSubscriptions = (db.pushSubscriptions ?? []).filter((r) => r.userId !== userId);
+  db.apnsTokens = (db.apnsTokens ?? []).filter((t) => t.userId !== userId);
+  db.blocks = (db.blocks ?? []).filter((r) => r.userId !== userId && r.blockedId !== userId);
+  await saveDb(db);
+  return { ok: true };
+});
+
 export async function isUsernameAvailable(username: string): Promise<boolean> {
   const normalized = username.trim().toLowerCase();
   if (!USERNAME_PATTERN.test(normalized) || RESERVED_USERNAMES.has(normalized)) {

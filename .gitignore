@@ -43,3 +43,9 @@ next-env.d.ts
 # локальная база (пользователи, сообщения, сессии)
 /.data/
 .claude/
+
+# iOS (Xcode)
+ios-app/**/xcuserdata/
+ios-app/**/DerivedData/
+ios-app/**/*.xcuserstate
+ios-app/.build/
