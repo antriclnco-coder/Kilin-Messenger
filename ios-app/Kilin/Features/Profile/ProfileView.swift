@@ -478,7 +478,7 @@ private struct SharedVoiceList: View {
 }
 
 /// QR-код со ссылкой на профиль.
-private struct ProfileQRSheet: View {
+struct ProfileQRSheet: View {
     var username: String
     var link: URL
 
