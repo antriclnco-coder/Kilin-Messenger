@@ -16,7 +16,6 @@ struct SettingsView: View {
             List {
                 header
                 photoSection
-                peopleSection
                 preferencesSection
                 helpSection
                 accountSection
@@ -86,17 +85,6 @@ struct SettingsView: View {
                 }
                 .foregroundStyle(.tint)
             }
-        }
-    }
-
-    private var peopleSection: some View {
-        Section {
-            NavigationLink {
-                ProfileView(username: app.myUsername)
-            } label: {
-                SettingsLabel(title: "Мой профиль", icon: "profile")
-            }
-            .disabled(app.myUsername.isEmpty)
         }
     }
 

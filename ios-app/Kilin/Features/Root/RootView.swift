@@ -146,8 +146,10 @@ struct MainTabView: View {
                 SettingsView()
             }
 
-            Tab(value: MainTab.search, role: .search) {
-                SearchView()
+            // Роль .search — единственный способ получить отдельный
+            // пузырёк справа от таб-бара; внутри — свой профиль, не поиск.
+            Tab("Профиль", systemImage: "person.crop.circle", value: MainTab.profile, role: .search) {
+                MyProfileTab()
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -185,6 +187,17 @@ private extension View {
                         .padding(.bottom, 64)
                 }
             }
+        }
+    }
+}
+
+struct MyProfileTab: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        NavigationStack {
+            ProfileView(username: app.myUsername)
+                .id(app.myUsername)
         }
     }
 }
