@@ -2,10 +2,10 @@ import SwiftUI
 import Intents
 import UserNotifications
 
-/// Вкладки в порядке таб-бара, как в Telegram: контакты, звонки,
-/// чаты, настройки и отдельный пузырёк справа — свой профиль.
+/// Вкладки таб-бара: контакты, звонки, чаты и отдельный пузырёк
+/// справа с аватаркой — свой профиль и настройки.
 enum MainTab: Hashable {
-    case contacts, calls, chats, settings, profile
+    case contacts, calls, chats, profile
 }
 
 enum ChatRoute: Hashable {

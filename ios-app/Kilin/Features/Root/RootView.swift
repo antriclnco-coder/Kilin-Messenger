@@ -123,6 +123,9 @@ struct NoticeBanner: View {
 
 struct MainTabView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.displayScale) private var displayScale
+    /// Своя аватарка картинкой: таб-бар показывает только Image, не View.
+    @State private var tabAvatar: UIImage?
 
     var body: some View {
         @Bindable var app = app
@@ -142,19 +145,28 @@ struct MainTabView: View {
             }
             .badge(app.chatList.totalUnread)
 
-            Tab("Настройки", systemImage: "gearshape", value: MainTab.settings) {
-                SettingsView()
-            }
-
             // Роль .search — единственный способ получить отдельный
-            // пузырёк справа от таб-бара; внутри — свой профиль, не поиск.
-            Tab("Профиль", systemImage: "person.crop.circle", value: MainTab.profile, role: .search) {
-                MyProfileTab()
+            // пузырёк справа от таб-бара; внутри — профиль и настройки.
+            Tab(value: MainTab.profile, role: .search) {
+                SettingsView()
+            } label: {
+                Label {
+                    Text("Профиль")
+                } icon: {
+                    Image(uiImage: tabAvatar ?? TabAvatar.placeholder)
+                }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         .activeCallAccessory(isEnabled: app.calls.isInCall && !app.calls.isScreenPresented)
+        .task(id: TabAvatar.Key(name: app.me?.displayName ?? app.myUsername, style: app.me?.style ?? .empty, scale: displayScale)) {
+            tabAvatar = TabAvatar.render(
+                name: app.me?.displayName ?? app.myUsername,
+                style: app.me?.style ?? .empty,
+                scale: displayScale
+            )
+        }
         .task {
             await app.push.refreshAuthorization()
             if app.push.authorization == .notDetermined {
@@ -187,17 +199,6 @@ private extension View {
                         .padding(.bottom, 64)
                 }
             }
-        }
-    }
-}
-
-struct MyProfileTab: View {
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        NavigationStack {
-            ProfileView(username: app.myUsername)
-                .id(app.myUsername)
         }
     }
 }
