@@ -29,6 +29,9 @@ npm run lint    # ESLint
 - `src/components/illustrations.tsx` — иллюстрации пустых состояний.
 - `bot/bot.mjs` — Telegram-бот поддержки.
 - `skills/` — правила дизайна; их читают при любой работе с интерфейсом.
+- `.claude/skills/` — скиллы для iOS-разработки (SwiftUI, Liquid Glass,
+  Swift 6, CallKit, APNs и др.); каталог и источники — `docs/ios-skills.md`,
+  памятка по iOS-коду — `ios-app/CLAUDE.md`.
 - `ios-app/` — нативное iOS-приложение (Swift, SwiftUI, Liquid Glass).
   Открывается в Xcode: `ios-app/Kilin.xcodeproj`, инструкция — `ios-app/README.md`.
 - `src/lib/apns.ts` — push для iOS (APNs, HTTP/2 + ключ .p8), в том числе
