@@ -334,7 +334,12 @@ extension APIClient {
         if let albumId { body["albumId"] = albumId }
         if let sendAt { body["sendAt"] = (sendAt.timeIntervalSince1970 * 1000).rounded() }
         if let attachment {
-            body["attachment"] = ["kind": attachment.kind.rawValue, "dataUrl": attachment.dataURL, "name": attachment.name]
+            var payload: [String: Any] = ["kind": attachment.kind.rawValue, "dataUrl": attachment.dataURL, "name": attachment.name]
+            if let width = attachment.width, let height = attachment.height {
+                payload["width"] = width
+                payload["height"] = height
+            }
+            body["attachment"] = payload
         }
         return try await send("POST", "/api/chats/\(Self.segment(chatId))/messages", body: body, as: SendResponse.self)
     }
@@ -484,4 +489,7 @@ struct OutgoingAttachment: Sendable {
     var dataURL: String
     var name: String
     var localURL: URL?
+    /// Размер фото/видео в пикселях — уходит на сервер вместе с файлом.
+    var width: Int? = nil
+    var height: Int? = nil
 }

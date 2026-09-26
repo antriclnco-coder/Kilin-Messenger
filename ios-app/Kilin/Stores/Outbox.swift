@@ -20,6 +20,9 @@ struct OutboxItem: Codable, Identifiable, Hashable {
     var replyPreview: ReplyPreview?
     var attachmentKind: AttachmentKind?
     var attachmentName: String?
+    /// Размер фото/видео в пикселях.
+    var mediaWidth: Int?
+    var mediaHeight: Int?
     /// Имя файла с data-URL в папке очереди.
     var payloadFile: String?
     /// Копия медиа для превью в ленте (фото, голосовое).
@@ -107,6 +110,8 @@ final class Outbox {
             },
             attachmentKind: attachment?.kind,
             attachmentName: attachment?.name,
+            mediaWidth: attachment?.width,
+            mediaHeight: attachment?.height,
             createdAt: Date().timeIntervalSince1970 * 1000,
             albumId: albumId
         )
@@ -135,7 +140,9 @@ final class Outbox {
             sender: sender,
             reply: item.replyPreview,
             attachmentKind: item.attachmentKind,
-            localURL: item.mediaFile.map { Self.folder.appendingPathComponent($0) }
+            localURL: item.mediaFile.map { Self.folder.appendingPathComponent($0) },
+            mediaWidth: item.mediaWidth,
+            mediaHeight: item.mediaHeight
         )
         message.timestamp = item.createdAt
         message.albumId = item.albumId
@@ -183,7 +190,9 @@ final class Outbox {
                     kind: kind,
                     dataURL: String(decoding: data, as: UTF8.self),
                     name: item.attachmentName ?? "файл",
-                    localURL: item.mediaFile.map { Self.folder.appendingPathComponent($0) }
+                    localURL: item.mediaFile.map { Self.folder.appendingPathComponent($0) },
+                    width: item.mediaWidth,
+                    height: item.mediaHeight
                 )
             }
             if item.payloadFile != nil, attachment == nil {

@@ -220,7 +220,7 @@ Message {
 ```
 
 `POST /api/chats/<id>/messages`:
-`{text (≤1000), replyTo?: messageId, attachment?: {kind, dataUrl, name}}` → `{ok}`.
+`{text (≤1000), replyTo?: messageId, attachment?: {kind, dataUrl, name, width?, height?}}` → `{ok}`.
 Вложение — **data-URL** в JSON, лимиты по **длине строки data-URL**:
 фото ≤ 1 500 000, видео ≤ 6 000 000, аудио ≤ 1 500 000 (base64 раздувает
 размер в 4/3 — считай с запасом). Фото: HEIC → JPEG, длинная сторона

@@ -120,6 +120,9 @@ export type Attachment = {
   kind: "image" | "video" | "audio";
   dataUrl: string;
   name: string;
+  // Размер фото/видео в пикселях: клиент сразу ставит рамку нужной пропорции.
+  width?: number;
+  height?: number;
 };
 
 export type Message = {

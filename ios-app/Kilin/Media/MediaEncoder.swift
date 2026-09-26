@@ -42,7 +42,9 @@ enum MediaEncoder {
                         kind: .image,
                         dataURL: DataURL.make(mime: "image/jpeg", data: data),
                         name: "photo.jpg",
-                        localURL: url
+                        localURL: url,
+                        width: Int((current.size.width * current.scale).rounded()),
+                        height: Int((current.size.height * current.scale).rounded())
                     )
                 }
                 if quality > 0.45 {
@@ -112,6 +114,7 @@ enum MediaEncoder {
 
     /// То же для видео из медиатеки (PHImageManager отдаёт AVAsset).
     static func video(_ asset: AVAsset) async throws -> OutgoingAttachment {
+        let size = await displaySize(of: asset)
         for preset in [AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality] {
             guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
             let output = tempFolder.appendingPathComponent(UUID().uuidString + ".mp4")
@@ -124,12 +127,25 @@ enum MediaEncoder {
                     kind: .video,
                     dataURL: DataURL.make(mime: "video/mp4", data: data),
                     name: "video.mp4",
-                    localURL: output
+                    localURL: output,
+                    width: size.map { Int($0.width) },
+                    height: size.map { Int($0.height) }
                 )
             }
             try? FileManager.default.removeItem(at: output)
         }
         throw EncodeError.tooLarge("Видео больше 4 МБ — выберите покороче")
+    }
+
+    /// Размер кадра с учётом поворота (вертикальное видео — вертикальное).
+    private static func displaySize(of asset: AVAsset) async -> CGSize? {
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let loaded = try? await track.load(.naturalSize, .preferredTransform)
+        else { return nil }
+        let size = loaded.0.applying(loaded.1)
+        let width = abs(size.width).rounded(), height = abs(size.height).rounded()
+        guard width > 0, height > 0 else { return nil }
+        return CGSize(width: width, height: height)
     }
 
     // MARK: Голосовое

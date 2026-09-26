@@ -68,6 +68,15 @@ final class AssistantStream {
         if !isBusy { text = "" }
     }
 
+    /// Переписку очистили: живой пузырь и ошибка больше не нужны.
+    func reset() {
+        dropBuffer()
+        generationId = nil
+        savedMessageId = nil
+        text = ""
+        phase = .idle
+    }
+
     /// Ошибку закрыли или начали заново — прячем её до следующего события.
     func dismissFailure() {
         if case .failed = phase { phase = .idle }

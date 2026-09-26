@@ -37,7 +37,28 @@ struct MarkdownTable: Hashable, Sendable {
 /// объёме, в каком их пишут люди и нейросеть. Незакрытые конструкции
 /// (ответ ещё печатается) не ломают разбор: незакрытый ``` — код до конца.
 enum MarkdownParser {
+    /// Разобранные тексты: строка ленты, снова появившаяся при прокрутке,
+    /// не разбирает сообщение заново. NSCache потокобезопасен.
+    private final class Box: @unchecked Sendable {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+
+    nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 500
+        return cache
+    }()
+
     static func parse(_ text: String) -> [MarkdownBlock] {
+        let key = text as NSString
+        if let hit = cache.object(forKey: key) { return hit.blocks }
+        let blocks = parseUncached(text)
+        cache.setObject(Box(blocks), forKey: key)
+        return blocks
+    }
+
+    private static func parseUncached(_ text: String) -> [MarkdownBlock] {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\t", with: "    ")

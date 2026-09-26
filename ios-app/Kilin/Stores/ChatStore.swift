@@ -9,11 +9,13 @@ final class ChatStore {
     private let myUsername: String
 
     private(set) var messages: [Message] = [] {
-        didSet { rebuildTimeline() }
+        didSet { if !batching { rebuildTimeline() } }
     }
     private(set) var pending: [Message] = [] {
-        didSet { rebuildTimeline() }
+        didSet { if !batching { rebuildTimeline() } }
     }
+    /// Внутри `batch` лента пересчитывается один раз в конце, а не на каждое присвоение.
+    @ObservationIgnored private var batching = false
     /// Серверные сообщения + свои неподтверждённые.
     private(set) var timeline: [Message] = []
     /// Лента по дням и сериям. Считается при изменении данных, а не при
@@ -39,20 +41,29 @@ final class ChatStore {
 
     var replyTo: Message?
     var editing: Message?
+    /// Черновик пишется на диск не на каждую букву, а через паузу в наборе
+    /// (и сразу — при уходе из чата, `stop()`).
     var draft: String {
-        didSet { LocalCache.setDraft(draft, for: chatId) }
+        didSet {
+            guard draft != oldValue else { return }
+            scheduleDraftSave()
+        }
     }
 
     /// Чат реально на экране и приложение активно — только тогда отмечаем прочитанным.
+    /// Первое обновление делает `start()`, здесь — только возврат при уже идущем опросе.
     var isVisible = false {
         didSet {
-            if isVisible, !oldValue { Task { await refresh() } }
+            if isVisible, !oldValue, pollTask != nil { requestRefresh() }
         }
     }
 
     private var limit = 200
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var listenTask: Task<Void, Never>?
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    /// Отложенное обновление: пачка сигналов с сервера — один запрос.
+    @ObservationIgnored private var coalescedRefresh: Task<Void, Never>?
     @ObservationIgnored private var lastTypingSent = Date.distantPast
     @ObservationIgnored private var prepared = false
     /// Номер последнего запроса ленты: ответ более раннего запроса,
@@ -94,6 +105,39 @@ final class ChatStore {
 
     var hasEarlier: Bool { total > messages.count }
 
+    private func batch(_ changes: () -> Void) {
+        batching = true
+        changes()
+        batching = false
+        rebuildTimeline()
+    }
+
+    private func scheduleDraftSave() {
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self?.saveDraft()
+        }
+    }
+
+    private func saveDraft() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        LocalCache.setDraft(draft, for: chatId)
+    }
+
+    /// Обновить ленту чуть позже: сигналы, пришедшие подряд, склеиваются в один запрос.
+    func requestRefresh() {
+        guard coalescedRefresh == nil else { return }
+        coalescedRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            self.coalescedRefresh = nil
+            await self.refresh()
+        }
+    }
+
     private func rebuildTimeline() {
         let known = Set(messages.map(\.id))
         let merged = messages + pending.filter { !known.contains($0.id) }
@@ -119,7 +163,7 @@ final class ChatStore {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { @MainActor [weak self] in
                     for await _ in NotificationCenter.default.notifications(named: .kilinRealtimeChange) {
-                        await self?.refresh()
+                        self?.requestRefresh()
                     }
                 }
                 group.addTask { @MainActor [weak self] in
@@ -137,6 +181,9 @@ final class ChatStore {
     }
 
     func stop() {
+        if draftSaveTask != nil { saveDraft() }
+        coalescedRefresh?.cancel()
+        coalescedRefresh = nil
         assistant?.stop()
         pollTask?.cancel()
         pollTask = nil
@@ -152,20 +199,25 @@ final class ChatStore {
             guard generation == refreshGeneration, mutationsInFlight == 0 else { return }
             let newTotal = response.total ?? response.messages.count
             if newTotal != total { total = newTotal }
-            if response.messages != messages {
-                messages = response.messages
+            // Новые сообщения и подтверждённые черновики — одним пересчётом ленты.
+            let known = Set(response.messages.map(\.id))
+            let messagesChanged = response.messages != messages
+            let pendingChanged = pending.contains { $0.delivery == .sent && known.contains($0.id) }
+            if messagesChanged || pendingChanged {
+                batch {
+                    if messagesChanged { messages = response.messages }
+                    if pendingChanged { pending.removeAll { $0.delivery == .sent && known.contains($0.id) } }
+                }
+            }
+            if messagesChanged {
                 LocalCache.save(Array(response.messages.suffix(80)), as: "messages-\(chatId)")
             }
-            assistant?.messagesArrived(Set(messages.map(\.id)))
+            assistant?.messagesArrived(known)
             if response.typing != typing { typing = response.typing }
             let freshPinned = response.pinned ?? []
             if freshPinned != pinned { pinned = freshPinned }
             let freshScheduled = response.scheduled ?? []
             if freshScheduled != scheduled { scheduled = freshScheduled }
-            let known = Set(messages.map(\.id))
-            if pending.contains(where: { $0.delivery == .sent && known.contains($0.id) }) {
-                pending.removeAll { $0.delivery == .sent && known.contains($0.id) }
-            }
             // Присвоения только при изменении: каждое будит перерисовку экрана.
             if !loaded { loaded = true }
             if error != nil { error = nil }
@@ -218,7 +270,9 @@ final class ChatStore {
     /// даже если сети сейчас нет или приложение закроют.
     private func enqueue(text: String, reply: Message?, attachment: OutgoingAttachment?, albumId: String? = nil) {
         let item = Outbox.shared.enqueue(chatId: chatId, text: text, reply: reply, attachment: attachment, albumId: albumId)
-        withAnimation(.snappy) { pending.append(Outbox.shared.message(for: item, sender: myUsername)) }
+        // Без анимации вставки: ленту к низу ведёт экран, а две анимации
+        // (вставка строки и прокрутка) вместе давали рывок.
+        pending.append(Outbox.shared.message(for: item, sender: myUsername))
     }
 
     private func outboxDelivered(_ info: [AnyHashable: Any]?) {
@@ -228,8 +282,10 @@ final class ChatStore {
         if let serverId = info["serverId"] as? String {
             stableIds[serverId] = localId
             let isVoice = pending[index].attachment?.kind == .audio
-            pending[index].id = serverId
-            pending[index].delivery = .sent
+            batch {
+                pending[index].id = serverId
+                pending[index].delivery = .sent
+            }
             Task {
                 await refresh()
                 // Kilin понимает голосовые по расшифровке: делаем её сразу,
@@ -407,12 +463,24 @@ final class ChatStore {
         await mutate { try await api.regenerateAssistant(chatId) }
     }
 
-    /// Очистить переписку: Kilin забудет разговор.
+    /// Очистить переписку: Kilin забудет разговор. Идущий ответ останавливается,
+    /// неотправленное — выбрасывается, кэш ленты — тоже, чтобы при следующем
+    /// открытии старая переписка не мелькнула.
     func clearAssistant() async {
+        if assistant?.isBusy == true { try? await api.stopAssistant(chatId) }
+        for item in pending { Outbox.shared.discard(item.id) }
+        replyTo = nil
+        if editing != nil { cancelEditing() }
+        assistant?.reset()
         withAnimation(.snappy) {
-            messages = []
+            batch {
+                messages = []
+                pending = []
+            }
             pinned = []
+            total = 0
         }
+        LocalCache.save([Message](), as: "messages-\(chatId)")
         await mutate { try await api.clearAssistant(chatId) }
     }
 

@@ -16,6 +16,7 @@ final class ChatListStore {
     private let api: APIClient
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var listenTask: Task<Void, Never>?
+    @ObservationIgnored private var coalescedRefresh: Task<Void, Never>?
 
     init(api: APIClient) {
         self.api = api
@@ -47,8 +48,9 @@ final class ChatListStore {
                 withAnimation(.snappy) { folders = freshFolders }
                 LocalCache.save(freshFolders, as: "folders")
             }
-            loaded = true
-            error = nil
+            // Присвоения только при изменении: каждое будит перерисовку экранов.
+            if !loaded { loaded = true }
+            if error != nil { error = nil }
             UNUserNotificationCenter.current().setBadgeCount(totalUnread, withCompletionHandler: nil)
         } catch is CancellationError {
         } catch {
@@ -67,12 +69,25 @@ final class ChatListStore {
         }
         listenTask = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .kilinRealtimeChange) {
-                await self?.refresh()
+                self?.requestRefresh()
             }
         }
     }
 
+    /// Пачка сигналов с сервера подряд — один запрос списка, а не по запросу на сигнал.
+    private func requestRefresh() {
+        guard coalescedRefresh == nil else { return }
+        coalescedRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self else { return }
+            self.coalescedRefresh = nil
+            await self.refresh()
+        }
+    }
+
     func stop() {
+        coalescedRefresh?.cancel()
+        coalescedRefresh = nil
         pollTask?.cancel()
         pollTask = nil
         listenTask?.cancel()
