@@ -2,7 +2,8 @@
 
 Нативный клиент Kilin Messenger: Swift + SwiftUI, дизайн Liquid Glass
 (iOS 26/27), звонки через CallKit + WebRTC, push через APNs.
-Работает с тем же сервером, что и веб-версия (папка выше).
+Сервер API — в корне репозитория, работает на `https://srv-43138.msk.sh`
+(установка — `../deploy/README.md`).
 
 ## Что нужно
 
@@ -48,14 +49,14 @@
 1. developer.apple.com → Certificates, IDs & Profiles → **Keys** → «+»
    → включите **Apple Push Notifications service (APNs)** → скачайте
    `.p8`, запишите **Key ID** и **Team ID**.
-2. На сервере (Vercel → Settings → Environment Variables или `.env`):
+2. На сервере в `/opt/kilin/.env`:
    | Переменная | Значение |
    |---|---|
    | `APNS_KEY` | содержимое файла .p8 целиком |
    | `APNS_KEY_ID` | Key ID |
    | `APNS_TEAM_ID` | Team ID |
    | `APNS_BUNDLE_ID` | ваш Bundle ID (как в `KILIN_BUNDLE_ID`) |
-3. Передеплойте сервер. Приложение само зарегистрирует токены:
+3. Перезапустите API: `systemctl restart kilin-api`. Приложение само зарегистрирует токены:
    обычный — для сообщений, VoIP — для входящих звонков.
 
 Сборки из Xcode получают sandbox-токены, из TestFlight/App Store —

@@ -1,5 +1,4 @@
-import { cookies } from "next/headers";
-import { deleteAccount, getUserFromRequest, needsSetup, SESSION_COOKIE, updateProfile } from "@/lib/auth";
+import { deleteAccount, getUserFromRequest, needsSetup, updateProfile } from "@/lib/auth";
 import { hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
@@ -75,7 +74,5 @@ export async function DELETE(request: Request) {
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
-  const cookieStore = await cookies();
-  cookieStore.delete(SESSION_COOKIE);
   return Response.json({ ok: true });
 }

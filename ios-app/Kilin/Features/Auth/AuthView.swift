@@ -222,7 +222,7 @@ struct ServerSettingsView: View {
 
     private var footerText: String {
         if checking { return "Проверяем адрес…" }
-        return error ?? "Тот же адрес, что у веб-версии, например https://kilin.vercel.app. Его можно задать заранее в Config/Kilin.xcconfig."
+        return error ?? "Адрес сервера Kilin, например https://srv-43138.msk.sh. По умолчанию он берётся из Config/Kilin.xcconfig."
     }
 
     private func save() async {

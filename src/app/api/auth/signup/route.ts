@@ -1,9 +1,6 @@
-import { cookies } from "next/headers";
 import {
   createSession,
   createUser,
-  SESSION_COOKIE,
-  SESSION_TTL_MS,
 } from "@/lib/auth";
 import { clientIp, hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
@@ -47,14 +44,6 @@ export async function POST(request: Request) {
   }
 
   const token = await createSession(user.id);
-  const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_TTL_MS / 1000,
-  });
-
-  // `session` — для нативного приложения (оно не видит HttpOnly Set-Cookie).
+  // `session` — токен для заголовка Authorization: Bearer.
   return Response.json({ ok: true, needsUsername: true, session: token });
 }
