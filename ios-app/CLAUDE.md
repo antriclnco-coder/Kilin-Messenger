@@ -25,6 +25,7 @@
 | Где | Что |
 |---|---|
 | `Kilin/App/AppModel.swift` | сессия (`Phase`), навигация (`MainTab`, `ChatRoute`), блокировки, deep link `kilin://chat/<id>` |
+| `Shared/Keychain.swift`, `Kilin/Features/Settings/AccountsSection.swift` | несколько аккаунтов (не больше `SavedAccount.limit` = 2): `Keychain.sessionToken` — всегда активный, список — `Keychain.savedAccounts` (фото — в UserDefaults). Переключение в `AppModel.switchAccount`: токен проверяется заранее (`myProfile(token:)` без разлогина), затем кэш, очередь и push прежнего аккаунта сбрасываются. Выход/истёкшая сессия открывают оставшийся аккаунт |
 | `Kilin/App/PushManager.swift` | APNs-токены, категории `MESSAGE`/`CALL`, действия «Ответить»/«Прочитано», `PKPushRegistry` |
 | `Kilin/Calls/CallManager.swift` | конечный автомат звонка, `CXProvider`/`CXCallController`, опрос `/api/calls`, ICE restart по `NWPathMonitor`, история |
 | `Kilin/Calls/WebRTCClient.swift` | `RTCPeerConnection` на своей `DispatchQueue`, non-trickle → trickle |

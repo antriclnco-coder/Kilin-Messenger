@@ -32,6 +32,14 @@ final class AppModel {
     var needsProfileSetup = false
     /// Экран входа в режиме регистрации (шаг 1 из 3 в индикаторе).
     var signUpMode = false
+    /// Аккаунты на устройстве (активный и ещё один, не больше `SavedAccount.limit`).
+    private(set) var accounts: [SavedAccount] = Keychain.savedAccounts
+    /// Идёт вход во второй аккаунт: на экране входа есть «Отмена».
+    private(set) var addingAccount = false
+    /// Идёт переключение аккаунта — кнопки в списке аккаунтов недоступны.
+    private(set) var switchingAccount = false
+    /// К какому аккаунту вернуться, если вход во второй отменили.
+    @ObservationIgnored private var accountBeforeAdding: SavedAccount?
 
     let api: APIClient
     let chatList: ChatListStore
@@ -72,17 +80,30 @@ final class AppModel {
     func bootstrap() async {
         Keychain.migrateToSharedGroupIfNeeded()
         guard Keychain.sessionToken != nil else {
-            phase = .signedOut
+            // Приложение закрыли посреди входа во второй аккаунт —
+            // возвращаемся в сохранённый.
+            if let saved = accounts.first {
+                await activate(saved)
+            } else {
+                phase = .signedOut
+            }
             return
         }
         do {
             let profile = try await api.myProfile()
             applyProfile(profile)
         } catch let error as APIError where error.kind == .unauthorized {
-            phase = .signedOut
+            forgetActiveAccount()
+            if let next = accounts.first {
+                tearDownSession()
+                await activate(next)
+            } else {
+                resetLocalState()
+            }
         } catch {
             // Нет сети — открываемся из кэша, если он есть.
             if let me, !me.needsSetup {
+                rememberActiveAccount(me)
                 phase = .signedIn
                 didSignIn()
             } else {
@@ -95,7 +116,7 @@ final class AppModel {
         let response = createAccount
             ? try await api.signUp(email: email, password: password)
             : try await api.signIn(email: email, password: password)
-        Keychain.sessionToken = response.session
+        setSessionToken(response.session)
         let profile = try await api.myProfile()
         applyProfile(profile)
     }
@@ -114,6 +135,9 @@ final class AppModel {
     private func applyProfile(_ profile: MyProfile) {
         me = profile
         LocalCache.save(profile, as: "me")
+        rememberActiveAccount(profile)
+        addingAccount = false
+        accountBeforeAdding = nil
         if profile.needsSetup {
             phase = .needsUsername
         } else {
@@ -127,6 +151,7 @@ final class AppModel {
         if let profile = try? await api.myProfile() {
             me = profile
             LocalCache.save(profile, as: "me")
+            rememberActiveAccount(profile)
         }
     }
 
@@ -142,26 +167,50 @@ final class AppModel {
         }
     }
 
+    /// Выход из активного аккаунта. Если на устройстве есть второй —
+    /// переключаемся на него, иначе — экран входа.
     func logout() async {
         let token = Keychain.sessionToken
         await push.unregister()
         if let token { await api.logout(token: token) }
-        resetLocalState()
+        forgetActiveAccount()
+        await endSessionAndContinue(notice: nil)
     }
 
     func accountDeleted() {
-        resetLocalState()
-        notice = "Аккаунт удалён"
+        forgetActiveAccount()
+        Task { await endSessionAndContinue(notice: "Аккаунт удалён") }
     }
 
     private func handleUnauthorized() {
-        guard phase != .signedOut, phase != .launching else { return }
-        resetLocalState()
-        notice = "Сессия истекла — войдите снова"
+        guard phase != .signedOut, phase != .launching, !switchingAccount else { return }
+        forgetActiveAccount()
+        Task { await endSessionAndContinue(notice: "Сессия истекла — войдите снова") }
+    }
+
+    /// Активный аккаунт закончил работу: открываем оставшийся, если он есть.
+    private func endSessionAndContinue(notice: String?) async {
+        guard let next = accounts.first else {
+            resetLocalState()
+            self.notice = notice
+            return
+        }
+        tearDownSession()
+        await activate(next)
+        if let notice { self.notice = notice }
     }
 
     private func resetLocalState() {
-        Keychain.sessionToken = nil
+        setSessionToken(nil)
+        tearDownSession()
+        addingAccount = false
+        accountBeforeAdding = nil
+        phase = .signedOut
+    }
+
+    /// Всё, что относится к активному аккаунту в памяти и в кэше.
+    /// Сохранённые аккаунты не трогает.
+    private func tearDownSession() {
         realtime.stop()
         Outbox.shared.clear()
         chatList.reset()
@@ -178,7 +227,140 @@ final class AppModel {
         selectedTab = .chats
         LocalCache.clearAll()
         UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)
+    }
+
+    // MARK: Несколько аккаунтов
+
+    var canAddAccount: Bool {
+        accounts.count < SavedAccount.limit && !addingAccount && !switchingAccount
+    }
+
+    /// Токен активного аккаунта — копия из Keychain, чтобы интерфейс
+    /// замечал переключение.
+    private(set) var activeAccountToken: String? = Keychain.sessionToken
+
+    private func setSessionToken(_ token: String?) {
+        Keychain.sessionToken = token
+        activeAccountToken = token
+    }
+
+    /// Переключиться на другой сохранённый аккаунт. Токен проверяется заранее:
+    /// нет сети — остаёмся в текущем, ничего не теряя.
+    func switchAccount(to account: SavedAccount) async {
+        guard account.token != Keychain.sessionToken, !switchingAccount else { return }
+        guard calls.phase == .idle else {
+            notice = "Сначала завершите звонок"
+            return
+        }
+        switchingAccount = true
+        defer { switchingAccount = false }
+        let profile: MyProfile
+        do {
+            profile = try await api.myProfile(token: account.token)
+        } catch let error as APIError where error.kind == .unauthorized {
+            forget(account.token)
+            notice = "Сессия @\(account.username) истекла — добавьте аккаунт заново"
+            return
+        } catch {
+            notice = error.localizedDescription
+            return
+        }
+        // Уведомления приходят только активному аккаунту.
+        await push.unregister()
+        tearDownSession()
+        setSessionToken(account.token)
+        phase = .launching
+        applyProfile(profile) // заодно запускает потоки и регистрирует push
+        selectedTab = .profile
+    }
+
+    /// Войти или зарегистрироваться во втором аккаунте. Текущий остаётся
+    /// в списке, вернуться к нему можно кнопкой «Отмена».
+    func startAddingAccount() async {
+        guard canAddAccount else { return }
+        guard calls.phase == .idle else {
+            notice = "Сначала завершите звонок"
+            return
+        }
+        accountBeforeAdding = accounts.first { $0.token == Keychain.sessionToken }
+        await push.unregister()
+        tearDownSession()
+        setSessionToken(nil)
+        addingAccount = true
         phase = .signedOut
+    }
+
+    /// Передумали добавлять аккаунт — возвращаемся в прежний.
+    func cancelAddingAccount() async {
+        guard addingAccount else { return }
+        addingAccount = false
+        let previous = accountBeforeAdding ?? accounts.first
+        accountBeforeAdding = nil
+        guard let previous else { return }
+        await activate(previous)
+    }
+
+    /// Открыть сохранённый аккаунт после выхода, отмены или с экрана входа
+    /// («Продолжить как…»). Без сети — несколько попыток, потом экран входа,
+    /// аккаунт остаётся в списке.
+    func resume(_ account: SavedAccount) async {
+        guard phase == .signedOut || phase == .launching else { return }
+        await activate(account)
+    }
+
+    private func activate(_ account: SavedAccount) async {
+        setSessionToken(account.token)
+        addingAccount = false
+        accountBeforeAdding = nil
+        phase = .launching
+        for delay in [0.0, 2.0, 5.0] {
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            do {
+                applyProfile(try await api.myProfile())
+                return
+            } catch let error as APIError where error.kind == .unauthorized {
+                forget(account.token)
+                resetLocalState()
+                notice = "Сессия @\(account.username) истекла — войдите снова"
+                return
+            } catch {
+                continue
+            }
+        }
+        setSessionToken(nil)
+        phase = .signedOut
+        notice = "Нет соединения с сервером"
+    }
+
+    /// Запомнить активный аккаунт (или обновить имя и аватар в списке).
+    private func rememberActiveAccount(_ profile: MyProfile) {
+        guard let token = Keychain.sessionToken else { return }
+        let entry = SavedAccount(
+            token: token,
+            username: profile.username ?? "",
+            fullName: profile.fullName,
+            style: profile.style
+        )
+        var list = accounts
+        if let index = list.firstIndex(where: { $0.token == token || (!entry.username.isEmpty && $0.username == entry.username) }) {
+            guard list[index] != entry else { return }
+            list[index] = entry
+        } else {
+            list.append(entry)
+            // Вход сверх лимита (например, после сбоя) — вытесняем самый старый.
+            if list.count > SavedAccount.limit { list.removeFirst(list.count - SavedAccount.limit) }
+        }
+        accounts = list
+        Keychain.savedAccounts = list
+    }
+
+    private func forgetActiveAccount() {
+        if let token = Keychain.sessionToken { forget(token) }
+    }
+
+    private func forget(_ token: String) {
+        accounts.removeAll { $0.token == token }
+        Keychain.savedAccounts = accounts
     }
 
     // MARK: Жизненный цикл

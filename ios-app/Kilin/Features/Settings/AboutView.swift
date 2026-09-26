@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// «Настройки → О приложении»: версия и сервер.
+/// «Настройки → О приложении»: версия.
 struct AboutView: View {
     var body: some View {
         List {
@@ -19,7 +19,6 @@ struct AboutView: View {
 
             Section {
                 LabeledContent("Версия", value: AppConfig.appVersion)
-                LabeledContent("Сервер", value: AppConfig.serverURL.host() ?? AppConfig.serverURL.absoluteString)
             }
         }
         .navigationTitle("О приложении")
