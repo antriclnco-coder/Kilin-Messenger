@@ -54,15 +54,52 @@ struct AuthView: View {
                 .buttonStyle(.glass)
                 .contentTransition(.interpolate)
                 .staggeredAppear(4)
+
+                savedAccounts
+                    .staggeredAppear(5)
             }
             .padding(24)
             .frame(maxWidth: 480)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .overlay(alignment: .topLeading) {
+            if app.addingAccount {
+                Button("Отмена") {
+                    Task { await app.cancelAddingAccount() }
+                }
+                .buttonStyle(.glass)
+                .disabled(busy)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            }
+        }
         .tint(.primary)
         .sensoryFeedback(.error, trigger: errorCount)
         .sensoryFeedback(.selection, trigger: modeToggles)
+    }
+
+    /// Аккаунты, уже сохранённые на устройстве (кроме режима добавления,
+    /// где выход — «Отмена»): войти в них можно без пароля.
+    @ViewBuilder
+    private var savedAccounts: some View {
+        if !app.addingAccount, !app.accounts.isEmpty {
+            VStack(spacing: 8) {
+                ForEach(app.accounts) { account in
+                    Button {
+                        Task { await app.resume(account) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            AvatarView(name: account.displayName, style: account.style, size: 28)
+                            Text("Продолжить как \(account.username.isEmpty ? account.displayName : "@" + account.username)")
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(busy)
+                }
+            }
+        }
     }
 
     private var header: some View {

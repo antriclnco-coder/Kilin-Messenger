@@ -291,3 +291,22 @@ struct NewFeaturesDecodingTests {
         #expect(decoded == WidgetSnapshot.preview)
     }
 }
+
+@Suite("Несколько аккаунтов")
+struct SavedAccountTests {
+    @Test func displayNameFallsBackToUsername() {
+        let named = SavedAccount(token: "t1", username: "alice", fullName: "Алиса", style: .empty)
+        let plain = SavedAccount(token: "t2", username: "bob", fullName: nil, style: .empty)
+        let fresh = SavedAccount(token: "t3", username: "", fullName: nil, style: .empty)
+        #expect(named.displayName == "Алиса")
+        #expect(plain.displayName == "bob")
+        #expect(fresh.displayName == "Новый аккаунт")
+        #expect(SavedAccount.limit == 2)
+    }
+
+    @Test func codableRoundTrip() throws {
+        let account = SavedAccount(token: "t1", username: "alice", fullName: nil, style: AvatarStyle(avatar: nil, emoji: "🦊", color: nil, gradient: 2))
+        let decoded = try JSONDecoder().decode(SavedAccount.self, from: JSONEncoder().encode(account))
+        #expect(decoded == account)
+    }
+}

@@ -141,7 +141,9 @@ final class APIClient: @unchecked Sendable {
             let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
             switch status {
             case 401:
-                onUnauthorized?()
+                // Запрос с явным токеном (проверка второго аккаунта, выход)
+                // не должен разлогинивать текущий аккаунт.
+                if headers["Authorization"] == nil { onUnauthorized?() }
                 throw APIError(kind: .unauthorized, message: message ?? "Требуется вход", status: status)
             case 404:
                 throw APIError(kind: .notFound, message: message ?? "Не найдено", status: status)
@@ -217,6 +219,11 @@ extension APIClient {
     // Профиль
     func myProfile() async throws -> MyProfile {
         try await send("GET", "/api/profile", as: ProfileResponse.self).profile
+    }
+
+    /// Профиль по явному токену — проверить сохранённый аккаунт перед переключением.
+    func myProfile(token: String) async throws -> MyProfile {
+        try await send("GET", "/api/profile", headers: ["Authorization": "Bearer \(token)"], as: ProfileResponse.self).profile
     }
 
     /// Не переданные поля остаются прежними. phone: .some(nil) — убрать номер.

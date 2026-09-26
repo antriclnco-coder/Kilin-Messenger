@@ -16,6 +16,7 @@ struct SettingsView: View {
             List {
                 header
                 photoSection
+                AccountsSection()
                 peopleSection
                 preferencesSection
                 helpSection
@@ -35,6 +36,10 @@ struct SettingsView: View {
             }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { Task { await app.logout() } }
+            } message: {
+                if app.accounts.count > 1 {
+                    Text("Откроется другой аккаунт на этом устройстве.")
+                }
             }
         }
     }
