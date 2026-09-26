@@ -26,6 +26,8 @@ struct ComposerView: View {
     @State private var mediaError: String?
     @State private var showSchedule = false
     @State private var showScheduled = false
+    /// Клавиатура была открыта до листа «+» — вернуть её, если лист закрыли без выбора.
+    @State private var refocusAfterSheet = false
     @FocusState private var focused: Bool
     @Namespace private var glass
 
@@ -96,6 +98,7 @@ struct ComposerView: View {
 
             if !smartReplies.suggestions.isEmpty, !hasText, store.editing == nil, !recorder.isRecording {
                 smartReplyRow
+                    .transition(.opacity)
             }
 
             GlassEffectContainer(spacing: 10) {
@@ -110,12 +113,16 @@ struct ComposerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        .animation(.snappy, value: store.replyTo?.id)
-        .animation(.snappy, value: store.editing?.id)
-        .animation(.bouncy, value: hasText)
-        .animation(.snappy, value: recorder.isRecording)
-        .animation(.snappy, value: store.scheduled)
-        .animation(.snappy, value: store.notice)
+        // Панель ввода задаёт нижний отступ ленты: пружинящая анимация её
+        // высоты раскачивала всю ленту. Поэтому — плавно и без отскока.
+        .animation(Self.motion, value: store.replyTo?.id)
+        .animation(Self.motion, value: store.editing?.id)
+        .animation(Self.motion, value: hasText)
+        .animation(Self.motion, value: recorder.isRecording)
+        .animation(Self.motion, value: store.scheduled)
+        .animation(Self.motion, value: store.notice)
+        .animation(Self.motion, value: smartReplies.suggestions)
+        .animation(Self.motion, value: mediaError)
         .sheet(isPresented: $showSchedule) {
             SchedulePickerSheet { date in
                 Task { await store.schedule(at: date) }
@@ -130,10 +137,10 @@ struct ComposerView: View {
             if hasText { store.userTyped() }
         }
         .onChange(of: store.editing?.id) { _, id in
-            if id != nil { focused = true }
+            if id != nil, !showAttachments { focused = true }
         }
         .onChange(of: store.replyTo?.id) { _, id in
-            if id != nil { focused = true }
+            if id != nil, !showAttachments, !recorder.isRecording { focused = true }
         }
         .sheet(isPresented: $showAttachments, onDismiss: runAttachmentAction) {
             AttachmentSheet(caption: $store.draft) { attachmentAction = $0 }
@@ -172,14 +179,17 @@ struct ComposerView: View {
             guard !store.isAssistant else { return }
             await smartReplies.update(for: store.timeline, isGroup: isGroup)
         }
-        .animation(.bouncy, value: store.assistant?.isBusy)
+        .animation(Self.motion, value: store.assistant?.isBusy)
     }
+
+    private static let motion = Animation.smooth(duration: 0.25)
 
     // MARK: Поле ввода
 
     @ViewBuilder
     private var inputControls: some View {
         Button {
+            refocusAfterSheet = focused
             focused = false
             showAttachments = true
         } label: {
@@ -386,7 +396,13 @@ struct ComposerView: View {
 
     /// Лист вложений закрылся — выполнить то, что в нём выбрали.
     private func runAttachmentAction() {
-        guard let action = attachmentAction else { return }
+        let refocus = refocusAfterSheet
+        refocusAfterSheet = false
+        guard let action = attachmentAction else {
+            // Лист закрыли без выбора — клавиатура возвращается, как была.
+            if refocus { focused = true }
+            return
+        }
         attachmentAction = nil
         switch action {
         case .sendAssets(let assets):

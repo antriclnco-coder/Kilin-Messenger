@@ -46,7 +46,13 @@ export async function POST(request: Request, ctx: Ctx) {
   let body: {
     text?: string;
     replyTo?: string;
-    attachment?: { kind: "image" | "video" | "audio"; dataUrl: string; name: string } | null;
+    attachment?: {
+      kind: "image" | "video" | "audio";
+      dataUrl: string;
+      name: string;
+      width?: number;
+      height?: number;
+    } | null;
     // id сообщения на стороне клиента: повтор после обрыва связи не создаёт дубль.
     clientId?: string;
     // Время отправки (мс): в будущем — сообщение станет отложенным.

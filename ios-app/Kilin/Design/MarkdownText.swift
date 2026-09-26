@@ -44,7 +44,31 @@ enum MarkdownInline {
     /// Строчная разметка. `underlineLinks` — для своих пузырей: там текст
     /// и ссылки одного (белого) цвета, без подчёркивания ссылку не отличить.
     /// `codeBackground` — подложка у `кода в строке`.
+    private final class Box: @unchecked Sendable {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    /// Разбор строки и поиск ссылок — самое дорогое; кэшируем по тексту,
+    /// а подчёркивание и подложку кода (зависят от пузыря) накладываем сверху.
+    nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 1000
+        return cache
+    }()
+
     static func attributed(_ text: String, underlineLinks: Bool = false, codeBackground: Color? = nil) -> AttributedString {
+        var result: AttributedString
+        if let hit = cache.object(forKey: text as NSString) {
+            result = hit.value
+        } else {
+            result = parsed(text)
+            cache.setObject(Box(result), forKey: text as NSString)
+        }
+        return decorated(result, underlineLinks: underlineLinks, codeBackground: codeBackground)
+    }
+
+    private static func parsed(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: true,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -66,6 +90,11 @@ enum MarkdownInline {
                 }
             }
         }
+        return result
+    }
+
+    private static func decorated(_ source: AttributedString, underlineLinks: Bool, codeBackground: Color?) -> AttributedString {
+        var result = source
         // Сначала диапазоны, потом правка: не меняем строку, пока идём по ней.
         if underlineLinks {
             let linkRanges = result.runs.filter { $0.link != nil }.map(\.range)

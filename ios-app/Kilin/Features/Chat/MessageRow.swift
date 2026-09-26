@@ -875,6 +875,19 @@ struct AttachmentContent: View {
     @State private var image: UIImage?
     @State private var failed = false
 
+    init(message: Message, kind: AttachmentKind, own: Bool, theme: ChatTheme,
+         clipShape: AnyShape = AnyShape(RoundedRectangle(cornerRadius: 12, style: .continuous)),
+         onOpen: @escaping () -> Void) {
+        self.message = message
+        self.kind = kind
+        self.own = own
+        self.theme = theme
+        self.clipShape = clipShape
+        self.onOpen = onOpen
+        // Фото из памяти — сразу, в первом же кадре: без мигания при прокрутке.
+        _image = State(initialValue: kind == .audio ? nil : MediaStore.shared.cachedImage(for: message))
+    }
+
     var body: some View {
         switch kind {
         case .audio:
@@ -913,6 +926,9 @@ struct AttachmentContent: View {
                     }
                     .clipShape(clipShape)
                     .animation(.easeOut(duration: 0.2), value: image == nil)
+                    // Рамка меняется только если пропорция изменилась заметно —
+                    // тогда плавно, а не скачком.
+                    .animation(.smooth(duration: 0.25), value: aspect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(kind == .video ? "Видео, открыть" : "Фото, открыть")
@@ -920,38 +936,76 @@ struct AttachmentContent: View {
         }
     }
 
-    /// Пропорция рамки: у загруженной картинки — своя, в разумных пределах.
+    /// Пропорция рамки: размер с сервера, затем запомненная, затем у загруженной
+    /// картинки — в разумных пределах. Размер с сервера известен до загрузки,
+    /// поэтому пузырь не меняет высоту, и лента не прыгает.
     private var aspect: CGFloat {
-        let raw = image.map { $0.size.width / max($0.size.height, 1) } ?? MediaAspect.cached(message.id) ?? 1
+        let raw = message.attachment?.aspectRatio
+            ?? MediaAspect.cached(message.id)
+            ?? image.map { $0.size.width / max($0.size.height, 1) }
+            ?? 1
         return min(max(raw, 0.62), 1.8)
     }
 
     private func load() async {
+        // Своё фото после подтверждения сервером получило новый id — картинка
+        // уже на экране, перекладываем её в кэш под новым id.
+        if let image {
+            MediaStore.shared.remember(image, for: message)
+            MediaAspect.remember(image.size, for: message.id)
+            return
+        }
+        var loaded: UIImage?
         if kind == .image {
             if let local = message.localAttachmentURL {
-                image = MediaStore.downsample(url: local, maxPixel: 1200)
+                // Уменьшение — в фоне: в главном потоке оно подтормаживало ленту при отправке.
+                loaded = await Task.detached(priority: .userInitiated) {
+                    MediaStore.downsample(url: local, maxPixel: 1200)
+                }.value
+                if let loaded { MediaStore.shared.remember(loaded, for: message) }
             } else {
-                image = await MediaStore.shared.image(for: message)
+                loaded = await MediaStore.shared.image(for: message)
             }
         } else {
-            image = await MediaStore.shared.videoPoster(for: message)
+            loaded = await MediaStore.shared.videoPoster(for: message)
         }
-        failed = image == nil
-        if let image { MediaAspect.remember(image.size, for: message.id) }
+        guard !Task.isCancelled else { return }
+        image = loaded
+        failed = loaded == nil
+        if let loaded { MediaAspect.remember(loaded.size, for: message.id) }
     }
 }
 
 /// Пропорции уже показанных фото и видео: при повторном появлении строки
-/// рамка сразу нужного размера, и лента не дёргается.
+/// (и после перезапуска — хранятся на диске) рамка сразу нужного размера,
+/// и лента не дёргается. Для старых сообщений, у которых сервер не знает размер.
 @MainActor
 enum MediaAspect {
-    private static var aspects: [String: CGFloat] = [:]
+    private static let key = "kilin.mediaAspects"
+    private static let limit = 2000
+    private static var aspects: [String: Double] =
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
+    private static var saveTask: Task<Void, Never>?
 
-    static func cached(_ id: String) -> CGFloat? { aspects[id] }
+    static func cached(_ id: String) -> CGFloat? { aspects[id].map { CGFloat($0) } }
 
     static func remember(_ size: CGSize, for id: String) {
         guard size.width > 0, size.height > 0 else { return }
-        aspects[id] = size.width / size.height
+        let ratio = Double(size.width / size.height)
+        if let old = aspects[id], abs(old - ratio) < 0.01 { return }
+        if aspects.count >= limit { aspects.removeAll(keepingCapacity: true) }
+        aspects[id] = ratio
+        scheduleSave()
+    }
+
+    /// Запись на диск — пачкой, а не на каждое фото.
+    private static func scheduleSave() {
+        guard saveTask == nil else { return }
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            UserDefaults.standard.set(aspects, forKey: key)
+            saveTask = nil
+        }
     }
 }
 

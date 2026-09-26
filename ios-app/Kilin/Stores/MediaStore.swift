@@ -87,6 +87,20 @@ final class MediaStore: @unchecked Sendable {
         try? FileManager.default.copyItem(at: local, to: target)
     }
 
+    /// Уже готовая картинка из памяти — без ожидания: строка ленты, снова
+    /// появившаяся при прокрутке, сразу рисует фото, а не индикатор загрузки.
+    func cachedImage(for message: Message) -> UIImage? {
+        let key = (message.attachment?.kind == .video ? "poster-" + message.id : message.id) as NSString
+        return images.object(forKey: key)
+    }
+
+    /// Запомнить картинку под id сообщения (своё фото после подтверждения
+    /// сервером получает настоящий id — скачивать его заново незачем).
+    func remember(_ image: UIImage, for message: Message) {
+        let key = (message.attachment?.kind == .video ? "poster-" + message.id : message.id) as NSString
+        images.setObject(image, forKey: key)
+    }
+
     /// Картинка вложения (уменьшенная до размеров экрана).
     func image(for message: Message) async -> UIImage? {
         let key = message.id as NSString

@@ -155,6 +155,15 @@ struct AttachmentInfo: Codable, Hashable {
     var kind: AttachmentKind
     var name: String
     var url: String
+    /// Размер фото/видео в пикселях (если сервер его знает): рамка в ленте
+    /// сразу нужной пропорции, и лента не прыгает после загрузки.
+    var width: Int?
+    var height: Int?
+
+    var aspectRatio: CGFloat? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return CGFloat(width) / CGFloat(height)
+    }
 }
 
 enum DeliveryState: Hashable {
@@ -216,7 +225,7 @@ struct Message: Codable, Identifiable, Hashable {
     }
 
     /// Черновик своего сообщения, пока сервер его не подтвердил.
-    init(pendingId: String, text: String, sender: String, reply: ReplyPreview?, attachmentKind: AttachmentKind?, localURL: URL?) {
+    init(pendingId: String, text: String, sender: String, reply: ReplyPreview?, attachmentKind: AttachmentKind?, localURL: URL?, mediaWidth: Int? = nil, mediaHeight: Int? = nil) {
         id = pendingId
         self.text = text
         timestamp = Date().timeIntervalSince1970 * 1000
@@ -225,7 +234,9 @@ struct Message: Codable, Identifiable, Hashable {
         read = false
         reactions = []
         self.reply = reply
-        attachment = attachmentKind.map { AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? "файл", url: "") }
+        attachment = attachmentKind.map {
+            AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? "файл", url: "", width: mediaWidth, height: mediaHeight)
+        }
         edited = false
         delivery = .sending
         localAttachmentURL = localURL

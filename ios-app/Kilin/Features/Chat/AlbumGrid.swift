@@ -66,6 +66,13 @@ private struct AlbumTile: View {
     @State private var image: UIImage?
     @State private var failed = false
 
+    init(message: Message, onOpen: @escaping () -> Void) {
+        self.message = message
+        self.onOpen = onOpen
+        // Из памяти — в первом же кадре, без мигания при прокрутке.
+        _image = State(initialValue: MediaStore.shared.cachedImage(for: message))
+    }
+
     private var isVideo: Bool { message.attachment?.kind == .video }
 
     var body: some View {
@@ -103,13 +110,21 @@ private struct AlbumTile: View {
     }
 
     private func load() async {
+        // Своё фото получило id сервера — картинка уже на экране, грузить заново незачем.
+        // (В общий кэш плитку не кладём: она мельче, чем нужно пузырю и просмотру.)
+        if image != nil { return }
+        var loaded: UIImage?
         if isVideo {
-            image = await MediaStore.shared.videoPoster(for: message)
+            loaded = await MediaStore.shared.videoPoster(for: message)
         } else if let local = message.localAttachmentURL {
-            image = MediaStore.downsample(url: local, maxPixel: 700)
+            loaded = await Task.detached(priority: .userInitiated) {
+                MediaStore.downsample(url: local, maxPixel: 700)
+            }.value
         } else {
-            image = await MediaStore.shared.image(for: message)
+            loaded = await MediaStore.shared.image(for: message)
         }
-        failed = image == nil
+        guard !Task.isCancelled else { return }
+        image = loaded
+        failed = loaded == nil
     }
 }

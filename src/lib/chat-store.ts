@@ -43,7 +43,7 @@ function validateAttachment(
 ): { ok: true; value: Attachment } | { ok: false; reason: string } | { ok: true; value: null } {
   if (a === null || a === undefined) return { ok: true, value: null };
   if (typeof a !== "object") return { ok: false, reason: "Некорректное вложение" };
-  const { kind, dataUrl, name } = a as Record<string, unknown>;
+  const { kind, dataUrl, name, width, height } = a as Record<string, unknown>;
   if (kind !== "image" && kind !== "video" && kind !== "audio") {
     return { ok: false, reason: "Только фото, видео или голосовое" };
   }
@@ -65,8 +65,17 @@ function validateAttachment(
   }
   return {
     ok: true,
-    value: { kind, dataUrl, name: typeof name === "string" ? name.slice(0, 120) : "файл" },
+    value: {
+      kind,
+      dataUrl,
+      name: typeof name === "string" ? name.slice(0, 120) : "файл",
+      ...(kind !== "audio" && isDimension(width) && isDimension(height) ? { width, height } : {}),
+    },
   };
+}
+
+function isDimension(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 20000;
 }
 
 export function isAllowedEmoji(emoji: string): boolean {
@@ -132,7 +141,13 @@ export type ChatMessageView = {
   albumId: string | null; // общий у фото/видео, отправленных одним альбомом
 };
 
-export type AttachmentView = { kind: Attachment["kind"]; name: string; url: string };
+export type AttachmentView = {
+  kind: Attachment["kind"];
+  name: string;
+  url: string;
+  width?: number;
+  height?: number;
+};
 
 function attachmentView(chatId: string, message: Message): AttachmentView | null {
   if (!message.attachment) return null;
@@ -140,6 +155,9 @@ function attachmentView(chatId: string, message: Message): AttachmentView | null
     kind: message.attachment.kind,
     name: message.attachment.name,
     url: `/api/chats/${encodeURIComponent(chatId)}/messages/${message.id}/media`,
+    ...(message.attachment.width && message.attachment.height
+      ? { width: message.attachment.width, height: message.attachment.height }
+      : {}),
   };
 }
 

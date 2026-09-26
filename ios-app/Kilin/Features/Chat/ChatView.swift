@@ -112,45 +112,35 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             // Сверху и снизу — мягкий блюр вместо резкой границы у баров.
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            // Низ видимой области — с учётом отступа под панель ввода и клавиатуру:
+            // иначе при подъёме клавиатуры лента на миг считала, что она «не внизу».
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.visibleRect.maxY >= geometry.contentSize.height - 120
+                geometry.visibleRect.maxY + geometry.contentInsets.bottom >= geometry.contentSize.height - 140
             } action: { _, isNearBottom in
                 atBottom = isNearBottom
                 if isNearBottom { unseenCount = 0 }
             }
             // Стабильный id последней строки: подтверждение своего сообщения
             // сервером (локальный id → настоящий) не дёргает прокрутку.
+            // У низа ленту держит `defaultScrollAnchor(.bottom, for: .sizeChanges)` —
+            // своей анимированной прокрутки поверх неё не делаем (две сразу давали тряску).
             .onChange(of: store.sections.last?.rows.last?.id) { oldId, _ in
                 guard oldId != nil, let last = store.timeline.last else { return }
-                if atBottom || last.isOwn {
-                    withAnimation(.snappy) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                if atBottom {
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                } else if last.isOwn {
+                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                 } else {
                     unseenCount += 1
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !atBottom {
-                    GlassIconButton(systemImage: "chevron.down", label: scrollDownLabel) {
-                        withAnimation(.snappy) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-                    }
-                    .overlay(alignment: .top) {
-                        if unseenCount > 0 {
-                            Text(unseenCount > 99 ? "99+" : "\(unseenCount)")
-                                .font(.caption2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .frame(minWidth: 20, minHeight: 20)
-                                .background(themes.current.accentColor, in: .capsule)
-                                .offset(y: -10)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 10)
-                    .transition(.scale.combined(with: .opacity))
-                }
+                scrollDownButton(proxy: proxy)
+                    // Анимация — только у кнопки: на всей ленте она подхватывала
+                    // подгрузку строк и отступ клавиатуры, и лента дёргалась.
+                    .animation(.snappy, value: atBottom)
+                    .animation(.snappy, value: unseenCount)
             }
-            .animation(.snappy, value: atBottom)
             // Закреплённые — стеклянная плашка под шапкой (навигационный слой).
             // safeAreaBar, а не safeAreaInset: блюр края ленты продолжается
             // под плашкой, и шапка с закрепом плавно переходят в сообщения.
@@ -162,20 +152,23 @@ struct ChatView: View {
                 }
                 .animation(.snappy, value: store.pinned)
             }
-            // Ответ Kilin растёт — лента держится у низа, если читают последнее.
-            .onChange(of: store.assistant?.text) { _, _ in
-                if atBottom { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            }
+            // Ответ Kilin растёт — у низа ленту держит якорь прокрутки.
+            // Kilin начал отвечать, а лента не у низа — показываем начало ответа.
             .onChange(of: store.assistant?.isBusy) { _, busy in
-                if busy == true { withAnimation(.snappy) { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+                if busy == true, !atBottom {
+                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                }
             }
-            .animation(.snappy, value: store.assistant?.isBusy)
             .onChange(of: jumpTarget) { _, target in
                 guard let target, let rowId = store.rowId(for: target) else { return }
                 jumpTarget = nil
-                withAnimation(.snappy) { proxy.scrollTo(rowId, anchor: .center) }
                 highlightId = target
                 Task {
+                    // Ленивая лента не знает высот далёких строк: первый переход
+                    // без анимации строит их, второй — точно доводит до места.
+                    proxy.scrollTo(rowId, anchor: .center)
+                    try? await Task.sleep(for: .milliseconds(60))
+                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(rowId, anchor: .center) }
                     try? await Task.sleep(for: .seconds(1.6))
                     if highlightId == target { highlightId = nil }
                 }
@@ -284,6 +277,30 @@ struct ChatView: View {
 
     private static let bottomID = "chat-bottom"
 
+    @ViewBuilder
+    private func scrollDownButton(proxy: ScrollViewProxy) -> some View {
+        if !atBottom {
+            GlassIconButton(systemImage: "chevron.down", label: scrollDownLabel) {
+                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
+            .overlay(alignment: .top) {
+                if unseenCount > 0 {
+                    Text(unseenCount > 99 ? "99+" : "\(unseenCount)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(themes.current.accentColor, in: .capsule)
+                        .offset(y: -10)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.trailing, 14)
+            .padding(.bottom, 10)
+            .transition(.scale.combined(with: .opacity))
+        }
+    }
+
     private var scrollDownLabel: String {
         unseenCount > 0 ? "К последним сообщениям, новых: \(unseenCount)" : "К последним сообщениям"
     }
@@ -306,6 +323,14 @@ struct ChatView: View {
             .accessibilityHint("Открыть профиль")
         }
         .sharedBackgroundVisibility(.hidden)
+
+        // Kilin: «Очистить переписку» — отдельной кнопкой в шапке, а не только в меню.
+        if store.isAssistant && !(store.timeline.isEmpty && store.assistant?.isBusy != true) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Очистить переписку", systemImage: "eraser") { confirmClear = true }
+                    .labelStyle(.iconOnly)
+            }
+        }
 
         // Звонок — в профиле собеседника: в шапке остаются только «назад»
         // и аватар, поэтому капсула с именем стоит ровно по центру.

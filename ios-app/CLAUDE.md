@@ -30,7 +30,7 @@
 | `Kilin/App/PushManager.swift` | APNs-токены, категории `MESSAGE`/`CALL`, действия «Ответить»/«Прочитано», `PKPushRegistry` |
 | `Kilin/Calls/CallManager.swift` | конечный автомат звонка, `CXProvider`/`CXCallController`, опрос `/api/calls`, ICE restart по `NWPathMonitor`, история |
 | `Kilin/Calls/WebRTCClient.swift` | `RTCPeerConnection` на своей `DispatchQueue`, non-trickle → trickle |
-| `Kilin/Stores/ChatStore.swift` | открытый чат: обновление по сигналу потока (опрос 20 с, без потока — 2 с), отправка через `Outbox` (`pending`), реакции, «печатает», закрепы, отложенные, поиск, расшифровка. Устаревшие ответы опроса отбрасываются (`refreshGeneration`, `mutationsInFlight`), лента по дням считается в сторе (`sections`) |
+| `Kilin/Stores/ChatStore.swift` | открытый чат: обновление по сигналу потока (опрос 20 с, без потока — 2 с), отправка через `Outbox` (`pending`), реакции, «печатает», закрепы, отложенные, поиск, расшифровка. Устаревшие ответы опроса отбрасываются (`refreshGeneration`, `mutationsInFlight`), лента по дням считается в сторе (`sections`, один пересчёт на обновление — `batch`). Сигналы потока склеиваются (`requestRefresh`), черновик пишется на диск с паузой. Прокрутку к низу держит `defaultScrollAnchor(.bottom, for: .sizeChanges)` — не добавлять поверх анимированный `scrollTo` и анимации с отскоком у панели ввода (от них лента тряслась) |
 | `Kilin/Features/Chat/ChatTimeline.swift` | группировка ленты по дням и сериям; стабильный id строки (локальный id своего сообщения остаётся после подтверждения сервером) |
 | `Kilin/Features/Chat/SwipeToReplyGesture.swift` | свайп «ответить» на UIKit-распознавателе — не конфликтует с прокруткой ленты |
 | `Kilin/Stores/ChatListStore.swift` | список чатов, папки, закреплённые чаты, снимок для виджета; обновление по сигналу потока, опрос 30 с (без потока — 3 с) |
@@ -45,7 +45,7 @@
 | `Kilin/Intelligence/Transcriber.swift` | расшифровка голосовых (`SFSpeechRecognizer`, на устройстве, если язык поддерживается) |
 | `KilinWidget/` | виджет «Чаты Kilin» (WidgetKit): читает `WidgetSnapshot` из группы приложений |
 | `KilinShare/` | «Поделиться → Kilin»: текст, ссылка, фото; отправляет сам, токен — из общей группы Keychain |
-| `Kilin/Stores/MediaStore.swift`, `LocalCache.swift` | медиа с Bearer на диск, кэш/черновики |
+| `Kilin/Stores/MediaStore.swift`, `LocalCache.swift` | медиа с Bearer на диск, кэш/черновики. Размер фото/видео (`width`/`height`) клиент шлёт с файлом, сервер отдаёт в `attachment` — рамка в ленте сразу нужной пропорции; для старых сообщений пропорции запоминает `MediaAspect` |
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |
 | `Kilin/Features/*` | экраны; самые крупные — `ChatView`, `MessageRow`, `ComposerView` |
 | `Kilin/Design/*` | `AvatarView`, `Glass.swift`, `MarkdownText`, форматтеры |
