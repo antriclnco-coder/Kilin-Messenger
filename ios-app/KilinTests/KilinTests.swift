@@ -178,7 +178,7 @@ struct HelperTests {
     @Test(arguments: [
         ("https://messenger-iota-gules.vercel.app", true),
         ("https://Kilin.Vercel.App", true),
-        ("https://srv-43138.msk.sh", false),
+        ("https://13-143-134-118.sslip.io", false),
         ("http://localhost:3000", false),
     ])
     func retiresVercelAddress(input: String, expected: Bool) {

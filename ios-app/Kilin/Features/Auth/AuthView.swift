@@ -222,7 +222,7 @@ struct ServerSettingsView: View {
 
     private var footerText: String {
         if checking { return "Проверяем адрес…" }
-        return error ?? "Адрес сервера Kilin, например https://srv-43138.msk.sh. По умолчанию он берётся из Config/Kilin.xcconfig."
+        return error ?? "Адрес сервера Kilin, например https://13-143-134-118.sslip.io. По умолчанию он берётся из Config/Kilin.xcconfig."
     }
 
     private func save() async {

@@ -1,6 +1,6 @@
 # Сервер Kilin: установка и переезд с Vercel
 
-API живёт на своём сервере (сейчас `srv-43138.msk.sh`, 13.143.134.118,
+API живёт на своём сервере (сейчас `13-143-134-118.sslip.io`, 13.143.134.118,
 Ubuntu 26.04). Веб-версии больше нет — только API для iOS-приложения.
 
 | Что | Где |
@@ -29,17 +29,19 @@ export BOT_TOKEN='123456:AA...'               # бот поддержки
 export BOT_ADMIN_ID='123456789'
 export UPSTASH_REDIS_REST_URL='https://....upstash.io'   # старая база (у Vercel может называться KV_REST_API_URL)
 export UPSTASH_REDIS_REST_TOKEN='...'                     # (или KV_REST_API_TOKEN)
-curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://raw.githubusercontent.com/antriclnco-coder/Kilin-Messenger/main/deploy/install.sh | bash
+curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github.raw+json" \
+  "https://api.github.com/repos/antriclnco-coder/Kilin-Messenger/contents/deploy/install.sh?ref=main" \
+  -o /tmp/install.sh && bash /tmp/install.sh
 ```
 
 Скрипт поставит всё, запишет ключи в `/opt/kilin/.env`, перенесёт базу
 из Upstash (только если на сервере базы ещё нет — повторный запуск её не
 затрёт) и в конце покажет адрес для приложения.
 
-Если домен `srv-43138.msk.sh` не указывает на сервер, скрипт возьмёт
-`13-143-134-118.sslip.io` и скажет об этом — тогда этот адрес надо
-вписать в `ios-app/Config/Kilin.xcconfig`.
+Адрес `13-143-134-118.sslip.io` — бесплатный домен, который всегда ведёт
+на IP сервера (домен хостинга `srv-43138.msk.sh` в DNS не прописан).
+Появится свой домен — направьте его A-записью на 13.143.134.118 и
+запустите установку с `DOMAIN=ваш.домен`.
 
 Потом:
 - проверьте с телефона, что всё на месте, и удалите проект на Vercel —

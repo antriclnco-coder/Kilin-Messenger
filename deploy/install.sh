@@ -15,7 +15,7 @@
 #
 # Переменные (все необязательные, кроме токена для приватного репозитория):
 #   GITHUB_TOKEN  токен GitHub с правом чтения репозитория
-#   DOMAIN        домен сервера (по умолчанию srv-43138.msk.sh)
+#   DOMAIN        домен сервера (по умолчанию 13-143-134-118.sslip.io)
 #   BRANCH        ветка (main)
 #   APNS_KEY, APNS_KEY_ID, APNS_TEAM_ID, APNS_BUNDLE_ID, BOT_TOKEN,
 #   BOT_ADMIN_ID, METERED_TURN_*, CLOUDFLARE_TURN_*
@@ -27,7 +27,7 @@
 
 set -euo pipefail
 
-DOMAIN="${DOMAIN:-srv-43138.msk.sh}"
+DOMAIN="${DOMAIN:-13-143-134-118.sslip.io}"
 BRANCH="${BRANCH:-main}"
 REPO="github.com/antriclnco-coder/Kilin-Messenger.git"
 APP_DIR=/opt/kilin
@@ -44,21 +44,25 @@ say "Пакеты системы"
 apt-get update -q
 apt-get install -y -q git curl ca-certificates gnupg caddy coturn
 
+# Нужен системный Node.js в /usr/bin: node из nvm или /root службе,
+# работающей от пользователя kilin, не виден.
+NODE_BIN=/usr/bin/node
+NPM_BIN=/usr/bin/npm
 node_major() {
   local v
-  v=$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/')
+  v=$("$NODE_BIN" -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/')
   echo "${v:-0}"
 }
-if [ "$(node_major)" -lt 20 ]; then
+if [ "$(node_major)" -lt 20 ] || [ ! -x "$NPM_BIN" ]; then
   apt-get install -y -q nodejs npm || true
 fi
-if [ "$(node_major)" -lt 20 ]; then
-  say "Node.js из NodeSource (в системе слишком старый)"
+if [ "$(node_major)" -lt 20 ] || [ ! -x "$NPM_BIN" ]; then
+  say "Node.js из NodeSource (в системе нет подходящего)"
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y -q nodejs
 fi
-[ "$(node_major)" -ge 20 ] || die "не удалось поставить Node.js 20+"
-echo "Node.js $(node -v)"
+[ "$(node_major)" -ge 20 ] && [ -x "$NPM_BIN" ] || die "не удалось поставить Node.js 20+ с npm в /usr/bin"
+echo "Node.js $("$NODE_BIN" -v), npm $("$NPM_BIN" -v)"
 
 say "Пользователь $APP_USER"
 id "$APP_USER" >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/kilin --shell /usr/sbin/nologin "$APP_USER"
@@ -100,7 +104,7 @@ fi
 
 say "Настройки .env"
 ENV_FILE="$APP_DIR/.env"
-rand() { node -e "console.log(require('node:crypto').randomBytes($1).toString('hex'))"; }
+rand() { "$NODE_BIN" -e "console.log(require('node:crypto').randomBytes($1).toString('hex'))"; }
 if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<EOF
 # Настройки сервера Kilin. После правки: systemctl restart kilin-api kilin-bot
@@ -131,7 +135,7 @@ envget() { grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
 for key in APNS_KEY APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_ID BOT_TOKEN BOT_ADMIN_ID \
            METERED_TURN_DOMAIN METERED_TURN_API_KEY CLOUDFLARE_TURN_KEY_ID CLOUDFLARE_TURN_API_TOKEN; do
   [ -n "${!key:-}" ] || continue
-  KEY="$key" ENV_FILE="$ENV_FILE" node -e '
+  KEY="$key" ENV_FILE="$ENV_FILE" "$NODE_BIN" -e '
     const fs = require("node:fs");
     const { KEY, ENV_FILE } = process.env;
     // Переводы строк (ключ .p8) — в \n: .env построчный.
@@ -150,7 +154,8 @@ say "Сборка"
 mkdir -p "$APP_DIR/.data"
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 chmod 700 "$APP_DIR/.data"
-sudo -u "$APP_USER" -H bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 npm run build"
+sudo -u "$APP_USER" -H env PATH=/usr/bin:/bin NEXT_TELEMETRY_DISABLED=1 \
+  bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && npm run build"
 
 if [ -n "${UPSTASH_REDIS_REST_URL:-}" ] && [ -n "${UPSTASH_REDIS_REST_TOKEN:-}" ]; then
   if [ -f "$APP_DIR/.data/db.json" ]; then
@@ -159,12 +164,11 @@ if [ -n "${UPSTASH_REDIS_REST_URL:-}" ] && [ -n "${UPSTASH_REDIS_REST_TOKEN:-}" 
     say "Перенос базы из Upstash"
     systemctl stop kilin-api 2>/dev/null || true
     sudo -u "$APP_USER" -H env UPSTASH_REDIS_REST_URL="$UPSTASH_REDIS_REST_URL" UPSTASH_REDIS_REST_TOKEN="$UPSTASH_REDIS_REST_TOKEN" \
-      bash -c "cd '$APP_DIR' && node deploy/import-upstash.mjs"
+      bash -c "cd '$APP_DIR' && $NODE_BIN deploy/import-upstash.mjs"
   fi
 fi
 
 say "Службы systemd"
-NODE_BIN=$(command -v node)
 cat > /etc/systemd/system/kilin-api.service <<EOF
 [Unit]
 Description=Kilin API (Next.js)

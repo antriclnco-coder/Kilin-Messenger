@@ -7,7 +7,7 @@
   Xcode: `ios-app/Kilin.xcodeproj`, инструкция — `ios-app/README.md`.
 - Корень репозитория — сервер API на Next.js 16 (только маршруты
   `src/app/api/*`, веб-интерфейса нет). Работает на своём сервере
-  `https://srv-43138.msk.sh`; установка и обновление — `deploy/README.md`.
+  `https://13-143-134-118.sslip.io`; установка и обновление — `deploy/README.md`.
 
 ## Команды
 

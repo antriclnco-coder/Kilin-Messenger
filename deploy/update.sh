@@ -18,7 +18,8 @@ git -C "$APP_DIR" checkout -q "$BRANCH"
 git -C "$APP_DIR" reset -q --hard "origin/$BRANCH"
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
-sudo -u "$APP_USER" -H bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 npm run build"
+sudo -u "$APP_USER" -H env PATH=/usr/bin:/bin NEXT_TELEMETRY_DISABLED=1 \
+  bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && npm run build"
 install -m 755 "$APP_DIR/deploy/backup.sh" /usr/local/bin/kilin-backup
 
 systemctl restart kilin-api
