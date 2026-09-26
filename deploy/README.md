@@ -25,7 +25,8 @@ export APNS_BUNDLE_ID='app.kilin.messenger'
 export APNS_KEY='-----BEGIN PRIVATE KEY-----
 ...содержимое .p8 как есть, можно в несколько строк...
 -----END PRIVATE KEY-----'
-export BOT_TOKEN='123456:AA...'               # бот поддержки
+export KILIN_AI_API_KEY='sk-...'             # ключ нейросети для ИИ-ассистента Kilin
+export BOT_TOKEN='123456:AA...'               # Telegram-бот (жалобы, сообщения от Kilin)
 export BOT_ADMIN_ID='123456789'
 export UPSTASH_REDIS_REST_URL='https://....upstash.io'   # старая база (у Vercel может называться KV_REST_API_URL)
 export UPSTASH_REDIS_REST_TOKEN='...'                     # (или KV_REST_API_TOKEN)
@@ -52,6 +53,34 @@ curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.
 Поменять ключи позже: снова выполнить команду выше с нужными `export`
 или поправить `/opt/kilin/.env` и `systemctl restart kilin-api kilin-bot`.
 `UPSTASH_*` и `VAPID_*` в `.env` не кладите: база теперь в файле, Web Push нет.
+
+## ИИ-ассистент Kilin
+
+Чат «Kilin» (бывшая «Поддержка») отвечает нейросетью. Сервер сам ходит
+к API нейросети — ключ хранится только в `/opt/kilin/.env`, в приложение
+и в репозиторий он не попадает. Включить или сменить ключ:
+
+```bash
+sed -i '/^KILIN_AI_API_KEY=/d' /opt/kilin/.env
+echo 'KILIN_AI_API_KEY=sk-ВАШ_КЛЮЧ' >> /opt/kilin/.env
+systemctl restart kilin-api
+```
+
+Необязательные настройки там же, в `.env`:
+
+| Переменная | По умолчанию | Что это |
+|---|---|---|
+| `KILIN_AI_BASE_URL` | `https://185.221.214.224.sslip.io/v1` | адрес API |
+| `KILIN_AI_MODEL` | `claude-opus-5` | модель |
+| `KILIN_AI_PROTOCOL` | `openai` | формат API: `openai` (`/chat/completions`) или `anthropic` (`/messages`) |
+| `KILIN_AI_MAX_TOKENS` | `4096` | предел длины одного ответа |
+| `KILIN_AI_HOURLY_LIMIT`, `KILIN_AI_DAILY_LIMIT` | `60`, `300` | сколько ответов в час и в сутки получает один человек |
+
+Проверка: напишите Kilin в приложении. Если ключа нет или он неверный,
+Kilin так и ответит под своим пузырём; подробности — `journalctl -u kilin-api -f`.
+Переписка с Kilin никуда не пересылается (раньше сообщения «Поддержки»
+уходили админу в Telegram). Бот `kilin-bot` по-прежнему присылает жалобы
+и умеет написать человеку от имени Kilin: `/to логин текст`.
 
 ## Повседневное
 

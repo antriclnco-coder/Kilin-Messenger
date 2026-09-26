@@ -10,7 +10,8 @@
 #     только localhost);
 #   - Caddy — HTTPS с сертификатом Let's Encrypt, проксирует на API;
 #   - coturn — свой TURN для звонков через мобильные сети;
-#   - Telegram-бота поддержки (служба kilin-bot), если в .env есть токен;
+#   - Telegram-бота для жалоб и сообщений от имени Kilin (служба kilin-bot),
+#     если в .env есть токен;
 #   - ежедневную копию базы в /var/backups/kilin (14 последних).
 #
 # Переменные (все необязательные, кроме токена для приватного репозитория):
@@ -18,7 +19,8 @@
 #   DOMAIN        домен сервера (по умолчанию 13-143-134-118.sslip.io)
 #   BRANCH        ветка (main)
 #   APNS_KEY, APNS_KEY_ID, APNS_TEAM_ID, APNS_BUNDLE_ID, BOT_TOKEN,
-#   BOT_ADMIN_ID, METERED_TURN_*, CLOUDFLARE_TURN_*
+#   BOT_ADMIN_ID, METERED_TURN_*, CLOUDFLARE_TURN_*, KILIN_AI_API_KEY,
+#   KILIN_AI_BASE_URL, KILIN_AI_MODEL, KILIN_AI_PROTOCOL
 #                 если заданы — записываются в .env (APNS_KEY можно
 #                 многострочным, как в файле .p8)
 #   UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN
@@ -111,7 +113,14 @@ if [ ! -f "$ENV_FILE" ]; then
 PORT=3000
 APP_URL=http://127.0.0.1:3000
 
-# Бот поддержки в Telegram (необязательно)
+# ИИ-ассистент Kilin: ключ API нейросети (без него Kilin отвечает, что не подключён)
+KILIN_AI_API_KEY=${KILIN_AI_API_KEY:-}
+# KILIN_AI_BASE_URL=https://185.221.214.224.sslip.io/v1
+# KILIN_AI_MODEL=claude-opus-5
+# KILIN_AI_PROTOCOL=openai
+# Лимиты ответов на человека: KILIN_AI_HOURLY_LIMIT=60, KILIN_AI_DAILY_LIMIT=300
+
+# Telegram-бот: жалобы модерации и сообщения от имени Kilin (необязательно)
 BOT_TOKEN=${BOT_TOKEN:-}
 BOT_ADMIN_ID=${BOT_ADMIN_ID:-}
 BOT_SECRET=$(rand 24)
@@ -133,6 +142,7 @@ chmod 600 "$ENV_FILE"
 envget() { grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
 # Ключи, переданные в окружении, записываются в .env поверх старых.
 for key in APNS_KEY APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_ID BOT_TOKEN BOT_ADMIN_ID \
+           KILIN_AI_API_KEY KILIN_AI_BASE_URL KILIN_AI_MODEL KILIN_AI_PROTOCOL \
            METERED_TURN_DOMAIN METERED_TURN_API_KEY CLOUDFLARE_TURN_KEY_ID CLOUDFLARE_TURN_API_TOKEN; do
   [ -n "${!key:-}" ] || continue
   KEY="$key" ENV_FILE="$ENV_FILE" "$NODE_BIN" -e '

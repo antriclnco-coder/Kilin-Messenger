@@ -1,6 +1,8 @@
 import { getUserFromRequest } from "@/lib/auth";
 import { forwardMessage } from "@/lib/chat-store";
 import { pushToUser } from "@/lib/push";
+import { scheduleAssistantReply } from "@/lib/assistant";
+import { assistantChatId } from "@/lib/support";
 
 type Ctx = { params: Promise<{ id: string; messageId: string }> };
 
@@ -25,6 +27,12 @@ export async function POST(request: Request, ctx: Ctx) {
   const result = await forwardMessage(user.id, id, messageId, body.chatId);
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
+  }
+
+  // Переслали Kilin — он разберёт пересланное.
+  if (body.chatId === assistantChatId(user.id)) {
+    scheduleAssistantReply(body.chatId, user.id);
+    return Response.json({ ok: true, chatId: body.chatId });
   }
 
   // Push получателям целевого чата (мьют персональный — пропускаем).

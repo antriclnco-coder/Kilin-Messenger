@@ -14,6 +14,8 @@ struct MessageActions {
     var openProfile: (String) -> Void
     var pin: (Message, Bool) -> Void
     var transcribe: (Message) -> Void
+    /// Kilin: ответить заново вместо этого ответа.
+    var regenerate: (Message) -> Void
 }
 
 /// Сообщение в ленте: пузырь (контент, без стекла), реакции, свайп «ответить».
@@ -32,6 +34,10 @@ struct MessageRow: View, Equatable {
     var isHighlighted = false
     /// Альбом: все его фото/видео, `message` — первое (с подписью). Пусто — обычное сообщение.
     var album: [Message] = []
+    /// Ответ Kilin в чате с ним: шире пузырь, можно удалить и переспросить.
+    var isAssistantReply = false
+    /// Последний ответ Kilin — доступно «Ответить заново».
+    var canRegenerate = false
     var actions: MessageActions
 
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
@@ -44,6 +50,8 @@ struct MessageRow: View, Equatable {
             && lhs.isPinned == rhs.isPinned
             && lhs.isTranscribing == rhs.isTranscribing
             && lhs.isHighlighted == rhs.isHighlighted
+            && lhs.isAssistantReply == rhs.isAssistantReply
+            && lhs.canRegenerate == rhs.canRegenerate
     }
 
     @State private var dragOffset: CGFloat = 0
@@ -66,7 +74,7 @@ struct MessageRow: View, Equatable {
                         Button {
                             actions.openProfile(message.sender)
                         } label: {
-                            AvatarView(name: message.sender, style: message.senderStyle, size: 30)
+                            AvatarView(name: message.sender, style: message.senderStyle, size: 30, assistant: KilinAssistant.isKilin(message.sender))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Профиль \(message.sender)")
@@ -118,9 +126,10 @@ struct MessageRow: View, Equatable {
                 }
             }
             // На iPad и в альбомной ориентации пузырь не растягивается на всю ширину.
-            .frame(maxWidth: 520, alignment: own ? .trailing : .leading)
+            // Ответам Kilin — больше места: в них бывают код и таблицы.
+            .frame(maxWidth: isAssistantReply ? 640 : 520, alignment: own ? .trailing : .leading)
 
-            if !own { Spacer(minLength: 52) }
+            if !own { Spacer(minLength: isAssistantReply ? 16 : 52) }
         }
         .padding(.top, isFirstInRun ? 8 : 2)
         .offset(x: dragOffset)
@@ -232,7 +241,7 @@ struct MessageRow: View, Equatable {
     private var textBubble: some View {
         BubbleLayout {
             if isGroup && !own && isFirstInRun {
-                Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
+                Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
                     .lineLimit(1)
@@ -373,7 +382,7 @@ struct MessageRow: View, Equatable {
     private var albumBubble: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isGroup && !own && isFirstInRun {
-                Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
+                Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
                     .lineLimit(1)
@@ -444,7 +453,7 @@ struct MessageRow: View, Equatable {
     private var jumboEmoji: some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 2) {
             if isGroup && !own && isFirstInRun {
-                Text(message.sender == SupportAccount.username ? SupportAccount.displayName : message.sender)
+                Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
                     .lineLimit(1)
@@ -552,6 +561,12 @@ struct MessageRow: View, Equatable {
                 Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {
                     actions.delete(message)
                 }
+            } else if isAssistantReply {
+                if canRegenerate {
+                    Button("Ответить заново", systemImage: "arrow.clockwise") { actions.regenerate(message) }
+                }
+                Button("Удалить", systemImage: "trash", role: .destructive) { actions.delete(message) }
+                Button("Пожаловаться на ответ", systemImage: "exclamationmark.bubble", role: .destructive) { actions.report(message) }
             } else {
                 Button("Пожаловаться", systemImage: "exclamationmark.bubble", role: .destructive) { actions.report(message) }
             }
@@ -709,11 +724,11 @@ struct ReplyQuote: View {
                 .fill(bar)
                 .frame(width: 3)
             VStack(alignment: .leading, spacing: 1) {
-                Text(reply.sender == SupportAccount.username ? SupportAccount.displayName : reply.sender)
+                Text(reply.sender == KilinAssistant.username ? KilinAssistant.displayName : reply.sender)
                     .font(.caption.weight(.semibold))
                 HStack(spacing: 4) {
                     if let kind = reply.attachment { Image(systemName: kind.symbol) }
-                    Text(reply.text.isEmpty ? (reply.attachment?.label ?? "") : reply.text)
+                    Text(reply.text.isEmpty ? (reply.attachment?.label ?? "") : (KilinAssistant.isKilin(reply.sender) ? MarkdownText.plain(reply.text) : reply.text))
                         .lineLimit(2)
                 }
                 .font(.caption)

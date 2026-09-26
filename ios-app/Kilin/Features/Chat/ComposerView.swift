@@ -39,7 +39,7 @@ struct ComposerView: View {
                 GlassBanner {
                     contextLine(
                         icon: "arrowshape.turn.up.left",
-                        title: "Ответ \(reply.sender == SupportAccount.username ? SupportAccount.displayName : reply.sender)",
+                        title: "Ответ \(reply.sender == KilinAssistant.username ? KilinAssistant.displayName : reply.sender)",
                         text: reply.previewText
                     ) { store.replyTo = nil }
                 }
@@ -168,8 +168,11 @@ struct ComposerView: View {
         }
         .sensoryFeedback(.success, trigger: sentCount)
         .task(id: store.timeline.last?.id) {
+            // Kilin и так ответит сам — подсказывать ответы ему незачем.
+            guard !store.isAssistant else { return }
             await smartReplies.update(for: store.timeline, isGroup: isGroup)
         }
+        .animation(.bouncy, value: store.assistant?.isBusy)
     }
 
     // MARK: Поле ввода
@@ -198,7 +201,7 @@ struct ComposerView: View {
         .disabled(processing || store.editing != nil)
         .accessibilityLabel("Прикрепить")
 
-        TextField(store.editing == nil ? "Сообщение" : "Новый текст", text: $store.draft, axis: .vertical)
+        TextField(store.editing != nil ? "Новый текст" : (store.isAssistant ? "Спросите Kilin" : "Сообщение"), text: $store.draft, axis: .vertical)
             .lineLimit(1...6)
             .focused($focused)
             .padding(.horizontal, 16)
@@ -231,6 +234,22 @@ struct ComposerView: View {
             .opacity(hasText ? 1 : 0.5)
             .accessibilityLabel(store.editing == nil ? "Отправить" : "Сохранить")
             .keyboardShortcut(.return, modifiers: .command)
+        } else if store.assistant?.isBusy == true {
+            // Kilin отвечает — вместо микрофона «Остановить», как в чат-ботах.
+            Button {
+                Task { await store.stopAssistant() }
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.tint(accent).interactive(), in: .circle)
+            .glassEffectID("action", in: glass)
+            .accessibilityLabel("Остановить ответ Kilin")
+            .keyboardShortcut(".", modifiers: .command)
         } else {
             Button {
                 Task { await startRecording() }
@@ -450,7 +469,7 @@ struct ComposerView: View {
     private func takeCaption() -> String {
         let text = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         store.draft = ""
-        return String(text.prefix(Palette.maxMessageLength))
+        return String(text.prefix(store.maxLength))
     }
 }
 

@@ -127,7 +127,7 @@ struct GroupInfoView: View {
     private func memberRow(_ member: ChatMember, info: ChatInfo) -> some View {
         let isMe = member.username == app.myUsername
         HStack(spacing: 12) {
-            AvatarView(name: member.displayName, style: member.style, size: 40, online: member.online)
+            AvatarView(name: member.displayName, style: member.style, size: 40, online: member.online, assistant: KilinAssistant.isKilin(member.username))
             VStack(alignment: .leading, spacing: 2) {
                 Text(isMe ? "\(member.displayName) (вы)" : member.displayName)
                 if member.admin {

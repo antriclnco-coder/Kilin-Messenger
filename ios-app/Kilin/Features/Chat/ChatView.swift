@@ -20,6 +20,9 @@ struct ChatView: View {
     @State private var jumpTarget: String?
     @State private var highlightId: String?
     @State private var pinIndex = 0
+    @State private var confirmClear = false
+    /// Согласие на отправку переписки нейросети (только чат с Kilin).
+    @State private var assistantConsent = AssistantConsent.isGiven
 
     init(chatId: String, app: AppModel) {
         _store = State(initialValue: ChatStore(chatId: chatId, api: app.api, myUsername: app.myUsername))
@@ -52,8 +55,8 @@ struct ChatView: View {
                         .padding(.vertical, 12)
                     }
 
-                    if store.loaded && store.timeline.isEmpty {
-                        emptyState.padding(.top, 80)
+                    if store.loaded && store.timeline.isEmpty && !showsAssistantLive {
+                        emptyState.padding(.top, store.isAssistant ? 32 : 80)
                     }
 
                     ForEach(store.sections) { day in
@@ -71,6 +74,8 @@ struct ChatView: View {
                                     isTranscribing: store.transcribing.contains(row.message.id),
                                     isHighlighted: highlightId == row.message.id,
                                     album: row.album,
+                                    isAssistantReply: isAssistantReply(row.message),
+                                    canRegenerate: canRegenerate(row.message),
                                     actions: actions
                                 )
                                 .equatable()
@@ -78,6 +83,17 @@ struct ChatView: View {
                             }
                         } header: {
                             DayHeader(date: day.date)
+                        }
+                    }
+
+                    if let assistant = store.assistant {
+                        if showsAssistantLive {
+                            AssistantLiveRow(phase: assistant.phase, text: assistant.text, theme: themes.current)
+                        }
+                        if let failure = assistant.failure {
+                            AssistantFailureRow(message: failure) {
+                                Task { await store.regenerateAssistant() }
+                            }
                         }
                     }
 
@@ -146,6 +162,14 @@ struct ChatView: View {
                 }
                 .animation(.snappy, value: store.pinned)
             }
+            // Ответ Kilin растёт — лента держится у низа, если читают последнее.
+            .onChange(of: store.assistant?.text) { _, _ in
+                if atBottom { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
+            .onChange(of: store.assistant?.isBusy) { _, busy in
+                if busy == true { withAnimation(.snappy) { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            }
+            .animation(.snappy, value: store.assistant?.isBusy)
             .onChange(of: jumpTarget) { _, target in
                 guard let target, let rowId = store.rowId(for: target) else { return }
                 jumpTarget = nil
@@ -160,6 +184,11 @@ struct ChatView: View {
                 VStack(spacing: 0) {
                     if isBlocked, let chat {
                         BlockedComposer(username: chat.name)
+                    } else if store.isAssistant && !assistantConsent {
+                        AssistantConsentCard {
+                            AssistantConsent.isGiven = true
+                            withAnimation(.snappy) { assistantConsent = true }
+                        }
                     } else if store.error == "Чат не найден" {
                         EmptyView()
                     } else {
@@ -223,13 +252,20 @@ struct ChatView: View {
                 .environment(app)
                 .presentationDetents([.medium])
         }
+        .confirmationDialog("Очистить переписку с Kilin?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Очистить", role: .destructive) {
+                Task { await store.clearAssistant() }
+            }
+        } message: {
+            Text("Сообщения удалятся, и Kilin забудет этот разговор.")
+        }
         .confirmationDialog(
             "Удалить сообщение?",
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible,
             presenting: deleting
         ) { message in
-            Button("Удалить у всех", role: .destructive) {
+            Button(store.isAssistant ? "Удалить" : "Удалить у всех", role: .destructive) {
                 Task { await store.delete(message) }
             }
         }
@@ -259,7 +295,10 @@ struct ChatView: View {
         // По центру — стеклянная капсула: имя и статус («в сети», «печатает…»).
         ToolbarItem(placement: .principal) {
             Button(action: openInfo) {
-                ChatTitlePill(title: chat?.displayName ?? "Чат", verified: chat?.isSupport == true) {
+                ChatTitlePill(
+                    title: chat?.displayName ?? (store.isAssistant ? KilinAssistant.displayName : "Чат"),
+                    verified: chat?.isAssistant == true || store.isAssistant
+                ) {
                     subtitle
                 }
             }
@@ -282,6 +321,9 @@ struct ChatView: View {
                         Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
                     }
                     Button(chat.kind == .group ? "О группе" : "Профиль", systemImage: "info.circle") { openInfo() }
+                    if chat.isAssistant {
+                        Button("Очистить переписку", systemImage: "trash", role: .destructive) { confirmClear = true }
+                    }
                     if chat.isPersonal {
                         Button(isBlocked ? "Разблокировать" : "Заблокировать", systemImage: "hand.raised") {
                             Task { await app.setBlocked(chat.name, !isBlocked) }
@@ -300,15 +342,20 @@ struct ChatView: View {
 
     @ViewBuilder
     private var subtitle: some View {
-        if let chat {
+        if let assistant = store.assistant {
+            // Kilin: статус по ходу ответа, а не «в сети».
+            switch assistant.phase {
+            case .thinking: TypingLabel(text: "думает…")
+            case .waiting, .writing: TypingLabel(text: "печатает…")
+            case .idle, .failed: Text("ИИ-ассистент")
+            }
+        } else if let chat {
             if let typing = Formatters.typing(store.typing, isGroup: chat.kind == .group) {
                 TypingLabel(text: typing)
             } else if chat.kind == .group {
                 Text(Formatters.members(chat.membersCount))
             } else if chat.isSaved {
                 Text("заметки для себя")
-            } else if chat.isSupport {
-                Text("официальный аккаунт")
             } else if chat.online {
                 HStack(spacing: 4) {
                     Circle().fill(.green).frame(width: 6, height: 6)
@@ -339,14 +386,37 @@ struct ChatView: View {
         guard let chat else { return }
         if chat.kind == .group {
             app.chatPath.append(.groupInfo(chat.id))
-        } else if chat.isPersonal || chat.isSupport {
+        } else if chat.isPersonal || chat.isAssistant {
             app.chatPath.append(.profile(chat.name))
         }
     }
 
+    private func isAssistantReply(_ message: Message) -> Bool {
+        store.isAssistant && !message.isOwn
+    }
+
+    /// «Ответить заново» — только у последнего ответа и когда Kilin не занят.
+    private func canRegenerate(_ message: Message) -> Bool {
+        guard isAssistantReply(message), let assistant = store.assistant, !assistant.isBusy else { return false }
+        return message.id == store.timeline.last?.id
+    }
+
+    /// Живой пузырь Kilin: ответ печатается или уже сохранён, но ещё не в ленте.
+    private var showsAssistantLive: Bool {
+        guard let assistant = store.assistant else { return false }
+        if assistant.isBusy { return true }
+        guard let saved = assistant.savedMessageId, !assistant.text.isEmpty else { return false }
+        return !store.timeline.contains { $0.id == saved }
+    }
+
     @ViewBuilder
     private var emptyState: some View {
-        if let chat, chat.isSaved {
+        if store.isAssistant {
+            AssistantEmptyState(enabled: assistantConsent) { suggestion in
+                store.draft = suggestion
+                store.sendText()
+            }
+        } else if let chat, chat.isSaved {
             ContentUnavailableView(
                 "Избранное",
                 systemImage: "bookmark",
@@ -384,7 +454,8 @@ struct ChatView: View {
             discard: { store.discard($0) },
             openProfile: { username in app.chatPath.append(.profile(username)) },
             pin: { message, value in Task { await store.setPinned(message, value) } },
-            transcribe: { message in Task { await store.transcribe(message) } }
+            transcribe: { message in Task { await store.transcribe(message) } },
+            regenerate: { _ in Task { await store.regenerateAssistant() } }
         )
     }
 

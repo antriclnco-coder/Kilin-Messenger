@@ -93,7 +93,7 @@ struct HelperTests {
     @Test func markdownBlocksSplitCode() {
         let blocks = MarkdownText.blocks("текст\n```swift\nlet x = 1\n```\nещё")
         #expect(blocks.count == 3)
-        if case .code(let code) = blocks[1] { #expect(code == "let x = 1") } else { Issue.record("ожидался блок кода") }
+        #expect(blocks[1] == .code(language: "swift", code: "let x = 1", closed: true))
     }
 
     @MainActor

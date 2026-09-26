@@ -1,6 +1,12 @@
 import { touchLastSeen, getUserFromRequest } from "@/lib/auth";
 import { announceMessage } from "@/lib/announce";
 import { getChatMessages, sendMessage } from "@/lib/chat-store";
+import {
+  ASSISTANT_ALBUM_DELAY_MS,
+  ASSISTANT_DELAY_MS,
+  rememberTimeZone,
+  scheduleAssistantReply,
+} from "@/lib/assistant";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -71,8 +77,13 @@ export async function POST(request: Request, ctx: Ctx) {
     return Response.json({ ok: true, scheduledId: result.scheduledId, sendAt: result.sendAt });
   }
 
-  // Push и пересылка в поддержку не должны тормозить ответ клиенту.
-  // У альбома уведомление одно — по первому фото.
+  // Написали Kilin — он ответит (фото альбома ждём все, ответ — один на всё).
+  if (!result.duplicate && result.assistantChat) {
+    rememberTimeZone(user.id, request.headers.get("x-kilin-timezone"));
+    scheduleAssistantReply(id, user.id, body.albumId ? ASSISTANT_ALBUM_DELAY_MS : ASSISTANT_DELAY_MS);
+  }
+
+  // Push не должен тормозить ответ клиенту. У альбома уведомление одно — по первому фото.
   if (!result.duplicate && !result.albumFollowUp) {
     void announceMessage({
       chatId: id,
@@ -82,7 +93,7 @@ export async function POST(request: Request, ctx: Ctx) {
       text: body.text ?? "",
       attachment: body.attachment ? { kind: body.attachment.kind, name: body.attachment.name } : null,
       groupTitle: result.groupTitle,
-      supportChat: result.supportChat,
+      assistantChat: result.assistantChat,
       recipients: result.recipients,
     });
   }

@@ -96,6 +96,8 @@ final class APIClient: @unchecked Sendable {
         request.setValue(DeviceInfo.model, forHTTPHeaderField: "X-Kilin-Device")
         request.setValue(DeviceInfo.system, forHTTPHeaderField: "X-Kilin-System")
         request.setValue(DeviceInfo.app, forHTTPHeaderField: "X-Kilin-App")
+        // Часовой пояс — чтобы Kilin знал, который у человека час (id пояса — ASCII).
+        request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Kilin-TimeZone")
         return request
     }
 
@@ -335,6 +337,23 @@ extension APIClient {
             body["attachment"] = ["kind": attachment.kind.rawValue, "dataUrl": attachment.dataURL, "name": attachment.name]
         }
         return try await send("POST", "/api/chats/\(Self.segment(chatId))/messages", body: body, as: SendResponse.self)
+    }
+
+    // Kilin (ИИ-ассистент). Поток ответа — `AssistantStream`.
+    func assistantPath(_ chatId: String) -> String {
+        "/api/chats/\(Self.segment(chatId))/assistant"
+    }
+
+    func stopAssistant(_ chatId: String) async throws {
+        try await send("POST", assistantPath(chatId), body: ["action": "stop"])
+    }
+
+    func regenerateAssistant(_ chatId: String) async throws {
+        try await send("POST", assistantPath(chatId), body: ["action": "regenerate"])
+    }
+
+    func clearAssistant(_ chatId: String) async throws {
+        try await send("DELETE", assistantPath(chatId))
     }
 
     func setPinned(_ chatId: String, _ messageId: String, pinned: Bool) async throws {

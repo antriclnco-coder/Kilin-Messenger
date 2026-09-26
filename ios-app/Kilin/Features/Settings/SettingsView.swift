@@ -155,9 +155,13 @@ struct SettingsView: View {
     private var helpSection: some View {
         Section {
             Button {
-                Task { await app.startChat(with: SupportAccount.username) }
+                Task { await app.startChat(with: KilinAssistant.username) }
             } label: {
-                SettingsLabel(title: "Поддержка", icon: "support")
+                LabeledContent {
+                    Text("ИИ-ассистент")
+                } label: {
+                    SettingsLabel(title: "Спросить Kilin", icon: "kilin")
+                }
             }
             NavigationLink {
                 AboutView()

@@ -14,6 +14,7 @@ import {
 } from "./db";
 import { blockReason } from "./moderation";
 import { SUPPORT_USER_ID } from "./support";
+import { scheduleAssistantReply } from "./assistant";
 
 /*
   Дополнительные возможности чатов: отложенные сообщения, закреплённые
@@ -158,7 +159,7 @@ export function takeDueScheduled(db: Db, now = Date.now()): NewMessageAnnounceme
       text: item.text,
       attachment: item.attachment ? { kind: item.attachment.kind, name: item.attachment.name } : null,
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
-      supportChat: chat.members.includes(SUPPORT_USER_ID) && item.senderId !== SUPPORT_USER_ID,
+      assistantChat: chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) && item.senderId !== SUPPORT_USER_ID,
       recipients: recipientsOf(db, chat, item.senderId),
     });
   }
@@ -166,7 +167,11 @@ export function takeDueScheduled(db: Db, now = Date.now()): NewMessageAnnounceme
 }
 
 export function announceAll(list: NewMessageAnnouncement[]): void {
-  for (const item of list) void announceMessage(item);
+  for (const item of list) {
+    // Отложенное сообщение для Kilin — тоже вопрос, на который пора ответить.
+    if (item.assistantChat) scheduleAssistantReply(item.chatId, item.senderId);
+    void announceMessage(item);
+  }
 }
 
 // Фоновая доставка (instrumentation.ts): база пишется, только если что-то наступило.
