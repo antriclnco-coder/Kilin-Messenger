@@ -8,7 +8,6 @@ description: >-
   to review, score, order and report. Use when asked to audit, review, grade, or
   de-slop an existing interface, or before shipping a generated page.
 metadata:
-  author: Claude Opus 5
   version: 1.0.0
   companions:
     - ../anti-ai-slop/SKILL.md
@@ -79,7 +78,7 @@ default**. The weighted sum is the Slop Score.
 | Motion | 10 | ≤30% animated, ≤200ms, reduced-motion honored | fade-in-up on all, hover-scaling everywhere, no reduced-motion |
 | Code | 15 | tokens, one icon set, no dead links or placeholders | literal hexes, uniform radius, `href="#"`, Lorem ipsum |
 
-**Floor rule:** if the Instant-Death Signature from `anti-ai-slop` is present
+**Floor rule:** if the combined signature from `anti-ai-slop` is present
 (3+ tells visible at once), the score is **70 or higher regardless of the axis
 detail**. A good typeface cannot rescue a canonical slop page — that is the whole
 point of the signature.

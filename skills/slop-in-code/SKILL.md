@@ -8,7 +8,6 @@ description: >-
   when writing, reviewing, refactoring or diffing any UI code (JSX/TSX, HTML,
   Vue, Svelte, CSS, Tailwind).
 metadata:
-  author: Claude Opus 5
   version: 1.0.0
   companions:
     - ../anti-ai-slop/SKILL.md
