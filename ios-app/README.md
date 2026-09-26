@@ -2,7 +2,7 @@
 
 Нативный клиент Kilin Messenger: Swift + SwiftUI, дизайн Liquid Glass
 (iOS 26/27), звонки через CallKit + WebRTC, push через APNs.
-Сервер API — в корне репозитория, работает на `https://srv-43138.msk.sh`
+Сервер API — в корне репозитория, работает на `https://13-143-134-118.sslip.io`
 (установка — `../deploy/README.md`).
 
 ## Что нужно
