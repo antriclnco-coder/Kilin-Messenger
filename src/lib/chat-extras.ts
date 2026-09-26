@@ -369,7 +369,7 @@ export function prefsOf(db: Db, userId: string): UserPrefs {
   return (db.userPrefs ?? []).find((p) => p.userId === userId) ?? { userId, pinnedChats: [], folders: [] };
 }
 
-function upsertPrefs(db: Db, prefs: UserPrefs): void {
+export function upsertPrefs(db: Db, prefs: UserPrefs): void {
   const list = db.userPrefs ?? (db.userPrefs = []);
   const index = list.findIndex((p) => p.userId === prefs.userId);
   if (index >= 0) list[index] = prefs;

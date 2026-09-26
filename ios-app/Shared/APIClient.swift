@@ -356,6 +356,15 @@ extension APIClient {
         try await send("DELETE", assistantPath(chatId))
     }
 
+    func assistantModels() async throws -> AssistantModelsResponse {
+        try await send("GET", "/api/assistant/models", as: AssistantModelsResponse.self)
+    }
+
+    /// nil — вернуть модель по умолчанию.
+    func setAssistantModel(_ model: String?) async throws {
+        try await send("POST", "/api/assistant/models", body: ["model": model ?? NSNull()])
+    }
+
     func setPinned(_ chatId: String, _ messageId: String, pinned: Bool) async throws {
         try await send("POST", messagePath(chatId, messageId, "pin"), body: ["pinned": pinned])
     }

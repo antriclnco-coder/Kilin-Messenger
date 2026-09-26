@@ -556,6 +556,14 @@ struct DeviceSession: Codable, Identifiable, Hashable {
     var subtitle: String { [app, system].compactMap { $0 }.joined(separator: " · ") }
 }
 
+/// Модели нейросети для Kilin (`GET /api/assistant/models`).
+struct AssistantModelsResponse: Decodable {
+    var models: [String]
+    /// Выбранная пользователем модель; nil — по умолчанию (`default`).
+    var current: String?
+    var `default`: String
+}
+
 struct DeviceSessionsResponse: Codable {
     var sessions: [DeviceSession]
     /// false — на этом устройстве вошли меньше суток назад, завершать чужие нельзя.

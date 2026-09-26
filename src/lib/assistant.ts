@@ -205,6 +205,9 @@ async function run(live: Live): Promise<void> {
 
     const db = await loadDb();
     const user = db.users.find((u) => u.id === userId);
+    // Модель, выбранная в скрытом меню приложения.
+    const chosen = (db.userPrefs ?? []).find((p) => p.userId === userId)?.assistantModel;
+    if (chosen) config.model = chosen;
     const messages = buildContext(db, chatId, userId);
     if (!user || messages.length === 0 || messages[messages.length - 1].role !== "user") return;
     const system = buildSystemPrompt({

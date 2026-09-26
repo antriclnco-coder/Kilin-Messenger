@@ -306,3 +306,25 @@ function describeHttpError(status: number, raw: string): string {
   if (status >= 500) return "Нейросеть временно недоступна";
   return `Нейросеть ответила ошибкой ${status}`;
 }
+
+// Список моделей API (/models — одинаковый у OpenAI- и Anthropic-совместимых).
+// Кэш на 5 минут: меню открывают редко, а API не должен дёргаться зря.
+let modelsCache: { at: number; models: string[] } | null = null;
+
+export async function listModels(config: LlmConfig): Promise<string[]> {
+  if (modelsCache && Date.now() - modelsCache.at < 5 * 60_000) return modelsCache.models;
+  const response = await fetch(`${config.baseUrl}/models`, {
+    headers: {
+      Authorization: `Bearer ${config.apiKey}`,
+      "x-api-key": config.apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new LlmError(describeHttpError(response.status, await response.text().catch(() => "")), response.status);
+  const json = (await response.json()) as { data?: { id?: unknown }[] };
+  const models = [...new Set((json.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string"))].sort();
+  modelsCache = { at: Date.now(), models };
+  return models;
+}
