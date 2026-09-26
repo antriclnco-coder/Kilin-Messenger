@@ -3,8 +3,6 @@ import Foundation
 /// Настройки, общие для приложения и расширения уведомлений.
 /// Значения по умолчанию приходят из Info.plist (а туда — из Config/Kilin.xcconfig).
 enum AppConfig {
-    private static let serverURLKey = "kilin.serverURL"
-
     /// Идентификатор группы приложений, если она реально доступна
     /// (с бесплатным Apple ID её нет — тогда живём в своём контейнере).
     static let appGroup: String? = {
@@ -29,40 +27,20 @@ enum AppConfig {
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }()
 
-    static var defaultServerURL: URL {
-        let raw = (Bundle.main.object(forInfoDictionaryKey: "KILIN_BASE_URL") as? String) ?? ""
-        return URL(string: raw.trimmingCharacters(in: .whitespaces)) ?? URL(string: "https://kilin.example.com")!
-    }
+    /// Сервер Kilin, если в сборке адрес не задан.
+    private static let fallbackServerURL = URL(string: "https://13-143-134-118.sslip.io")!
 
-    /// Адрес сервера: выбранный на экране «Сервер» или из сборки.
-    static var serverURL: URL {
-        get {
-            if let saved = sharedDefaults.string(forKey: serverURLKey), let url = URL(string: saved),
-               !isRetiredHost(url) {
-                return url
-            }
-            return defaultServerURL
-        }
-        set {
-            var text = newValue.absoluteString
-            while text.hasSuffix("/") { text.removeLast() }
-            sharedDefaults.set(text, forKey: serverURLKey)
-        }
-    }
-
-    /// Старый хостинг на Vercel выключен: сохранённый на нём адрес
-    /// игнорируем, и приложение само переходит на адрес из сборки.
-    static func isRetiredHost(_ url: URL) -> Bool {
-        url.host()?.lowercased().hasSuffix("vercel.app") ?? false
-    }
-
-    static func resetServerURL() {
-        sharedDefaults.removeObject(forKey: serverURLKey)
-    }
-
-    static var isServerConfigured: Bool {
-        !serverURL.absoluteString.contains("example.com")
-    }
+    /// Адрес сервера — из сборки (Config/Kilin.xcconfig), пользователь его не выбирает.
+    static let serverURL: URL = {
+        // Раньше адрес можно было ввести вручную на экране входа — забываем его.
+        sharedDefaults.removeObject(forKey: "kilin.serverURL")
+        let raw = ((Bundle.main.object(forInfoDictionaryKey: "KILIN_BASE_URL") as? String) ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        guard let url = URL(string: raw), url.scheme == "https", let host = url.host(),
+              !host.isEmpty, !host.contains("example.com")
+        else { return fallbackServerURL }
+        return url
+    }()
 
     static var bundleID: String { Bundle.main.bundleIdentifier ?? "app.kilin.messenger" }
 

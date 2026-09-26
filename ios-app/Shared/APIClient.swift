@@ -116,9 +116,6 @@ final class APIClient: @unchecked Sendable {
         headers: [String: String] = [:],
         as type: T.Type
     ) async throws -> T {
-        guard AppConfig.isServerConfigured else {
-            throw APIError(kind: .notConfigured, message: "Укажите адрес сервера на экране входа")
-        }
         var request = authorizedRequest(url(path, query: query), method: method)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
@@ -184,65 +181,6 @@ final class APIClient: @unchecked Sendable {
     }
 
     private struct ServerError: Decodable { var error: String }
-
-    /// Адрес из поля ввода → `https://хост[:порт]`: без пути, лишних слэшей
-    /// и пробелов. Путь (`/chat`) ломал бы все запросы: к нему
-    /// дописывается `/api/...`.
-    static func normalizeServerAddress(_ input: String) -> URL? {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if !text.lowercased().hasPrefix("http://"), !text.lowercased().hasPrefix("https://") {
-            text = "https://" + text
-        }
-        guard var components = URLComponents(string: text),
-              let host = components.host?.lowercased(), !host.isEmpty, host.contains(".") || host == "localhost"
-        else { return nil }
-        components.scheme = components.scheme?.lowercased()
-        components.host = host
-        components.path = ""
-        components.query = nil
-        components.fragment = nil
-        components.user = nil
-        components.password = nil
-        return components.url
-    }
-
-    /// Проверка адреса до сохранения: отвечает ли по нему сервер Kilin.
-    /// Возвращает текст ошибки или `nil`, если всё в порядке. Отдельная
-    /// сессия без токена — ответ 401 здесь не должен разлогинивать.
-    static func probeServer(_ base: URL) async -> String? {
-        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
-        components?.path = "/api/auth/username/available"
-        components?.queryItems = [URLQueryItem(name: "u", value: "kilin_check")]
-        guard let url = components?.url else { return "Неверный адрес сервера" }
-
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 15
-        let session = URLSession(configuration: configuration)
-        var request = URLRequest(url: url)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            return APIError.networkFailure(error).message
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let body = String(decoding: data.prefix(4000), as: UTF8.self).lowercased()
-        if status == 404 {
-            return "По этому адресу нет сервера Kilin (ответ 404). Проверьте адрес сервера"
-        }
-        guard (200..<300).contains(status) else {
-            return "Сервер ответил ошибкой \(status)"
-        }
-        struct Availability: Decodable { var available: Bool? }
-        guard (try? JSONDecoder().decode(Availability.self, from: data)) != nil, body.contains("available") else {
-            return "По этому адресу открывается сайт, но не сервер Kilin"
-        }
-        return nil
-    }
 }
 
 // MARK: - Эндпоинты
@@ -258,8 +196,8 @@ extension APIClient {
     }
 
     func logout(token: String) async {
-        // Старые версии сервера читали токен только из cookie — передаём и её.
-        try? await send("POST", "/api/auth/logout", headers: ["Cookie": "kilin_session=\(token)"])
+        // Токен передаём явно: к этому моменту он уже может быть стёрт из Keychain.
+        try? await send("POST", "/api/auth/logout", headers: ["Authorization": "Bearer \(token)"])
     }
 
     func usernameAvailable(_ username: String) async throws -> UsernameAvailability {

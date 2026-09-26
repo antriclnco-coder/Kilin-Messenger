@@ -9,7 +9,6 @@ struct AuthView: View {
     @State private var error: String?
     @State private var errorCount = 0
     @State private var modeToggles = 0
-    @State private var showServer = false
     @FocusState private var focus: Field?
 
     enum Field { case email, password }
@@ -61,21 +60,9 @@ struct AuthView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .overlay(alignment: .topTrailing) {
-            GlassIconButton(systemImage: "server.rack", label: "Сервер") { showServer = true }
-                .padding(.trailing, 16)
-                .padding(.top, 4)
-        }
         .tint(.primary)
         .sensoryFeedback(.error, trigger: errorCount)
         .sensoryFeedback(.selection, trigger: modeToggles)
-        .sheet(isPresented: $showServer) {
-            ServerSettingsView()
-                .presentationDetents([.medium])
-        }
-        .onAppear {
-            if !AppConfig.isServerConfigured { showServer = true }
-        }
     }
 
     private var header: some View {
@@ -164,88 +151,5 @@ struct AuthView: View {
             withAnimation { self.error = error.localizedDescription }
             errorCount += 1
         }
-    }
-}
-
-struct ServerSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var address = AppConfig.isServerConfigured ? AppConfig.serverURL.absoluteString : ""
-    @State private var error: String?
-    @State private var checking = false
-    /// Проверка не прошла — второе нажатие «Готово» сохраняет адрес как есть.
-    @State private var failedAddress: URL?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("https://kilin.example.com", text: $address)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onChange(of: address) { _, _ in
-                            error = nil
-                            failedAddress = nil
-                        }
-                } header: {
-                    Text("Адрес сервера Kilin")
-                } footer: {
-                    Text(footerText)
-                        .foregroundStyle(error == nil ? Color.secondary : Color.red)
-                }
-
-                if failedAddress != nil {
-                    Section {
-                        Button("Сохранить без проверки", action: saveUnchecked)
-                    }
-                }
-            }
-            .navigationTitle("Сервер")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена", systemImage: "xmark") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if checking {
-                        ProgressView()
-                    } else {
-                        Button("Готово", systemImage: "checkmark") {
-                            Task { await save() }
-                        }
-                    }
-                }
-            }
-        }
-        .tint(.primary)
-    }
-
-    private var footerText: String {
-        if checking { return "Проверяем адрес…" }
-        return error ?? "Адрес сервера Kilin, например https://13-143-134-118.sslip.io. По умолчанию он берётся из Config/Kilin.xcconfig."
-    }
-
-    private func save() async {
-        guard let url = APIClient.normalizeServerAddress(address) else {
-            error = "Введите адрес вида https://example.com"
-            return
-        }
-        address = url.absoluteString
-        checking = true
-        let problem = await APIClient.probeServer(url)
-        checking = false
-        if let problem {
-            error = problem
-            failedAddress = url
-            return
-        }
-        AppConfig.serverURL = url
-        dismiss()
-    }
-
-    private func saveUnchecked() {
-        guard let failedAddress else { return }
-        AppConfig.serverURL = failedAddress
-        dismiss()
     }
 }
