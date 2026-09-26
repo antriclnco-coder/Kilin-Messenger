@@ -310,3 +310,27 @@ struct SavedAccountTests {
         #expect(decoded == account)
     }
 }
+
+@Suite("Устройства")
+struct DeviceSessionTests {
+    @Test func decodesSessions() throws {
+        let json = """
+        {"sessions":[{"id":"a1","device":"iPhone 16 Pro","system":"iOS 26.1","app":"Kilin 1.0 (1)",
+        "ip":"1.2.3.4","createdAt":1790000000000,"lastActiveAt":1790000100000,"current":true},
+        {"id":"b2","device":null,"system":null,"app":null,"ip":null,
+        "createdAt":1790000000000,"lastActiveAt":1790000000000,"current":false}],"canTerminate":false}
+        """
+        let response = try JSONDecoder().decode(DeviceSessionsResponse.self, from: Data(json.utf8))
+        #expect(response.sessions.count == 2)
+        #expect(!response.canTerminate)
+        #expect(response.sessions[0].subtitle == "Kilin 1.0 (1) · iOS 26.1")
+        #expect(response.sessions[1].title == "Неизвестное устройство")
+        #expect(response.sessions[1].subtitle.isEmpty)
+    }
+
+    @Test func deviceHeadersAreASCII() {
+        for value in [DeviceInfo.model, DeviceInfo.system, DeviceInfo.app] {
+            #expect(value.allSatisfy(\.isASCII))
+        }
+    }
+}

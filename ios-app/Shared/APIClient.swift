@@ -92,6 +92,10 @@ final class APIClient: @unchecked Sendable {
         if let token = tokenProvider() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        // Для списка «Устройства» на сервере.
+        request.setValue(DeviceInfo.model, forHTTPHeaderField: "X-Kilin-Device")
+        request.setValue(DeviceInfo.system, forHTTPHeaderField: "X-Kilin-System")
+        request.setValue(DeviceInfo.app, forHTTPHeaderField: "X-Kilin-App")
         return request
     }
 
@@ -416,6 +420,19 @@ extension APIClient {
     }
 
     // Модерация
+    // Устройства (активные сеансы)
+    func deviceSessions() async throws -> DeviceSessionsResponse {
+        try await send("GET", "/api/auth/sessions", as: DeviceSessionsResponse.self)
+    }
+
+    func terminateSession(_ id: String) async throws {
+        try await send("DELETE", "/api/auth/sessions/\(Self.segment(id))")
+    }
+
+    func terminateOtherSessions() async throws {
+        try await send("DELETE", "/api/auth/sessions")
+    }
+
     func blockedUsers() async throws -> [String] {
         try await send("GET", "/api/block", as: BlockedResponse.self).usernames
     }

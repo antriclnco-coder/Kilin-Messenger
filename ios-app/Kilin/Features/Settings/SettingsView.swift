@@ -127,6 +127,12 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                DevicesView()
+            } label: {
+                SettingsLabel(title: "Устройства", icon: "devices")
+            }
+
+            NavigationLink {
                 AppearanceView()
             } label: {
                 LabeledContent {

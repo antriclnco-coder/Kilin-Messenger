@@ -523,3 +523,27 @@ struct ChatFolder: Codable, Identifiable, Hashable {
     var emoji: String?
     var chatIds: [String]
 }
+
+// MARK: - Устройства
+
+/// Сеанс входа в аккаунт на каком-то устройстве (`GET /api/auth/sessions`).
+struct DeviceSession: Codable, Identifiable, Hashable {
+    var id: String
+    var device: String?
+    var system: String?
+    var app: String?
+    var ip: String?
+    /// Миллисекунды с 1970 года.
+    var createdAt: Double
+    var lastActiveAt: Double
+    var current: Bool
+
+    var title: String { device ?? "Неизвестное устройство" }
+    var subtitle: String { [app, system].compactMap { $0 }.joined(separator: " · ") }
+}
+
+struct DeviceSessionsResponse: Codable {
+    var sessions: [DeviceSession]
+    /// false — на этом устройстве вошли меньше суток назад, завершать чужие нельзя.
+    var canTerminate: Bool
+}
