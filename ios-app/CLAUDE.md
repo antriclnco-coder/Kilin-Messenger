@@ -18,7 +18,7 @@
 - Apple Intelligence: `FoundationModels` — быстрые ответы (`Intelligence/SmartReplies.swift`).
 - Кэш: JSON-файлы в App Group (`Stores/LocalCache.swift`), не SwiftData.
 - Тесты: Swift Testing (`KilinTests`), `@Suite`/`@Test`/`#expect`.
-- Сервер: Next.js 16 в корне репозитория (`src/app/api/*`), общий с веб-клиентом.
+- Сервер: Next.js 16 в корне репозитория (`src/app/api/*`), веб-клиента больше нет; развёртывание — `../deploy/`.
 
 ## Карта кода
 

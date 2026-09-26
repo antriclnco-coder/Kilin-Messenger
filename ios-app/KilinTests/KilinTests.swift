@@ -174,6 +174,16 @@ struct HelperTests {
     func rejectsBadServerAddress(input: String) {
         #expect(APIClient.normalizeServerAddress(input) == nil)
     }
+
+    @Test(arguments: [
+        ("https://messenger-iota-gules.vercel.app", true),
+        ("https://Kilin.Vercel.App", true),
+        ("https://srv-43138.msk.sh", false),
+        ("http://localhost:3000", false),
+    ])
+    func retiresVercelAddress(input: String, expected: Bool) {
+        #expect(AppConfig.isRetiredHost(URL(string: input)!) == expected)
+    }
 }
 
 @MainActor

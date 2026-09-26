@@ -209,10 +209,17 @@ final class AppModel {
     }
 
     func handleDeepLink(_ url: URL) {
-        // kilin://chats — список чатов (виджет), kilin://chat/<chatId> — чат.
+        // kilin://chats — список чатов (виджет), kilin://chat/<chatId> — чат,
+        // kilin://profile/<username> — ссылка на профиль (открывает личный чат).
         if url.scheme == "kilin", url.host == "chats" {
             selectedTab = .chats
             chatPath = []
+            return
+        }
+        if url.scheme == "kilin", url.host == "profile" {
+            let username = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            guard !username.isEmpty, username != myUsername else { return }
+            Task { await startChat(with: username) }
             return
         }
         guard url.scheme == "kilin", url.host == "chat" else { return }

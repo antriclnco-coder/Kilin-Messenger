@@ -37,7 +37,8 @@ enum AppConfig {
     /// Адрес сервера: выбранный на экране «Сервер» или из сборки.
     static var serverURL: URL {
         get {
-            if let saved = sharedDefaults.string(forKey: serverURLKey), let url = URL(string: saved) {
+            if let saved = sharedDefaults.string(forKey: serverURLKey), let url = URL(string: saved),
+               !isRetiredHost(url) {
                 return url
             }
             return defaultServerURL
@@ -47,6 +48,12 @@ enum AppConfig {
             while text.hasSuffix("/") { text.removeLast() }
             sharedDefaults.set(text, forKey: serverURLKey)
         }
+    }
+
+    /// Старый хостинг на Vercel выключен: сохранённый на нём адрес
+    /// игнорируем, и приложение само переходит на адрес из сборки.
+    static func isRetiredHost(_ url: URL) -> Bool {
+        url.host()?.lowercased().hasSuffix("vercel.app") ?? false
     }
 
     static func resetServerURL() {

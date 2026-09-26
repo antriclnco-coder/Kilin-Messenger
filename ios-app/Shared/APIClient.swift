@@ -231,11 +231,8 @@ final class APIClient: @unchecked Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = String(decoding: data.prefix(4000), as: UTF8.self).lowercased()
-        if (status == 401 || status == 403) && body.contains("vercel") {
-            return "Сайт закрыт защитой Vercel. Отключите её: Vercel → проект → Settings → Deployment Protection → Vercel Authentication → Disabled"
-        }
         if status == 404 {
-            return "По этому адресу нет сервера Kilin (ответ 404). Проверьте адрес — нужен тот же, по которому открывается веб-версия"
+            return "По этому адресу нет сервера Kilin (ответ 404). Проверьте адрес сервера"
         }
         guard (200..<300).contains(status) else {
             return "Сервер ответил ошибкой \(status)"

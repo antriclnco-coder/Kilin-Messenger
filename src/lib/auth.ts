@@ -1,5 +1,4 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { cookies } from "next/headers";
 import { loadDb, markSeen, saveDb, transaction, type Db, type User } from "./db";
 import {
   isAvatarColor,
@@ -17,7 +16,6 @@ const scrypt = (password: string, salt: string, keylen: number) =>
     ),
   );
 
-const SESSION_COOKIE = "kilin_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 дней
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
@@ -104,16 +102,11 @@ export async function getUserBySessionToken(
   return db.users.find((u) => u.id === session.userId) ?? null;
 }
 
-// Сессия из запроса: сперва Authorization: Bearer (нативное приложение,
-// которое не шлёт cookie), затем стандартная cookie (веб-версия).
+// Сессия из запроса: заголовок Authorization: Bearer <токен>.
 export async function getUserFromRequest(request: Request): Promise<User | null> {
   const auth = request.headers.get("authorization");
-  if (auth?.toLowerCase().startsWith("bearer ")) {
-    const user = await getUserBySessionToken(auth.slice(7).trim());
-    if (user) return user;
-  }
-  const cookieStore = await cookies();
-  return getUserBySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
+  if (!auth?.toLowerCase().startsWith("bearer ")) return null;
+  return getUserBySessionToken(auth.slice(7).trim());
 }
 
 // «Был в сети» пишется мимо базы: это самая частая отметка (каждый опрос),
@@ -327,5 +320,5 @@ export async function isUsernameAvailable(username: string, selfId?: string): Pr
   return !db.users.some((u) => u.username === normalized && u.id !== selfId);
 }
 
-export { SESSION_COOKIE, SESSION_TTL_MS, USERNAME_PATTERN };
+export { SESSION_TTL_MS, USERNAME_PATTERN };
 export type { User };
