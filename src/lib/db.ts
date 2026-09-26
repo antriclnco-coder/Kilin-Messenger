@@ -162,7 +162,12 @@ export type ChatFolder = { id: string; name: string; emoji: string | null; chatI
 
 // Личные настройки списка чатов: закреплённые чаты и папки. Живут на
 // сервере, чтобы веб и iOS показывали одно и то же.
-export type UserPrefs = { userId: string; pinnedChats: string[]; folders: ChatFolder[] };
+export type UserPrefs = {
+  userId: string;
+  pinnedChats: string[];
+  folders: ChatFolder[];
+  assistantModel?: string; // модель Kilin, выбранная в скрытом меню (нет — по умолчанию)
+};
 
 export type PushSubscriptionRecord = {
   userId: string;
