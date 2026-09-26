@@ -28,7 +28,7 @@ npm run lint    # ESLint
   контурный стиль. Новую иконку добавляйте сюда, а не инлайном в компонент.
 - `src/components/illustrations.tsx` — иллюстрации пустых состояний.
 - `bot/bot.mjs` — Telegram-бот поддержки.
-- `skills/` — правила дизайна; их читают при любой работе с интерфейсом.
+- `skills/` — правила дизайна веб-интерфейса; когда какой читать — в `CLAUDE.md`.
 - `.claude/skills/` — скиллы для iOS-разработки (SwiftUI, Liquid Glass,
   Swift 6, CallKit, APNs и др.); каталог и источники — `docs/ios-skills.md`,
   памятка по iOS-коду — `ios-app/CLAUDE.md`.

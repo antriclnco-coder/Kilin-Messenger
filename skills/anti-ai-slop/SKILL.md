@@ -10,9 +10,6 @@ description: >-
 metadata:
   author: b4r7x
   version: 2.0.0
-  references:
-    - references/slop-uiux-patterns.md
-    - references/slop-code-patterns.md
 ---
 
 # Anti-AI-Slop UI/UX — Negative Prompt Skill
@@ -35,9 +32,10 @@ most frequent pattern. **The cure is deliberate, content-specific variation.**
 
 ---
 
-## ⛔ THE INSTANT-DEATH SIGNATURE
-Any **3+ of these together = reads as "AI made this" in under 2 seconds.** Treat
-each as a hard block, not a suggestion.
+## The combined signature
+Any 3+ of these together read as "AI made this" in under two seconds: together
+they are the canonical generated landing page. One of them alone can be a
+deliberate choice for a specific brief; the combination is not.
 
 ```
 purple/indigo gradient  +  Inter everywhere  +  centered hero + dual CTA
@@ -46,8 +44,7 @@ purple/indigo gradient  +  Inter everywhere  +  centered hero + dual CTA
 + gradient/aurora blobs  +  glassmorphism  +  emoji icons  +  left-border cards
 ```
 
-If your output contains this combo, you have generated the canonical AI slop
-landing page. **Stop and regenerate.**
+If a design contains three or more, rework those choices before delivering it.
 
 ---
 
@@ -61,8 +58,7 @@ landing page. **Stop and regenerate.**
 
 ### When reviewing/refactoring UI
 1. Scan against the **Slop Severity Table** — fix all P0/HIGH first.
-2. Use `references/slop-uiux-patterns.md` for the exhaustive tell→fix catalog.
-3. Report findings as: `tell → why-slop → fix → severity`.
+2. Report findings as: `tell → why-slop → fix → severity`.
 
 ---
 
@@ -71,7 +67,7 @@ landing page. **Stop and regenerate.**
 | Axis | Slop default (BANNED) | Required action |
 |------|----------------------|-----------------|
 | **Color** | `indigo-500`/`violet`/`purple` accent, purple→pink/blue→cyan gradient | Pick ONE brand color (NOT purple/indigo). Define 60-30-10 palette. |
-| **Type** | Inter/Geist for everything, gradient headline, `font-extrabold tracking-tighter` | Distinctive display font ≠ Inter. Solid headline. 2–3 weights, modular scale. |
+| **Type** | Inter/Geist for everything, gradient headline, `font-extrabold tracking-tighter` | A typeface chosen for this brief — one family, or two clearly distinct ones. Solid headline. 2–3 weights, modular scale. |
 | **Layout** | Centered everything, `max-w-7xl`, uniform `py-20`, symmetric 3-col grid | Vary container widths, section padding, grid structure. ≥2 asymmetric moments. |
 | **Copy** | "Supercharge/Unlock/Seamless", "Get Started", "Trusted by X+ teams" | Concrete verbs + real numbers + specific CTAs. No buzzwords, no fake proof. |
 | **Motion** | `hover:scale-105`, universal fade-in-up, 500ms, no reduced-motion | ≤200ms, transform/opacity only, `prefers-reduced-motion` mandatory. |
@@ -100,13 +96,13 @@ landing page. **Stop and regenerate.**
 - ✅ **Do instead:** one intentional brand hue, 60-30-10 distribution, flat solid surfaces, functional shadows (`shadow-sm/md`, neutral), body text ≥ `gray-700` (light) / `gray-200` (dark).
 
 ### 🔤 TYPOGRAPHY — never generate
-- ❌ Inter/Geist for both display and body with no second face
+- ❌ Inter/Geist picked by reflex, with no reason tied to the brief
 - ❌ Gradient `bg-clip-text text-transparent` headlines
 - ❌ `text-5xl font-extrabold tracking-tighter` formula on every heading
 - ❌ 5–6 font weights; arbitrary/flat type scale; centered multi-line body text
 - ❌ `tracking-widest uppercase` eyebrow above every section
 - ❌ Playfair Display + Inter "tasteslop" pairing; monospace for non-code "tech vibes"
-- ✅ **Do instead:** distinctive display font (Fraunces, Bricolage Grotesque, Satoshi, Cabinet Grotesk), modular scale (1.25), max 2–3 weights (400/500/700), `leading-tight` headings / `leading-relaxed` body, `max-w-prose` (65ch), left-aligned paragraphs.
+- ✅ **Do instead:** a typeface chosen for this subject (one family is enough; if two, make them clearly distinct), modular scale (1.25), max 2–3 weights (400/500/700), `leading-tight` headings / `leading-relaxed` body, `max-w-prose` (65ch), left-aligned paragraphs.
 
 ### 🃏 CARDS — never generate
 - ❌ Identical 3-column feature grid (icon-in-rounded-square + title + blurb)
@@ -186,7 +182,7 @@ landing page. **Stop and regenerate.**
 **Color & Type**
 - [ ] No `indigo`/`violet`/`purple` accent unless it is the real brand
 - [ ] No gradient text; ≤1 gradient element per section
-- [ ] Display font is NOT Inter/Geist; ≤3 font weights; modular scale
+- [ ] Typeface chosen for this brief, not by default; ≤3 font weights; modular scale
 - [ ] Body text passes 4.5:1 contrast (light + dark)
 
 **Layout & Cards**
@@ -208,7 +204,7 @@ landing page. **Stop and regenerate.**
 
 **Gestalt check**
 - [ ] Could I swap the logo with a competitor and nobody notices? → if yes, FAIL
-- [ ] Does the Instant-Death Signature appear (3+ tells)? → if yes, regenerate
+- [ ] Does the combined signature appear (3+ tells)? → if yes, rework those choices
 - [ ] Would this pass a senior designer in a 2-second glance? → if no, fix
 
 ---
@@ -219,6 +215,3 @@ production-ready — and unmistakably NOT machine-averaged.** Every spacing valu
 color, font, grid, and animation must be defensible with a content-specific
 reason. If you cannot explain *why* a choice was made, it is slop — remove or
 replace it.
-
-> For the exhaustive tell → why → fix → severity catalog across all components,
-> see `references/slop-uiux-patterns.md`.

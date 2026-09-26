@@ -43,7 +43,7 @@
 | `KilinShare/` | «Поделиться → Kilin»: текст, ссылка, фото; отправляет сам, токен — из общей группы Keychain |
 | `Kilin/Stores/MediaStore.swift`, `LocalCache.swift` | медиа с Bearer на диск, кэш/черновики |
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |
-| `Kilin/Features/*` | экраны; самые крупные — `ChatView` (~550 строк), `MessageRow`, `ComposerView` |
+| `Kilin/Features/*` | экраны; самые крупные — `ChatView`, `MessageRow`, `ComposerView` |
 | `Kilin/Design/*` | `AvatarView`, `Glass.swift`, `MarkdownText`, форматтеры |
 | `Kilin/Design/TabIcons.swift` | иконки вкладок, нарисованные кодом (сетка 24×24): контур/заливка и кадры анимации выбора. Системный таб-бар не проигрывает `symbolEffect`, поэтому `MainTabView` меняет кадры сам (60 к/с, по времени). Аватарка «Профиля» — `TabAvatar.popFrames` |
 | `Kilin/Design/Theme.swift` | оформление: светлая/тёмная (`AppearanceMode`), темы чата (`ChatTheme`, готовые — `presets`), `ThemeStore` в окружении (UserDefaults), обои `ChatWallpaper`. Экраны — `Features/Settings/AppearanceView`, `ThemeEditorView`. Акцент — через `.tint` в `RootView`: вместо `Color.accentColor` писать `.tint` или `themes.current.accentColor` |
@@ -109,8 +109,9 @@
 ## Что известно и ещё не сделано
 
 - `SWIFT_VERSION = 5.0` во всех таргетах, хотя ТЗ требует Swift 6 + strict
-  concurrency + default MainActor isolation. `APIClient`, `MediaStore`,
-  `WebRTCClient` помечены `@unchecked Sendable` — при переходе на Swift 6
+  concurrency + default MainActor isolation. `@unchecked Sendable` помечены
+  `APIClient`, `MediaStore`, `WebRTCClient`, `CameraPreviewSession`
+  (`CameraPreview.swift`) и `ResumeOnce` (`Transcriber.swift`) — при переходе на Swift 6
   разобрать по скиллу `swift-concurrency`.
 - Расширения `KilinWidget` и `KilinShare` добавлены в `project.pbxproj`
   вручную (как и NSE, права — `$(KILIN_NSE_ENTITLEMENTS)`). С бесплатным
