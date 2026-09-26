@@ -82,7 +82,17 @@ export type User = {
   gradient: number | null; // индекс готового градиента фона
 };
 
-export type Session = { token: string; userId: string; createdAt: number };
+export type Session = {
+  token: string;
+  userId: string;
+  createdAt: number;
+  // Откуда вошли — для списка «Устройства». Старые сессии без этих полей
+  // заполняются при первом запросе обновлённого приложения.
+  device?: string; // «iPhone 16 Pro»
+  system?: string; // «iOS 26.1»
+  app?: string; // «Kilin 1.4 (52)»
+  ip?: string;
+};
 
 export type Chat = {
   id: string;
@@ -166,6 +176,9 @@ export type PushSubscriptionRecord = {
 // у TestFlight и App Store.
 export type ApnsTokenRecord = {
   userId: string;
+  // Сеанс, с которого зарегистрирован токен: завершили сеанс — токен убираем,
+  // иначе уведомления продолжили бы приходить на отключённое устройство.
+  sessionId?: string;
   token: string;
   kind: "alert" | "voip";
   environment: "sandbox" | "production";

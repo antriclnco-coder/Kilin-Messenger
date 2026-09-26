@@ -1,5 +1,6 @@
 import {
   createSession,
+  sessionInfoFromRequest,
   createUser,
 } from "@/lib/auth";
 import { clientIp, hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
@@ -43,7 +44,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const token = await createSession(user.id);
+  const token = await createSession(user.id, sessionInfoFromRequest(request));
   // `session` — токен для заголовка Authorization: Bearer.
   return Response.json({ ok: true, needsUsername: true, session: token });
 }

@@ -1,5 +1,15 @@
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { loadDb, markSeen, saveDb, transaction, type Db, type User } from "./db";
+import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import {
+  loadDb,
+  markSeen,
+  redisCommand,
+  redisEnabled,
+  saveDb,
+  transaction,
+  type Db,
+  type Session,
+  type User,
+} from "./db";
 import {
   isAvatarColor,
   isAvatarDataUrl,
@@ -8,6 +18,7 @@ import {
   MAX_BIO_LENGTH,
 } from "./palette";
 import { cleanName, MAX_NAME_LENGTH, normalizePhone } from "./phone";
+import { clientIp } from "./rate-limit";
 
 const scrypt = (password: string, salt: string, keylen: number) =>
   new Promise<Buffer>((resolve, reject) =>
@@ -74,10 +85,41 @@ export async function verifyUser(
   return user;
 }
 
-export const createSession = transaction(async function createSession(userId: string): Promise<string> {
+/* ----- Сеансы (устройства) ----- */
+
+// Откуда вошли: заголовки приложения и адрес. Сохраняются в сессии.
+export type SessionInfo = Pick<Session, "device" | "system" | "app" | "ip">;
+
+// Публичный id сеанса — производный от токена: сам токен наружу не отдаём,
+// а хранить отдельный id не нужно (старые сессии получают его сразу).
+export function sessionId(token: string): string {
+  return createHash("sha256").update(token).digest("hex").slice(0, 16);
+}
+
+function headerText(request: Request, name: string): string | undefined {
+  const raw = request.headers.get(name);
+  if (!raw) return undefined;
+  const clean = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 60);
+  return clean || undefined;
+}
+
+export function sessionInfoFromRequest(request: Request): SessionInfo {
+  const ip = clientIp(request);
+  return {
+    device: headerText(request, "x-kilin-device"),
+    system: headerText(request, "x-kilin-system"),
+    app: headerText(request, "x-kilin-app"),
+    ip: ip === "unknown" ? undefined : ip.slice(0, 45),
+  };
+}
+
+export const createSession = transaction(async function createSession(
+  userId: string,
+  info: SessionInfo = {},
+): Promise<string> {
   const db = await loadDb();
   const token = randomBytes(32).toString("hex");
-  db.sessions.push({ token, userId, createdAt: Date.now() });
+  db.sessions.push({ token, userId, createdAt: Date.now(), ...info });
   // Подчищаем истёкшие сессии, чтобы файл не рос бесконечно.
   db.sessions = db.sessions.filter(
     (s) => Date.now() - s.createdAt < SESSION_TTL_MS,
@@ -86,10 +128,147 @@ export const createSession = transaction(async function createSession(userId: st
   return token;
 });
 
+// Токены push, зарегистрированные с этих сеансов, уходят вместе с ними.
+function dropSessions(db: Db, tokens: Set<string>): void {
+  const ids = new Set([...tokens].map(sessionId));
+  db.sessions = db.sessions.filter((s) => !tokens.has(s.token));
+  db.apnsTokens = (db.apnsTokens ?? []).filter((t) => !t.sessionId || !ids.has(t.sessionId));
+}
+
 export const destroySession = transaction(async function destroySession(token: string): Promise<void> {
   const db = await loadDb();
-  db.sessions = db.sessions.filter((s) => s.token !== token);
+  dropSessions(db, new Set([token]));
   await saveDb(db);
+});
+
+// Приложение обновилось или сессия старая, без сведений об устройстве, —
+// дописываем. Пишем только при изменении, то есть редко.
+const updateSessionInfo = transaction(async function updateSessionInfo(
+  token: string,
+  info: SessionInfo,
+): Promise<void> {
+  const db = await loadDb();
+  const session = db.sessions.find((s) => s.token === token);
+  if (!session) return;
+  session.device = info.device ?? session.device;
+  session.system = info.system ?? session.system;
+  session.app = info.app ?? session.app;
+  session.ip = info.ip ?? session.ip;
+  await saveDb(db);
+});
+
+function infoChanged(session: Session, info: SessionInfo): boolean {
+  return (
+    (info.device !== undefined && info.device !== session.device) ||
+    (info.system !== undefined && info.system !== session.system) ||
+    (info.app !== undefined && info.app !== session.app)
+  );
+}
+
+// Последняя активность сеанса — как «был в сети»: мимо базы (Redis или
+// память процесса), с отметкой не чаще раза в минуту на процесс.
+const REDIS_SESSION_SEEN_KEY = "kilin:session-seen";
+const ACTIVITY_THROTTLE_MS = 60 * 1000;
+const activityStore = globalThis as typeof globalThis & {
+  __kilinSessionSeen?: Map<string, number>;
+};
+const sessionSeen: Map<string, number> = (activityStore.__kilinSessionSeen ??= new Map());
+
+async function markSessionActive(id: string): Promise<void> {
+  const now = Date.now();
+  if (now - (sessionSeen.get(id) ?? 0) < ACTIVITY_THROTTLE_MS) return;
+  sessionSeen.set(id, now);
+  if (redisEnabled) {
+    await redisCommand(["HSET", REDIS_SESSION_SEEN_KEY, id, String(now)]).catch(() => {});
+  }
+}
+
+async function sessionActivity(): Promise<Map<string, number>> {
+  const result = new Map(sessionSeen);
+  if (!redisEnabled) return result;
+  try {
+    const raw = await redisCommand(["HGETALL", REDIS_SESSION_SEEN_KEY]);
+    if (Array.isArray(raw)) {
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        const at = Number(raw[i + 1]);
+        const id = String(raw[i]);
+        if (Number.isFinite(at) && at > (result.get(id) ?? 0)) result.set(id, at);
+      }
+    }
+  } catch {
+    // Redis недоступен — хватит отметок этого процесса.
+  }
+  return result;
+}
+
+export type SessionView = {
+  id: string;
+  device: string | null;
+  system: string | null;
+  app: string | null;
+  ip: string | null;
+  createdAt: number;
+  lastActiveAt: number;
+  current: boolean;
+};
+
+// Все действующие сеансы пользователя: текущий первым, остальные — по активности.
+export async function listSessions(userId: string, currentToken: string): Promise<SessionView[]> {
+  const db = await loadDb();
+  const activity = await sessionActivity();
+  const now = Date.now();
+  return db.sessions
+    .filter((s) => s.userId === userId && now - s.createdAt < SESSION_TTL_MS)
+    .map((s) => {
+      const id = sessionId(s.token);
+      return {
+        id,
+        device: s.device ?? null,
+        system: s.system ?? null,
+        app: s.app ?? null,
+        ip: s.ip ?? null,
+        createdAt: s.createdAt,
+        lastActiveAt: Math.max(s.createdAt, activity.get(id) ?? 0),
+        current: s.token === currentToken,
+      };
+    })
+    .sort((a, b) => Number(b.current) - Number(a.current) || b.lastActiveAt - a.lastActiveAt);
+}
+
+// Как в Telegram: только что вошедшее устройство не может выгнать остальные —
+// иначе укравший пароль сразу отключил бы владельца.
+export const FRESH_SESSION_MS = 24 * 60 * 60 * 1000;
+
+export function isFreshSession(session: Session): boolean {
+  return Date.now() - session.createdAt < FRESH_SESSION_MS;
+}
+
+// Завершить один сеанс по id (свой текущий — тоже можно, это выход).
+export const terminateSession = transaction(async function terminateSession(
+  userId: string,
+  id: string,
+): Promise<boolean> {
+  const db = await loadDb();
+  const target = db.sessions.find((s) => s.userId === userId && sessionId(s.token) === id);
+  if (!target) return false;
+  dropSessions(db, new Set([target.token]));
+  await saveDb(db);
+  return true;
+});
+
+// Завершить все сеансы, кроме текущего. Возвращает, сколько завершено.
+export const terminateOtherSessions = transaction(async function terminateOtherSessions(
+  userId: string,
+  currentToken: string,
+): Promise<number> {
+  const db = await loadDb();
+  const others = db.sessions
+    .filter((s) => s.userId === userId && s.token !== currentToken)
+    .map((s) => s.token);
+  if (others.length === 0) return 0;
+  dropSessions(db, new Set(others));
+  await saveDb(db);
+  return others.length;
 });
 
 export async function getUserBySessionToken(
@@ -102,11 +281,35 @@ export async function getUserBySessionToken(
   return db.users.find((u) => u.id === session.userId) ?? null;
 }
 
-// Сессия из запроса: заголовок Authorization: Bearer <токен>.
-export async function getUserFromRequest(request: Request): Promise<User | null> {
+function bearerToken(request: Request): string | null {
   const auth = request.headers.get("authorization");
   if (!auth?.toLowerCase().startsWith("bearer ")) return null;
-  return getUserBySessionToken(auth.slice(7).trim());
+  return auth.slice(7).trim() || null;
+}
+
+// Пользователь и сеанс из запроса: заголовок Authorization: Bearer <токен>.
+// Заодно отмечает активность сеанса и обновляет сведения об устройстве.
+export async function authenticate(
+  request: Request,
+): Promise<{ user: User; session: Session } | null> {
+  const token = bearerToken(request);
+  if (!token) return null;
+  const db = await loadDb();
+  const session = db.sessions.find((s) => s.token === token);
+  if (!session || Date.now() - session.createdAt >= SESSION_TTL_MS) return null;
+  const user = db.users.find((u) => u.id === session.userId);
+  if (!user) return null;
+
+  await markSessionActive(sessionId(token));
+  const info = sessionInfoFromRequest(request);
+  if (infoChanged(session, info)) {
+    void updateSessionInfo(token, info).catch(() => {});
+  }
+  return { user, session };
+}
+
+export async function getUserFromRequest(request: Request): Promise<User | null> {
+  return (await authenticate(request))?.user ?? null;
 }
 
 // «Был в сети» пишется мимо базы: это самая частая отметка (каждый опрос),

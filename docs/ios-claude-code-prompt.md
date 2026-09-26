@@ -124,6 +124,9 @@
 | `POST /api/auth/signup` | `{email, password}` (пароль ≥ 8, почта валидная) | `{ok, needsUsername: true, session}`; 409 — почта занята |
 | `POST /api/auth/signin` | `{email, password}` | `{ok, needsUsername, session}`; 401 — неверно |
 | `POST /api/auth/logout` | — | `{ok}`. **Сервер читает токен только из cookie:** отправь заголовок `Cookie: kilin_session=<token>`, иначе сессия на сервере не удалится |
+| `GET /api/auth/sessions` | — | `{sessions: [{id, device, system, app, ip, createdAt, lastActiveAt, current}], canTerminate}`; текущий сеанс первым. `canTerminate: false` — на этом устройстве вошли меньше суток назад. Сведения об устройстве сервер берёт из заголовков `X-Kilin-Device`, `X-Kilin-System`, `X-Kilin-App` любого запроса |
+| `DELETE /api/auth/sessions` | — | `{ok, count}` — завершить все сеансы, кроме текущего; 403, если текущему меньше суток |
+| `DELETE /api/auth/sessions/<id>` | — | `{ok}`; свой сеанс — всегда (выход), чужой — 403, если текущему меньше суток; 404 — нет такого. Push-токены завершённого сеанса удаляются |
 | `GET /api/auth/username/available?u=<name>` | — | `{available, reason: string\|null}` |
 | `POST /api/auth/username` | `{username, firstName, lastName?, phone?}` — логин `^[a-z0-9_]{3,20}$` (зарезервированы admin, support, moderator, kilin), имя обязательно (≤40), фамилия и номер по желанию. Номер — Россия (+7, 10 цифр), Украина (+380, 9), Беларусь (+375, 9), уникален | `{ok, username}` |
 | `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient}}`; `needsSetup` — нет логина или имени, показать шаг «Как вас зовут» |
