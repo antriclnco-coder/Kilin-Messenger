@@ -17,6 +17,13 @@
 #   GITHUB_TOKEN  токен GitHub с правом чтения репозитория
 #   DOMAIN        домен сервера (по умолчанию srv-43138.msk.sh)
 #   BRANCH        ветка (main)
+#   APNS_KEY, APNS_KEY_ID, APNS_TEAM_ID, APNS_BUNDLE_ID, BOT_TOKEN,
+#   BOT_ADMIN_ID, METERED_TURN_*, CLOUDFLARE_TURN_*
+#                 если заданы — записываются в .env (APNS_KEY можно
+#                 многострочным, как в файле .p8)
+#   UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN
+#                 если заданы и базы на сервере ещё нет — база переносится
+#                 из Upstash (в .env они не пишутся)
 
 set -euo pipefail
 
@@ -120,6 +127,22 @@ EOF
 fi
 chmod 600 "$ENV_FILE"
 envget() { grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
+# Ключи, переданные в окружении, записываются в .env поверх старых.
+for key in APNS_KEY APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_ID BOT_TOKEN BOT_ADMIN_ID \
+           METERED_TURN_DOMAIN METERED_TURN_API_KEY CLOUDFLARE_TURN_KEY_ID CLOUDFLARE_TURN_API_TOKEN; do
+  [ -n "${!key:-}" ] || continue
+  KEY="$key" ENV_FILE="$ENV_FILE" node -e '
+    const fs = require("node:fs");
+    const { KEY, ENV_FILE } = process.env;
+    // Переводы строк (ключ .p8) — в \n: .env построчный.
+    const value = process.env[KEY].trim().replace(/\r?\n/g, "\\n");
+    const lines = fs.readFileSync(ENV_FILE, "utf8").split("\n").filter((l) => !l.startsWith(KEY + "="));
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    lines.push(`${KEY}=${value}`);
+    fs.writeFileSync(ENV_FILE, lines.join("\n") + "\n");
+  '
+  echo "  $key записан в .env"
+done
 TURN_USER=$(envget TURN_USERNAME)
 TURN_PASS=$(envget TURN_CREDENTIAL)
 
@@ -128,6 +151,17 @@ mkdir -p "$APP_DIR/.data"
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 chmod 700 "$APP_DIR/.data"
 sudo -u "$APP_USER" -H bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 npm run build"
+
+if [ -n "${UPSTASH_REDIS_REST_URL:-}" ] && [ -n "${UPSTASH_REDIS_REST_TOKEN:-}" ]; then
+  if [ -f "$APP_DIR/.data/db.json" ]; then
+    echo "База на сервере уже есть — перенос из Upstash пропущен (чтобы не затереть новые данные)"
+  else
+    say "Перенос базы из Upstash"
+    systemctl stop kilin-api 2>/dev/null || true
+    sudo -u "$APP_USER" -H env UPSTASH_REDIS_REST_URL="$UPSTASH_REDIS_REST_URL" UPSTASH_REDIS_REST_TOKEN="$UPSTASH_REDIS_REST_TOKEN" \
+      bash -c "cd '$APP_DIR' && node deploy/import-upstash.mjs"
+  fi
+fi
 
 say "Службы systemd"
 NODE_BIN=$(command -v node)
