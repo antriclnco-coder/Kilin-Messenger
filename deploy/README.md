@@ -11,66 +11,45 @@ Ubuntu 26.04). Веб-версии больше нет — только API дл
 | Копии базы | `/var/backups/kilin`, каждый день в 03:30, 14 последних |
 | Службы | `kilin-api` (Next.js, 127.0.0.1:3000), `kilin-bot`, `caddy` (HTTPS), `coturn` (TURN для звонков) |
 
-## 1. Установка (один раз, ~5 минут)
+## Установка одной командой
 
-1. На GitHub создайте токен только для чтения: Settings → Developer
-   settings → Fine-grained tokens → Generate new token → Repository
-   access: *Only select repositories* → `Kilin-Messenger` → Permissions →
-   **Contents: Read-only**.
-2. Зайдите на сервер: `ssh root@13.143.134.118`.
-3. Выполните (подставьте токен):
-   ```bash
-   curl -fsSL -H "Authorization: Bearer ТОКЕН" \
-     https://raw.githubusercontent.com/antriclnco-coder/Kilin-Messenger/main/deploy/install.sh \
-     | GITHUB_TOKEN=ТОКЕН bash
-   ```
-4. В конце скрипт напишет адрес для приложения, например
-   `https://srv-43138.msk.sh`, и проверит, что он отвечает.
+Зайдите на сервер (`ssh root@13.143.134.118`), подставьте свои значения
+и вставьте всё целиком. Ненужные строки можно удалить — например, без
+APNs сервер работает, только без push.
 
-Если домен `srv-43138.msk.sh` не указывает на сервер, скрипт сам возьмёт
+```bash
+export GITHUB_TOKEN='github_pat_...'          # GitHub → Settings → Developer settings → Fine-grained tokens, Contents: Read-only на Kilin-Messenger
+export APNS_KEY_ID='ABC123DEFG'               # Vercel → Settings → Environment Variables
+export APNS_TEAM_ID='XYZ987TEAM'
+export APNS_BUNDLE_ID='app.kilin.messenger'
+export APNS_KEY='-----BEGIN PRIVATE KEY-----
+...содержимое .p8 как есть, можно в несколько строк...
+-----END PRIVATE KEY-----'
+export BOT_TOKEN='123456:AA...'               # бот поддержки
+export BOT_ADMIN_ID='123456789'
+export UPSTASH_REDIS_REST_URL='https://....upstash.io'   # старая база (у Vercel может называться KV_REST_API_URL)
+export UPSTASH_REDIS_REST_TOKEN='...'                     # (или KV_REST_API_TOKEN)
+curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://raw.githubusercontent.com/antriclnco-coder/Kilin-Messenger/main/deploy/install.sh | bash
+```
+
+Скрипт поставит всё, запишет ключи в `/opt/kilin/.env`, перенесёт базу
+из Upstash (только если на сервере базы ещё нет — повторный запуск её не
+затрёт) и в конце покажет адрес для приложения.
+
+Если домен `srv-43138.msk.sh` не указывает на сервер, скрипт возьмёт
 `13-143-134-118.sslip.io` и скажет об этом — тогда этот адрес надо
 вписать в `ios-app/Config/Kilin.xcconfig`.
 
-## 2. Перенос секретов с Vercel
+Потом:
+- проверьте с телефона, что всё на месте, и удалите проект на Vercel —
+  что напишут на старом сервере после переноса, сюда не попадёт;
+- соберите новую сборку iOS (адрес уже прописан; у кого был введён
+  адрес `*.vercel.app`, приложение само переедет на новый).
 
-Vercel → проект → Settings → Environment Variables. Скопируйте значения
-в `/opt/kilin/.env` (`nano /opt/kilin/.env`):
-
-- `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` — push в iOS;
-  `APNS_KEY` одной строкой, переводы строк заменить на `\n`;
-- `BOT_TOKEN`, `BOT_ADMIN_ID` — бот поддержки;
-- `METERED_*` или `CLOUDFLARE_TURN_*` — если были; иначе звонки пойдут
-  через свой coturn (`TURN_*` уже заполнены скриптом).
-
-**Не переносите** `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` и
-`VAPID_*`: база теперь в файле, Web Push больше нет.
-
-Затем: `bash /opt/kilin/deploy/install.sh` (подхватит бота) или просто
-`systemctl restart kilin-api kilin-bot`.
-
-## 3. Перенос базы из Upstash
-
-Все пользователи, пароли, чаты, сообщения и сессии переезжают как есть —
-приложение на телефонах останется в аккаунте.
-
-```bash
-cd /opt/kilin
-systemctl stop kilin-api
-UPSTASH_REDIS_REST_URL=https://... UPSTASH_REDIS_REST_TOKEN=... \
-  sudo -u kilin -E node deploy/import-upstash.mjs
-systemctl start kilin-api
-```
-
-Делайте это последним шагом: что успеют написать на старом сервере после
-переноса, на новый не попадёт. После проверки проект на Vercel можно
-удалить.
-
-## 4. iOS-приложение
-
-Адрес уже прописан в `ios-app/Config/Kilin.xcconfig`
-(`https://srv-43138.msk.sh`). Кто раньше вручную вводил адрес
-`*.vercel.app` на экране «Сервер», автоматически переедет на новый.
-Соберите и выложите новую сборку.
+Поменять ключи позже: снова выполнить команду выше с нужными `export`
+или поправить `/opt/kilin/.env` и `systemctl restart kilin-api kilin-bot`.
+`UPSTASH_*` и `VAPID_*` в `.env` не кладите: база теперь в файле, Web Push нет.
 
 ## Повседневное
 
