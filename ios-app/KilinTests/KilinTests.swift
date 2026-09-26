@@ -160,29 +160,9 @@ struct HelperTests {
         #expect(Emoji.isJumbo(text) == expected)
     }
 
-    @Test(arguments: [
-        ("kilin.vercel.app", "https://kilin.vercel.app"),
-        ("  https://Kilin.Vercel.app/  ", "https://kilin.vercel.app"),
-        ("HTTPS://kilin.vercel.app/chat?x=1", "https://kilin.vercel.app"),
-        ("http://localhost:3000", "http://localhost:3000"),
-    ])
-    func normalizesServerAddress(input: String, expected: String) {
-        #expect(APIClient.normalizeServerAddress(input)?.absoluteString == expected)
-    }
-
-    @Test(arguments: ["", "   ", "kilin", "https://"])
-    func rejectsBadServerAddress(input: String) {
-        #expect(APIClient.normalizeServerAddress(input) == nil)
-    }
-
-    @Test(arguments: [
-        ("https://messenger-iota-gules.vercel.app", true),
-        ("https://Kilin.Vercel.App", true),
-        ("https://13-143-134-118.sslip.io", false),
-        ("http://localhost:3000", false),
-    ])
-    func retiresVercelAddress(input: String, expected: Bool) {
-        #expect(AppConfig.isRetiredHost(URL(string: input)!) == expected)
+    @Test func serverAddressIsFixedHTTPS() {
+        #expect(AppConfig.serverURL.scheme == "https")
+        #expect(AppConfig.serverURL.host()?.contains("example.com") == false)
     }
 }
 

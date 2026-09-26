@@ -33,7 +33,7 @@ final class ShareModel {
     var failure: String?
     var sentTo: String?
 
-    @ObservationIgnored let signedIn = Keychain.sessionToken != nil && AppConfig.isServerConfigured
+    @ObservationIgnored let signedIn = Keychain.sessionToken != nil
     @ObservationIgnored private let api = APIClient()
     @ObservationIgnored private weak var context: NSExtensionContext?
 

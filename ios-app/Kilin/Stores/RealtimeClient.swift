@@ -54,8 +54,8 @@ final class RealtimeClient {
     }
 
     private func listen() async throws {
-        guard AppConfig.isServerConfigured, Keychain.sessionToken != nil else {
-            throw APIError(kind: .notConfigured, message: "Нет сервера или входа")
+        guard Keychain.sessionToken != nil else {
+            throw APIError(kind: .notConfigured, message: "Нет входа")
         }
         var request = api.authorizedRequest(api.url("/api/events"))
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
