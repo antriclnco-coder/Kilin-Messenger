@@ -100,7 +100,7 @@ struct ReportView: View {
                 Section {
                     TextField("Подробности (необязательно)", text: $details, axis: .vertical)
                         .lineLimit(2...5)
-                    if let username, username != SupportAccount.username {
+                    if let username, username != KilinAssistant.username {
                         Toggle("Заблокировать @\(username)", isOn: $alsoBlock)
                     }
                 } footer: {

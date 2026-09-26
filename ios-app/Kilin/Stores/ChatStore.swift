@@ -31,6 +31,12 @@ final class ChatStore {
     /// Короткое подтверждение («Отправим завтра в 9:00»).
     var notice: String?
 
+    /// Чат с ИИ-ассистентом Kilin: ход его ответа (поток с сервера).
+    let assistant: AssistantStream?
+    var isAssistant: Bool { assistant != nil }
+    /// Сколько символов можно отправить: Kilin — длиннее, людям — как раньше.
+    var maxLength: Int { isAssistant ? KilinAssistant.maxPromptLength : Palette.maxMessageLength }
+
     var replyTo: Message?
     var editing: Message?
     var draft: String {
@@ -64,7 +70,11 @@ final class ChatStore {
         self.chatId = chatId
         self.api = api
         self.myUsername = myUsername
+        assistant = KilinAssistant.isChat(chatId) ? AssistantStream(chatId: chatId, api: api) : nil
         draft = ""
+        assistant?.onSaved = { [weak self] in
+            Task { await self?.refresh() }
+        }
     }
 
     /// Черновик и кэш ленты — один раз, когда чат открыли.
@@ -96,6 +106,7 @@ final class ChatStore {
     /// Пока жив поток событий, лента обновляется по сигналу сервера, а опрос
     /// лишь подстраховывает (раз в 20 с). Без потока — раз в 2 с, как раньше.
     func start() {
+        assistant?.start()
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -126,6 +137,7 @@ final class ChatStore {
     }
 
     func stop() {
+        assistant?.stop()
         pollTask?.cancel()
         pollTask = nil
         listenTask?.cancel()
@@ -144,6 +156,7 @@ final class ChatStore {
                 messages = response.messages
                 LocalCache.save(Array(response.messages.suffix(80)), as: "messages-\(chatId)")
             }
+            assistant?.messagesArrived(Set(messages.map(\.id)))
             if response.typing != typing { typing = response.typing }
             let freshPinned = response.pinned ?? []
             if freshPinned != pinned { pinned = freshPinned }
@@ -184,8 +197,8 @@ final class ChatStore {
             Task { await edit(editing, text: text) }
             return
         }
-        guard text.count <= Palette.maxMessageLength else {
-            error = "Сообщение длиннее \(Palette.maxMessageLength) символов"
+        guard text.count <= maxLength else {
+            error = "Сообщение длиннее \(maxLength) символов"
             return
         }
         draft = ""
@@ -214,9 +227,17 @@ final class ChatStore {
         else { return }
         if let serverId = info["serverId"] as? String {
             stableIds[serverId] = localId
+            let isVoice = pending[index].attachment?.kind == .audio
             pending[index].id = serverId
             pending[index].delivery = .sent
-            Task { await refresh() }
+            Task {
+                await refresh()
+                // Kilin понимает голосовые по расшифровке: делаем её сразу,
+                // сервер ждёт её перед ответом.
+                if isVoice, isAssistant, let voice = messages.first(where: { $0.id == serverId }) {
+                    await transcribe(voice, reportErrors: false)
+                }
+            }
         } else {
             // Сервер не вернул id — найти копию в ленте не по чему: обновляем
             // ленту и убираем черновик, иначе сообщение висело бы дважды.
@@ -251,8 +272,8 @@ final class ChatStore {
     func schedule(at date: Date, attachment: OutgoingAttachment? = nil) async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || attachment != nil else { return }
-        guard text.count <= Palette.maxMessageLength else {
-            error = "Сообщение длиннее \(Palette.maxMessageLength) символов"
+        guard text.count <= maxLength else {
+            error = "Сообщение длиннее \(maxLength) символов"
             return
         }
         let reply = replyTo
@@ -349,7 +370,7 @@ final class ChatStore {
 
     /// Распознаёт голосовое на iPhone и сохраняет текст на сервере —
     /// его увидят все участники, и в веб-версии тоже.
-    func transcribe(_ message: Message) async {
+    func transcribe(_ message: Message, reportErrors: Bool = true) async {
         guard message.attachment?.kind == .audio, !transcribing.contains(message.id) else { return }
         transcribing.insert(message.id)
         defer { transcribing.remove(message.id) }
@@ -361,8 +382,38 @@ final class ChatStore {
             }
             await mutate { try await api.saveTranscript(chatId, message.id, text: text) }
         } catch {
+            if reportErrors { self.error = error.localizedDescription }
+        }
+    }
+
+    // MARK: Kilin
+
+    /// Остановить ответ: уже написанное останется в чате.
+    func stopAssistant() async {
+        do {
+            try await api.stopAssistant(chatId)
+        } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Ответить заново: последний ответ Kilin заменится новым.
+    func regenerateAssistant() async {
+        assistant?.dismissFailure()
+        if let last = messages.last, !last.isOwn, KilinAssistant.isKilin(last.sender) {
+            let lastId = last.id
+            withAnimation(.snappy) { messages.removeAll { $0.id == lastId } }
+        }
+        await mutate { try await api.regenerateAssistant(chatId) }
+    }
+
+    /// Очистить переписку: Kilin забудет разговор.
+    func clearAssistant() async {
+        withAnimation(.snappy) {
+            messages = []
+            pinned = []
+        }
+        await mutate { try await api.clearAssistant(chatId) }
     }
 
     // MARK: Действия с сообщениями

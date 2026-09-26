@@ -6,13 +6,13 @@ struct ContactRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: contact.displayName, style: contact.style, size: 42, online: contact.online)
+            AvatarView(name: contact.displayName, style: contact.style, size: 42, online: contact.online && !KilinAssistant.isKilin(contact.username), assistant: KilinAssistant.isKilin(contact.username))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(contact.displayName)
                         .font(.body.weight(.medium))
                         .lineLimit(1)
-                    if contact.username == SupportAccount.username { VerifiedBadge() }
+                    if contact.username == KilinAssistant.username { VerifiedBadge() }
                 }
                 Text(subtitle)
                     .font(.caption)
@@ -27,6 +27,7 @@ struct ContactRow: View {
     }
 
     private var subtitle: String {
+        if KilinAssistant.isKilin(contact.username) { return "ИИ-ассистент" }
         let handle = contact.phone.map(PhoneCountry.display) ?? "@\(contact.username)"
         return contact.online ? "\(handle) · в сети" : handle
     }

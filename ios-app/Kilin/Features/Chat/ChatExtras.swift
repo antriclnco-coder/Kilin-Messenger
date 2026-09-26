@@ -94,7 +94,7 @@ struct ChatSearchSheet: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
-                                Text(hit.isOwn ? "Вы" : (hit.sender == SupportAccount.username ? SupportAccount.displayName : hit.sender))
+                                Text(hit.isOwn ? "Вы" : (hit.sender == KilinAssistant.username ? KilinAssistant.displayName : hit.sender))
                                     .font(.caption.weight(.semibold))
                                 Spacer()
                                 Text(Formatters.listStamp(hit.date))

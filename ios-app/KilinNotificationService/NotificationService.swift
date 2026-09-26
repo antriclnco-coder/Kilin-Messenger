@@ -33,6 +33,10 @@ final class NotificationService: UNNotificationServiceExtension {
         let chat = cachedChats()?.first { $0.id == chatId }
 
         let senderImage: INImage? = {
+            // Kilin рисуется кодом — картинки аватара на сервере у него нет.
+            if KilinAssistant.isKilin(senderName), let data = KilinAssistant.avatarPNG() {
+                return INImage(imageData: data)
+            }
             // В личном чате аватар чата — это аватар собеседника.
             if let chat, chat.kind == .dm, let dataURL = chat.avatar, let data = DataURL.decode(dataURL) {
                 return INImage(imageData: data)
@@ -43,7 +47,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let sender = INPerson(
             personHandle: INPersonHandle(value: senderName, type: .unknown),
             nameComponents: nil,
-            displayName: senderName == SupportAccount.username ? SupportAccount.displayName : senderName,
+            displayName: senderName == KilinAssistant.username ? KilinAssistant.displayName : senderName,
             image: senderImage,
             contactIdentifier: nil,
             customIdentifier: senderName

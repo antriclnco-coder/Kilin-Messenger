@@ -362,7 +362,7 @@ struct ChatRow: View {
                         Text(chat.displayName)
                             .font(.body.weight(.semibold))
                             .lineLimit(1)
-                        if chat.isSupport { VerifiedBadge() }
+                        if chat.isAssistant { VerifiedBadge() }
                         if chat.stranger { StrangerTag() }
                         if chat.muted {
                             Image(systemName: "bell.slash.fill")
@@ -437,7 +437,10 @@ struct ChatRow: View {
                 ? Text("Вы: ").foregroundStyle(.primary.opacity(0.75))
                 : Text("")
             let icon = last.attachment.map { Text("\(Image(systemName: $0.symbol)) ") } ?? Text("")
-            let summary = last.text.isEmpty ? (last.attachment?.label ?? "") : last.text
+            // Ответы Kilin — в Markdown: в превью без звёздочек и решёток.
+            let summary = last.text.isEmpty
+                ? (last.attachment?.label ?? "")
+                : (chat.isAssistant ? MarkdownText.plain(String(last.text.prefix(600))) : last.text)
             Text("\(author)\(icon)\(summary)")
         } else if chat.isSaved {
             Text("Заметки и пересланное — только для вас")

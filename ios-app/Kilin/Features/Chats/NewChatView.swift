@@ -105,13 +105,13 @@ struct UserRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: user.displayName, style: user.style, size: 42, online: user.online)
+            AvatarView(name: user.displayName, style: user.style, size: 42, online: user.online && !KilinAssistant.isKilin(user.username), assistant: KilinAssistant.isKilin(user.username))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(user.displayName).font(.body.weight(.medium))
-                    if user.username == SupportAccount.username { VerifiedBadge() }
+                    if user.username == KilinAssistant.username { VerifiedBadge() }
                 }
-                Text("@\(user.username)")
+                Text(KilinAssistant.isKilin(user.username) ? "ИИ-ассистент" : "@\(user.username)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -164,7 +164,7 @@ struct CreateGroupView: View {
                                     selected.removeAll { $0.username == user.username }
                                 } label: {
                                     VStack(spacing: 4) {
-                                        AvatarView(name: user.displayName, style: user.style, size: 44)
+                                        AvatarView(name: user.displayName, style: user.style, size: 44, assistant: KilinAssistant.isKilin(user.username))
                                         Text(user.displayName).font(.caption2).lineLimit(1)
                                     }
                                     .frame(width: 60)

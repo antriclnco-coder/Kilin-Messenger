@@ -8,7 +8,8 @@ import {
   isAvatarGradientIndex,
 } from "./palette";
 import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
-import { SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
+import { ASSISTANT_PROFILE, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
+import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
 import { fullName } from "./phone";
 import {
@@ -159,30 +160,33 @@ function otherMembers(chat: Chat, userId: string): string[] {
   return chat.members.filter((id) => id !== userId);
 }
 
-// Аккаунт поддержки: обычный пользователь со служебным id, без пароля.
-// Создаём лениво — при первом списке чатов любого пользователя,
-// и сразу заводим им личный чат. Возвращает true, если что-то создали.
+// Аккаунт Kilin (бывшая «Поддержка»): обычный пользователь со служебным id,
+// без пароля. Создаём лениво — при первом списке чатов любого пользователя,
+// и сразу заводим им личный чат. Старый профиль «Поддержки» приводим к
+// профилю Kilin. Возвращает true, если что-то поменяли.
 function ensureSupport(db: Db, userId: string): boolean {
   let changed = false;
-  if (!db.users.some((u) => u.id === SUPPORT_USER_ID)) {
-    db.users.push({
+  let assistant = db.users.find((u) => u.id === SUPPORT_USER_ID);
+  if (!assistant) {
+    assistant = {
       id: SUPPORT_USER_ID,
       email: "support@kilin.local",
       passwordHash: "",
       salt: "",
       username: SUPPORT_USERNAME,
-      firstName: "",
-      lastName: "",
       phone: null,
       createdAt: Date.now(),
       lastSeenAt: Date.now(),
-      bio: "Официальный аккаунт Kilin. Напишите вопрос — ответим здесь.",
-      avatar: null,
-      emoji: "🛟",
-      color: "#2563eb",
-      gradient: null,
-    });
+      ...ASSISTANT_PROFILE,
+    };
+    db.users.push(assistant);
     changed = true;
+  }
+  for (const key of Object.keys(ASSISTANT_PROFILE) as (keyof typeof ASSISTANT_PROFILE)[]) {
+    if (assistant[key] !== ASSISTANT_PROFILE[key]) {
+      (assistant as Record<string, unknown>)[key] = ASSISTANT_PROFILE[key];
+      changed = true;
+    }
   }
   if (userId !== SUPPORT_USER_ID) {
     const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
@@ -207,7 +211,7 @@ export const listChats = transaction(async function listChats(
   userId: string,
 ): Promise<{ chats: ChatSummary[]; folders: FolderView[] }> {
   const db = await loadDb();
-  // У каждого есть закреплённый чат с поддержкой. До карт имён: иначе при
+  // У каждого есть закреплённый чат с Kilin. До карт имён: иначе при
   // первом заходе только что созданная поддержка звалась «Пользователь».
   const addedSupport = ensureSupport(db, userId);
   const addedSaved = ensureSaved(db, userId);
@@ -307,7 +311,7 @@ export const listChats = transaction(async function listChats(
       kind: isGroup ? "group" : "dm",
       name: isGroup ? chat.title ?? "Группа" : usernameById.get(others[0] ?? "") ?? "Пользователь",
       fullName: companion ? fullName(companion.firstName, companion.lastName) || null : null,
-      // Поддержка всегда «в сети».
+      // Kilin всегда «в сети».
       online: companion
         ? companion.id === SUPPORT_USER_ID ||
           now - companion.lastSeenAt < ONLINE_WINDOW_MS
@@ -490,7 +494,8 @@ export const sendMessage = transaction(async function sendMessage(
       // Не первое фото альбома: push уже ушёл с первым.
       albumFollowUp: boolean;
       groupTitle: string | null;
-      supportChat: boolean;
+      // Написали Kilin — пора отвечать.
+      assistantChat: boolean;
       recipients: { id: string; username: string | null; muted: boolean }[];
     }
   | { ok: true; kind: "scheduled"; scheduledId: string; sendAt: number }
@@ -498,8 +503,8 @@ export const sendMessage = transaction(async function sendMessage(
 > {
   const trimmed = text.trim();
   if (!trimmed && !attachment) return { ok: false, reason: "Пустое сообщение" };
-  if (trimmed.length > MAX_MESSAGE_LENGTH) {
-    return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
+  if (trimmed.length > MAX_ASSISTANT_PROMPT_LENGTH) {
+    return { ok: false, reason: `Не длиннее ${MAX_ASSISTANT_PROMPT_LENGTH} символов` };
   }
 
   const checked = validateAttachment(attachment);
@@ -510,6 +515,11 @@ export const sendMessage = transaction(async function sendMessage(
   const chat = db.chats.find((c) => c.id === chatId);
   if (!chat || !chat.members.includes(senderId)) {
     return { ok: false, reason: "Чат не найден" };
+  }
+  // Длинные тексты — только для Kilin: людям лимит прежний.
+  const assistantChat = chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID;
+  if (!assistantChat && trimmed.length > MAX_MESSAGE_LENGTH) {
+    return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
   }
 
   // Личка с заблокированным: ни туда, ни обратно.
@@ -566,7 +576,7 @@ export const sendMessage = transaction(async function sendMessage(
         duplicate: true,
         albumFollowUp: false,
         groupTitle: null,
-        supportChat: false,
+        assistantChat: false,
         recipients: [],
       };
     }
@@ -598,8 +608,7 @@ export const sendMessage = transaction(async function sendMessage(
     duplicate: false,
     albumFollowUp,
     groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
-    // Пользователь написал в поддержку — админа надо уведомить в телеграме.
-    supportChat: chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID,
+    assistantChat,
     // Остальные участники — им уходим в push. muted — персональный мьют чата.
     recipients: recipientsOf(db, chat, senderId),
   };
@@ -614,14 +623,15 @@ export const editMessage = transaction(async function editMessage(
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, reason: "Текст не может быть пустым" };
-  if (trimmed.length > MAX_MESSAGE_LENGTH) {
-    return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
-  }
 
   const db = await loadDb();
   const chat = db.chats.find((c) => c.id === chatId);
   if (!chat || !chat.members.includes(userId)) {
     return { ok: false, reason: "Чат не найден" };
+  }
+  const limit = chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) ? MAX_ASSISTANT_PROMPT_LENGTH : MAX_MESSAGE_LENGTH;
+  if (trimmed.length > limit) {
+    return { ok: false, reason: `Не длиннее ${limit} символов` };
   }
   const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
   if (!message) return { ok: false, reason: "Сообщение не найдено" };
@@ -647,7 +657,10 @@ export const deleteMessage = transaction(async function deleteMessage(
   const index = db.messages.findIndex((m) => m.id === messageId && m.chatId === chatId);
   if (index < 0) return { ok: false, reason: "Сообщение не найдено" };
   const target = db.messages[index];
-  if (target.senderId !== userId) {
+  // В чате с Kilin можно убрать и его ответ.
+  const ownOrAssistant =
+    target.senderId === userId || (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID));
+  if (!ownOrAssistant) {
     return { ok: false, reason: "Можно удалять только свои" };
   }
 
@@ -659,7 +672,7 @@ export const deleteMessage = transaction(async function deleteMessage(
           m.id === messageId ||
           (target.albumId !== undefined &&
             m.chatId === chatId &&
-            m.senderId === userId &&
+            m.senderId === target.senderId &&
             m.albumId === target.albumId),
       )
       .map((m) => m.id),

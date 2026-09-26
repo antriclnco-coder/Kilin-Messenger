@@ -112,16 +112,30 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var isSupport: Bool { kind == .dm && name == SupportAccount.username }
+    /// Чат с ИИ-ассистентом Kilin.
+    var isAssistant: Bool { kind == .dm && name == KilinAssistant.username }
     var isSaved: Bool { kind == .saved }
-    var displayName: String { isSupport ? SupportAccount.displayName : fullName ?? name }
+    var displayName: String { isAssistant ? KilinAssistant.displayName : fullName ?? name }
     /// Личный чат с настоящим человеком: можно позвонить, открыть профиль.
-    var isPersonal: Bool { kind == .dm && !isSupport }
+    var isPersonal: Bool { kind == .dm && !isAssistant }
 }
 
-enum SupportAccount {
+/// ИИ-ассистент Kilin — бывший аккаунт «Поддержка». Логин `support`
+/// остался прежним: так у всех сохранились чаты, а сервер узнаёт ассистента.
+enum KilinAssistant {
     static let username = "support"
-    static let displayName = "Поддержка"
+    static let displayName = "Kilin"
+    /// Kilin можно писать длиннее, чем людям (`Palette.maxMessageLength`).
+    static let maxPromptLength = 4000
+
+    /// Чат с Kilin: `dm:<id пользователя>:support` (id в чате отсортированы).
+    static func isChat(_ chatId: String) -> Bool {
+        chatId.hasPrefix("dm:") && chatId.split(separator: ":").dropFirst().contains { $0 == username }
+    }
+
+    static func isKilin(_ username: String?) -> Bool {
+        username == Self.username
+    }
 }
 
 struct ReactionSummary: Codable, Hashable {
@@ -242,7 +256,7 @@ struct ChatMember: Codable, Identifiable, Hashable {
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
     var displayName: String {
         guard let username else { return fullName ?? "Пользователь" }
-        return username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username
+        return username == KilinAssistant.username ? KilinAssistant.displayName : fullName ?? username
     }
 }
 
@@ -339,7 +353,7 @@ struct PublicProfile: Codable, Hashable {
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username }
+    var displayName: String { username == KilinAssistant.username ? KilinAssistant.displayName : fullName ?? username }
 }
 
 /// Человек из «Контактов».
@@ -357,7 +371,7 @@ struct Contact: Codable, Identifiable, Hashable {
 
     var id: String { username }
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username }
+    var displayName: String { username == KilinAssistant.username ? KilinAssistant.displayName : fullName ?? username }
 }
 
 struct UserSearchResult: Codable, Identifiable, Hashable {
@@ -371,7 +385,7 @@ struct UserSearchResult: Codable, Identifiable, Hashable {
 
     var id: String { username }
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var displayName: String { username == SupportAccount.username ? SupportAccount.displayName : fullName ?? username }
+    var displayName: String { username == KilinAssistant.username ? KilinAssistant.displayName : fullName ?? username }
 }
 
 // MARK: - Звонки

@@ -7,13 +7,21 @@ struct AvatarView: View {
     var size: CGFloat = 44
     var online: Bool = false
     var verified: Bool = false
+    /// ИИ-ассистент Kilin: свой рисованный аватар вместо фото и эмодзи.
+    var assistant: Bool = false
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            content
-                .frame(width: size, height: size)
-                .clipShape(Circle())
-                .accessibilityHidden(true)
+            Group {
+                if assistant {
+                    KilinAvatarFace(size: size)
+                } else {
+                    content
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .accessibilityHidden(true)
 
             if online {
                 Circle()
@@ -67,7 +75,28 @@ struct AvatarView: View {
     }
 }
 
-/// Значок подтверждённого аккаунта (Поддержка).
+/// Аватар Kilin: градиент иконки приложения и «искры».
+struct KilinAvatarFace: View {
+    var size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle().fill(
+                LinearGradient(
+                    colors: [Color(uiColor: KilinAssistant.avatarColors.top), Color(uiColor: KilinAssistant.avatarColors.bottom)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            Image(systemName: "sparkles")
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Галочка подтверждённого аккаунта у имени Kilin.
 struct VerifiedBadge: View {
     var body: some View {
         Image(systemName: "checkmark.seal.fill")
@@ -78,7 +107,7 @@ struct VerifiedBadge: View {
     }
 }
 
-/// Аватар чата по его сводке (с учётом «Избранного» и «Поддержки»).
+/// Аватар чата по его сводке (с учётом «Избранного» и Kilin).
 struct ChatAvatar: View {
     var chat: ChatSummary
     var size: CGFloat = 52
@@ -95,7 +124,8 @@ struct ChatAvatar: View {
                 name: chat.displayName,
                 style: chat.style,
                 size: size,
-                online: chat.kind == .dm && chat.online && !chat.isSupport
+                online: chat.kind == .dm && chat.online && !chat.isAssistant,
+                assistant: chat.isAssistant
             )
         }
     }

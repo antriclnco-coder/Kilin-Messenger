@@ -1,11 +1,11 @@
 import type { Attachment } from "./db";
 import { pushToUser } from "./push";
-import { sendToAdmin } from "./telegram";
 
 /*
   Что делать после появления нового сообщения: push получателям (кроме тех,
-  кто выключил уведомления чата) и пересылка админу, если написали в поддержку.
-  Зовут и отправка сообщения, и доставка отложенных.
+  кто выключил уведомления чата). Зовут и отправка сообщения, и доставка
+  отложенных. Сообщения в чат с Kilin никуда не пересылаются — на них
+  отвечает нейросеть (см. assistant.ts), разговор остаётся приватным.
 */
 
 export type NewMessageAnnouncement = {
@@ -16,7 +16,8 @@ export type NewMessageAnnouncement = {
   text: string;
   attachment: Pick<Attachment, "kind" | "name"> | null;
   groupTitle: string | null;
-  supportChat: boolean;
+  // Сообщение пользователя в чат с Kilin: push самому Kilin не нужен.
+  assistantChat: boolean;
   recipients: { id: string; username: string | null; muted: boolean }[];
 };
 
@@ -28,10 +29,11 @@ function attachmentPreview(kind: Attachment["kind"] | undefined): string {
 }
 
 export async function announceMessage(message: NewMessageAnnouncement): Promise<void> {
+  if (message.assistantChat) return;
   const preview = attachmentPreview(message.attachment?.kind) || message.text.trim() || "(пусто)";
   const title = message.senderUsername ? `@${message.senderUsername}` : "Новое сообщение";
 
-  const pushes = Promise.all(
+  await Promise.all(
     message.recipients
       .filter((recipient) => !recipient.muted)
       .map((recipient) =>
@@ -48,21 +50,4 @@ export async function announceMessage(message: NewMessageAnnouncement): Promise<
   ).catch(() => {
     // Push не критичен: сообщение уже сохранено.
   });
-
-  const support = message.supportChat
-    ? sendToAdmin(
-        [
-          "💬 Сообщение в поддержку Kilin",
-          `От: @${message.senderUsername ?? message.senderId}`,
-          message.attachment?.name ? `(вложение: ${message.attachment.name})` : null,
-          "",
-          [message.text.trim(), attachmentPreview(message.attachment?.kind)].filter(Boolean).join("\n") ||
-            "(пусто)",
-        ]
-          .filter((line) => line !== null)
-          .join("\n"),
-      ).catch(() => undefined)
-    : Promise.resolve();
-
-  await Promise.all([pushes, support]);
 }

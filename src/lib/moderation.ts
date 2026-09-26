@@ -49,7 +49,7 @@ export const setBlocked = transaction(async function setBlocked(
   const target = db.users.find((u) => u.username === normalized);
   if (!target) return { ok: false, reason: "Пользователь не найден" };
   if (target.id === userId) return { ok: false, reason: "Нельзя заблокировать себя" };
-  if (target.id === SUPPORT_USER_ID) return { ok: false, reason: "Поддержку заблокировать нельзя" };
+  if (target.id === SUPPORT_USER_ID) return { ok: false, reason: "Kilin заблокировать нельзя" };
 
   const rest = (db.blocks ?? []).filter((r) => !(r.userId === userId && r.blockedId === target.id));
   db.blocks = blocked ? [...rest, { userId, blockedId: target.id, createdAt: Date.now() }] : rest;

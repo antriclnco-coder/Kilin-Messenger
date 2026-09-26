@@ -23,7 +23,7 @@ struct ProfileView: View {
         app.chatList.chats.first { $0.kind == .dm && $0.name == username }
     }
     private var isBlocked: Bool { app.blocked.contains(username) }
-    private var isSupport: Bool { username == SupportAccount.username }
+    private var isAssistant: Bool { username == KilinAssistant.username }
     private var style: AvatarStyle { profile?.style ?? .empty }
     private var profileLink: URL {
         AppConfig.serverURL.appending(path: "profile").appending(path: username)
@@ -85,7 +85,8 @@ struct ProfileView: View {
                 name: profile?.displayName ?? username,
                 style: style,
                 size: 104,
-                online: profile?.online == true && !isSupport
+                online: profile?.online == true && !isAssistant,
+                assistant: isAssistant
             )
             .padding(.bottom, 8)
 
@@ -96,15 +97,15 @@ struct ProfileView: View {
                 if let emoji = profile?.emoji, profile?.avatar != nil {
                     Text(emoji).font(.title3)
                 }
-                if isSupport { VerifiedBadge() }
+                if isAssistant { VerifiedBadge() }
             }
 
-            if let profile, !isSupport {
+            if let profile, !isAssistant {
                 Text(Formatters.presence(online: profile.online, lastSeenAt: profile.lastSeenAt))
                     .font(.subheadline)
                     .foregroundStyle(profile.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            } else if isSupport {
-                Text("официальный аккаунт")
+            } else if isAssistant {
+                Text("ИИ-ассистент")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -144,7 +145,7 @@ struct ProfileView: View {
                 actionButton("Написать", systemImage: "bubble.left.fill") {
                     Task { await app.startChat(with: username) }
                 }
-                if !isSupport && !isBlocked {
+                if !isAssistant && !isBlocked {
                     actionButton("Позвонить", systemImage: "phone.fill") { call() }
                 }
                 if let dmChat {
@@ -152,13 +153,15 @@ struct ProfileView: View {
                         Task { await app.chatList.setMuted(dmChat.id, !dmChat.muted) }
                     }
                 }
-                ShareLink(item: profileLink) {
-                    actionLabel("Поделиться профилем", systemImage: "square.and.arrow.up")
+                if !isAssistant {
+                    ShareLink(item: profileLink) {
+                        actionLabel("Поделиться профилем", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
 
-                if !isSupport {
+                if !isAssistant {
                     Menu {
                         if let profile {
                             Button(
@@ -261,27 +264,34 @@ struct ProfileView: View {
                 }
                 Divider().padding(.leading, 16)
             }
-            infoRow("имя пользователя") {
-                HStack {
-                    Text("@\(username)").foregroundStyle(.tint)
-                    Spacer()
-                    Button("QR-код профиля", systemImage: "qrcode") { showingQR = true }
-                        .labelStyle(.iconOnly)
-                        .font(.title3)
-                        .foregroundStyle(.tint)
+            if isAssistant {
+                // Логин у Kilin служебный (support) — показывать его незачем.
+                infoRow("что умеет") {
+                    Text("Отвечает на вопросы, помогает с текстами, учёбой и кодом, понимает фото и голосовые, подскажет, как пользоваться Kilin. Нейросеть может ошибаться — проверяйте важное.")
                 }
-            }
-            .contextMenu {
-                Button("Скопировать", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = "@\(username)"
+            } else {
+                infoRow("имя пользователя") {
+                    HStack {
+                        Text("@\(username)").foregroundStyle(.tint)
+                        Spacer()
+                        Button("QR-код профиля", systemImage: "qrcode") { showingQR = true }
+                            .labelStyle(.iconOnly)
+                            .font(.title3)
+                            .foregroundStyle(.tint)
+                    }
+                }
+                .contextMenu {
+                    Button("Скопировать", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = "@\(username)"
+                    }
                 }
             }
 
-            if let bio = profile?.bio, !bio.isEmpty {
+            if let bio = profile?.bio, !bio.isEmpty, !isAssistant {
                 Divider().padding(.leading, 16)
                 infoRow("о себе") { Text(bio) }
             }
-            if let since = profile?.memberSince {
+            if let since = profile?.memberSince, !isAssistant {
                 Divider().padding(.leading, 16)
                 infoRow("в Kilin") {
                     Text(Formatters.memberSince(since).replacingOccurrences(of: "в Kilin ", with: ""))
