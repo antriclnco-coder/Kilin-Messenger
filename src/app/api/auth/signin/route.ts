@@ -14,8 +14,9 @@ export async function POST(request: Request) {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
 
-  const email = (body.email ?? "").trim();
-  const password = body.password ?? "";
+  // Открытый маршрут: поле не той формы — это «неверные данные», а не падение сервера.
+  const email = typeof body.email === "string" ? body.email.trim() : "";
+  const password = typeof body.password === "string" ? body.password : "";
 
   // Перебор паролей: 10 попыток на почту и 30 на адрес за 15 минут.
   const window = 15 * 60;
@@ -27,7 +28,8 @@ export async function POST(request: Request) {
     if (!verdict.ok) return tooManyAttempts(verdict.retryAfter);
   }
 
-  const user = await verifyUser(email, password);
+  // Сверхдлинный «пароль» заведомо неверный — не гоняем его через scrypt.
+  const user = password.length <= 1024 ? await verifyUser(email, password) : null;
   if (!user) {
     return Response.json(
       { error: "Неверная почта или пароль" },

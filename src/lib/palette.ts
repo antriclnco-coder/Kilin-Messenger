@@ -42,8 +42,14 @@ export function isAvatarColor(color: string): boolean {
   return (AVATAR_COLORS as readonly string[]).includes(color);
 }
 
+// SVG — это документ со скриптами, а не просто картинка: iOS его всё равно
+// не показывает, а открытый в браузере он мог бы выполнить чужой код.
+export function isScriptableImage(dataUrl: string): boolean {
+  return /^data:image\/svg/i.test(dataUrl);
+}
+
 export function isAvatarDataUrl(avatar: string): boolean {
-  return avatar.startsWith("data:image/") && avatar.length <= MAX_AVATAR_BYTES;
+  return avatar.startsWith("data:image/") && !isScriptableImage(avatar) && avatar.length <= MAX_AVATAR_BYTES;
 }
 
 // Один графемный эмодзи (флаги/кожа состоят из нескольких кодпоинтов).

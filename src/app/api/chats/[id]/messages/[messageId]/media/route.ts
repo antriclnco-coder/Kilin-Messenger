@@ -26,6 +26,10 @@ export async function GET(request: Request, ctx: Ctx) {
     // Вложение сообщения не меняется (правка трогает только текст), а
     // удалённое просто перестаёт отдаваться — кэшируем навсегда.
     "Cache-Control": "private, max-age=31536000, immutable",
+    // Содержимое прислал пользователь: не угадывать тип и ничего не исполнять,
+    // даже если файл откроют в браузере.
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
   };
 
   // Safari играет видео и аудио только с поддержкой Range: сначала просит

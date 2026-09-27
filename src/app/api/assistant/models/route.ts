@@ -54,6 +54,22 @@ export async function POST(request: Request) {
   if (model !== null && (!model || model.length > 200)) {
     return Response.json({ error: "Некорректная модель" }, { status: 400 });
   }
+  // Только модель из списка API: произвольная строка сломала бы ответы Kilin
+  // (или включила бы модель, которую никто не выбирал).
+  if (model !== null) {
+    const config = llmConfig();
+    if (!config) return Response.json({ error: "На сервере нет ключа KILIN_AI_API_KEY" }, { status: 503 });
+    let models: string[];
+    try {
+      models = await listModels(config);
+    } catch (error) {
+      const message = error instanceof LlmError ? error.message : "Не удалось получить список моделей";
+      return Response.json({ error: message }, { status: 502 });
+    }
+    if (!models.includes(model)) {
+      return Response.json({ error: "Такой модели нет в списке нейросети" }, { status: 400 });
+    }
+  }
   await setModel(user.id, model);
   return Response.json({ ok: true });
 }

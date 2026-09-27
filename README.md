@@ -15,14 +15,23 @@
 npm run dev     # сервер API локально, http://localhost:3000
 npm run build   # сборка
 npm run lint    # ESLint
+npm run typecheck  # TypeScript
+npm run smoke   # смоук-тест API против запущенного локального сервера
+
+bash .claude/skills/kilin-server-check/scripts/check.sh  # всё сразу на временном сервере
 ```
 
-Тестов сервера пока нет; тесты iOS — `ios-app/KilinTests`.
+Смоук-тест (`scripts/smoke-api.mjs`) регистрирует временных пользователей,
+проверяет вход, чаты, доступ, блокировки, вложения, звонки и push-токены и
+удаляет пользователей за собой; по умолчанию работает только с localhost.
+Тесты iOS — `ios-app/KilinTests`. Те же проверки сервера и синтаксиса Swift
+идут в GitHub Actions на каждый pull request (`.github/workflows/checks.yml`).
 
 ## Где что лежит
 
 - `src/app/api/*` — API: вход, чаты, сообщения, звонки, push, бот.
   Авторизация — заголовок `Authorization: Bearer <session>` из ответа входа.
+  Справочник по всем маршрутам — `docs/api.md`.
 - `src/app/api/health` — проверка, что сервер жив.
 - `src/app/profile/[username]` — ссылка на профиль: открывает приложение
   (`kilin://profile/<username>`).
@@ -36,14 +45,17 @@ npm run lint    # ESLint
 - `src/lib/moderation.ts` — блокировки и жалобы (`/api/block`, `/api/report`).
 - `src/lib/chat-extras.ts` — отложенные и закреплённые сообщения, поиск по
   чату, расшифровки голосовых, закреплённые чаты и папки.
-- `src/lib/rate-limit.ts` — ограничение попыток входа и регистрации.
+- `src/lib/assistant*.ts` — ИИ-ассистент Kilin (чат с `support`).
+- `src/lib/rate-limit.ts` — ограничение попыток входа, регистрации и вопросов Kilin.
 - `src/lib/turn.ts` — TURN для звонков (на сервере — свой coturn).
 - `src/app/api/events/route.ts` — поток мгновенных обновлений (SSE).
 - `src/instrumentation.ts` — фоновая доставка отложенных сообщений.
 - `bot/bot.mjs` — Telegram-бот поддержки.
 - `deploy/` — установка на сервер, обновление, копии базы, перенос из Upstash.
-- `.claude/skills/` — скиллы для iOS-разработки; каталог — `docs/ios-skills.md`,
-  памятка по iOS-коду — `ios-app/CLAUDE.md`.
+- `.claude/skills/` — скиллы Claude Code: проектные (`kilin-*`,
+  `swift-syntax-check`) и для iOS; каталог — `docs/ios-skills.md`,
+  памятки — `CLAUDE.md` и `ios-app/CLAUDE.md`.
+- `docs/audit-2026-09.md` — аудит проекта: что исправлено и что осталось.
 
 ## Переменные окружения (`/opt/kilin/.env`)
 

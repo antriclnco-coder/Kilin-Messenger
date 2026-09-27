@@ -118,9 +118,13 @@ final class CallManager: NSObject {
               let call = poll.call, !call.isCaller, call.status == .ringing,
               knownCallIds[call.id] == nil, phase == .idle
         else { return }
-        let (name, style) = nameResolver?(call.chatId) ?? ("Kilin", .empty)
+        // Не «Kilin»: так зовут ИИ-ассистента, и казалось бы, что звонит он.
+        let (name, style) = nameResolver?(call.chatId) ?? (Self.unknownCaller, .empty)
         reportIncoming(chatId: call.chatId, callId: call.id, name: name, style: style, completion: nil)
     }
+
+    /// Имя, когда собеседника нет в списке чатов и сервер его не прислал.
+    private static let unknownCaller = "Входящий звонок"
 
     // MARK: Входящий по VoIP-push
 
@@ -128,7 +132,7 @@ final class CallManager: NSObject {
     func handleVoIPPush(_ payload: [AnyHashable: Any], completion: @escaping () -> Void) {
         let chatId = payload["chatId"] as? String ?? ""
         let callId = payload["callId"] as? String ?? UUID().uuidString
-        let caller = (payload["caller"] as? String) ?? "Kilin"
+        let caller = (payload["caller"] as? String) ?? Self.unknownCaller
         let resolved = nameResolver?(chatId)
         let name = resolved?.0 ?? caller.replacingOccurrences(of: "@", with: "")
 

@@ -93,7 +93,8 @@ final class ShareModel {
         defer { sending = false }
         do {
             let attachment = try image.map(Self.encode)
-            let caption = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Palette.maxMessageLength))
+            let limit = chat.isAssistant ? KilinAssistant.maxPromptLength : Palette.maxMessageLength
+            let caption = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
             guard !caption.isEmpty || attachment != nil else {
                 failure = "Нечего отправить"
                 return
@@ -136,9 +137,12 @@ struct ShareView: View {
     @State private var query = ""
 
     private var visible: [ChatSummary] {
+        // Kilin — только после согласия в приложении (App Store 5.1.2(i)):
+        // иначе через «Поделиться» переписка ушла бы нейросети без него.
+        let chats = AssistantConsent.isGiven ? model.chats : model.chats.filter { !$0.isAssistant }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return model.chats }
-        return model.chats.filter { $0.displayName.lowercased().contains(q) }
+        guard !q.isEmpty else { return chats }
+        return chats.filter { $0.displayName.lowercased().contains(q) }
     }
 
     var body: some View {

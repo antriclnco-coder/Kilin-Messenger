@@ -1,0 +1,202 @@
+# API сервера Kilin — справочник
+
+Актуальный контракт между сервером (`src/app/api/*`) и iOS-приложением
+(`ios-app/Shared/APIClient.swift`, модели — `ios-app/Shared/Models.swift`).
+Сверено с кодом 26.09.2026. Меняете маршрут — правьте этот файл в том же
+изменении (порядок действий — скилл `kilin-api-change`).
+
+Исходное ТЗ (`docs/ios-claude-code-prompt.md`, раздел 2) — историческое:
+там есть устаревшее (logout через cookie, «APNs ещё нет» и т. п.).
+
+## Общие правила
+
+- Все ответы — JSON. Ошибка — `{ "error": "<текст на русском>" }`,
+  приложение показывает его как есть. Коды: 400 — неверные данные,
+  401 — нет входа или сессия истекла (приложение выходит из аккаунта),
+  403, 404, 409 — конфликт состояния (звонок), 429 — лимит
+  (`Retry-After` в секундах), 502/503 — внешний сервис (нейросеть) недоступен.
+- Авторизация: `Authorization: Bearer <session>`. Токен приходит в поле
+  `session` при входе/регистрации и живёт 30 дней.
+- Заголовки приложения с каждым запросом: `X-Kilin-Device`,
+  `X-Kilin-System`, `X-Kilin-App` (список «Устройства»; только ASCII),
+  `X-Kilin-TimeZone` (часовой пояс для ответов Kilin).
+- id чатов содержат двоеточия: `dm:<idA>:<idB>` (id по алфавиту),
+  `grp:<hex>`, `saved:<userId>` — в пути всегда percent-encode
+  (`APIClient.segment`).
+- Время — миллисекунды Unix.
+- Все изменения базы на сервере — через `transaction()` (`src/lib/db.ts`).
+
+## Вход, сеансы, профиль
+
+| Метод и путь | Тело / параметры | Ответ |
+|---|---|---|
+| `POST /api/auth/signup` | `{email, password}` — почта ≤ 254, пароль 8–256 | `{ok, needsUsername: true, session}`; 409 — почта занята; 429 — больше 5 регистраций в час с адреса |
+| `POST /api/auth/signin` | `{email, password}` | `{ok, needsUsername, session}`; 401 — неверно; 429 — 10 попыток на почту / 30 на адрес за 15 мин |
+| `POST /api/auth/logout` | — (токен из `Authorization`) | `{ok}` |
+| `GET /api/auth/sessions` | — | `{sessions: [{id, device, system, app, ip, createdAt, lastActiveAt, current}], canTerminate}`; текущий первым |
+| `DELETE /api/auth/sessions` | — | `{ok, count}` — завершить все, кроме текущего; 403, если текущему меньше суток |
+| `DELETE /api/auth/sessions/:id` | — | `{ok}`; свой — всегда (это выход), чужой — 403, если текущему меньше суток; 404. Push-токены сеанса удаляются |
+| `GET /api/auth/username/available?u=` | — | `{available, reason: string \| null}` |
+| `POST /api/auth/username` | `{username, firstName, lastName?, phone?}`: логин `^[a-z0-9_]{3,20}$` (заняты admin, support, moderator, kilin), имя ≤ 40, номер RU/UA/BY, уникален | `{ok, username}` |
+| `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient}}` |
+| `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤ 280), avatar, emoji, color, gradient}`; `null` — сбросить | `{ok}` |
+| `DELETE /api/profile` | `{password}` | `{ok}` — аккаунт удалён (App Store 5.1.1(v)); 5 попыток за 15 мин |
+| `GET /api/profile/:username` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, isContact}}`; `phone` — только если владелец добавил вас в контакты |
+| `GET /api/users/search?q=` | ≥ 2 символа; логин, имя, фамилия | `{users: [{username, fullName, avatar, emoji, color, gradient, online}]}` (до 8; 120 запросов в минуту) |
+
+Аватар — data-URL картинки (`data:image/...`, строка ≤ 300 000, SVG не
+принимается). Цвет — из `AVATAR_COLORS`, градиент — индекс 0–5, эмодзи —
+один графем (`src/lib/palette.ts`).
+
+## Контакты, блокировки, жалобы
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `GET /api/contacts` | — | `{contacts: [{username, firstName, lastName, fullName, phone, avatar, emoji, color, gradient, online, lastSeenAt}]}` |
+| `POST /api/contacts` | `{username}` или `{phone}` (по номеру — 30 в час) | `{ok, contact}`; 404 — не нашли |
+| `DELETE /api/contacts` | `{username}` | `{ok}` |
+| `GET /api/block` | — | `{usernames: []}` |
+| `POST` / `DELETE /api/block` | `{username}` | `{ok}`; Kilin заблокировать нельзя |
+| `POST /api/report` | `{chatId?, messageId?, username?, reason}` | `{ok}`; уходит админу в Telegram; 20 в час |
+
+Блокировка односторонняя: ни отправить, ни переслать, ни позвонить в
+личку в любую сторону. Группы не затрагивает.
+
+## Чаты
+
+`GET /api/chats` → `{chats: [ChatSummary], folders: [{id, name, emoji, chatIds}]}`.
+
+```
+ChatSummary {
+  id, kind: "dm" | "group" | "saved",
+  name,                 // логин собеседника или название группы; у Kilin — "support"
+  fullName,             // «Имя Фамилия» собеседника или null
+  online, lastSeenAt,
+  avatar, emoji, color, gradient,
+  membersCount, muted, typing: [username],
+  lastMessage: {text, timestamp, isOwn, read, attachment: "image"|"video"|"audio"|null} | null,
+  unread, stranger, memberSince, pinned
+}
+```
+
+Сервер сам заводит каждому «Избранное» и чат с Kilin. Порядок: закреплённые
+пользователем, затем «Избранное», Kilin, остальные по свежести. Пустой
+личный чат виден только тому, кто его открыл. Наступившие отложенные
+сообщения доставляются и при этом запросе.
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `POST /api/chats` | `{username}` — личный (себе — «Избранное»); `{title, members: [username]}` — группа (до 50) | `{ok, chatId}` |
+| `GET /api/chats/:id` | — | `{chat: {id, kind, title, avatar, emoji, color, gradient, membersCount, muted, isAdmin, members: [{id, username, fullName, avatar, emoji, color, gradient, admin, online}]}}` |
+| `POST /api/chats/:id` | `{action}`: `mute`/`unmute`, `pin`/`unpin` (до 10), `update` `{title?, avatar?, emoji?, color?, gradient?}`, `addMembers` `{usernames}`, `removeMember` `{memberId}`, `setAdmin` `{memberId, admin}`, `leave` | `{ok}`; действия с группой — только админ |
+| `POST /api/chats/:id/typing` | — | `{ok}`; метка живёт 5 с |
+| `GET /api/chats/:id/search?q=` | до 100 символов | `{results: [{id, text, sender, isOwn, timestamp, attachment, fromEnd}]}` — новые первыми, до 50 |
+| `GET /api/folders` | — | `{folders}` |
+| `PUT /api/folders` | `{folders: [{id?, name (≤ 24), emoji?, chatIds}]}` — весь список, до 10 | `{ok, folders}` |
+
+## Сообщения
+
+`GET /api/chats/:id/messages?limit=N[&read=1]` →
+`{messages: [Message], typing, total, pinned, scheduled}`.
+`limit` — только последние N (всего — `total`); `read=1` — отметить
+прочитанным (только когда чат на экране и приложение активно).
+
+```
+Message {
+  id, text, timestamp, sender,          // sender — логин
+  senderAvatar, senderEmoji, senderColor, senderGradient,
+  isOwn, read,                          // read своих — прочитано собеседником
+  reactions: [{emoji, count, mine}],
+  reply: {id, sender, text, attachment} | null,
+  attachment: {kind: "image"|"video"|"audio", name, url, width?, height?} | null,
+  edited, forwardedFrom, transcript, albumId
+}
+pinned:    [{id, text, sender, attachment, timestamp}]   // последнее закреплённое первым
+scheduled: [{id, text, sendAt, attachment, replyTo}]     // только свои
+```
+
+`POST /api/chats/:id/messages`:
+`{text, replyTo?, attachment?: {kind, dataUrl, name, width?, height?}, clientId?, sendAt?, albumId?}`
+→ `{ok, id}` или для отложенного `{ok, scheduledId, sendAt}`.
+
+- Текст ≤ 1000 символов, в чат с Kilin — ≤ 4000.
+- Вложение — data-URL в JSON; лимиты по длине строки: фото ≤ 1 500 000,
+  видео ≤ 6 000 000, аудио ≤ 1 500 000. SVG не принимается. iOS шлёт
+  `image/jpeg`, `video/mp4`, `audio/mp4`.
+- `clientId` (8–64, `[A-Za-z0-9_.:-]`) — повтор не создаёт дубль и вернёт
+  тот же `id` (очередь `Outbox`).
+- `sendAt` в будущем (≥ +20 с, ≤ год) — отложенное, до 50 на чат.
+- `albumId` (8–64, `[A-Za-z0-9_-]`) — фото/видео одного альбома; push
+  только по первому; удаление любого удаляет весь альбом.
+
+| Метод и путь | Тело | Что делает |
+|---|---|---|
+| `POST .../messages/:mid/edit` | `{text}` | только свои |
+| `POST .../messages/:mid/delete` | — | свои; в чате с Kilin — и его ответы |
+| `POST .../messages/:mid/reactions` | `{emoji}` | переключить; только 👍 ❤️ 😂 😮 😢 🔥 🎉 |
+| `POST .../messages/:mid/forward` | `{chatId}` | копия в другой чат → `{ok, chatId}`; блокировка действует |
+| `POST .../messages/:mid/pin` | `{pinned}` | в группе — только админ; до 20 |
+| `POST .../messages/:mid/transcript` | `{text}` | расшифровка голосового (≤ 4000); чужую перезаписывает только автор |
+| `GET .../messages/:mid/media` | — | байты файла: Bearer, `Range` (206), `Cache-Control: immutable`, `nosniff`, CSP `sandbox` |
+| `POST /api/chats/:id/scheduled/:sid` | `{action: "sendNow"}` / `{action: "reschedule", sendAt}` | отложенное |
+| `DELETE /api/chats/:id/scheduled/:sid` | — | отменить |
+
+## Kilin (ИИ-ассистент)
+
+Чат `dm:<свой id>:support` (id по алфавиту). Пишут обычным
+`POST .../messages`; сервер сам отвечает от `support` через ~0,7 с
+(альбом — 3 с; голосовое ждёт расшифровку с iPhone до 25 с). Нейросеть
+вызывает сервер (`src/lib/assistant*.ts`), ключ — только в `.env` сервера.
+
+- `GET /api/chats/:id/assistant` — поток SSE хода ответа:
+  `state {id, phase: waiting|thinking|writing, text}`, `delta {id, text}`,
+  `done {id, messageId|null}`, `error {id, message}`, `idle {}`;
+  `: ping` раз в 15 с, соединение до 5 мин.
+- `POST /api/chats/:id/assistant` `{action: "stop" | "regenerate"}`.
+- `DELETE /api/chats/:id/assistant` — очистить переписку.
+- `GET /api/assistant/models` → `{models, current, default}`;
+  `POST /api/assistant/models` `{model: string | null}` — только модель из
+  списка API (скрытое меню iOS: 5 нажатий на версию). 503 — нет ключа.
+- Лимиты на человека: `KILIN_AI_HOURLY_LIMIT` (60), `KILIN_AI_DAILY_LIMIT` (300).
+
+## Звонки (аудио, WebRTC; сигналинг опросом)
+
+Звонить можно только в личном чате двух людей (не в группе, не в
+«Избранное», не Kilin) и не при блокировке.
+
+- `GET /api/calls/ice-servers` → `{iceServers: [{urls, username?, credential?}]}`.
+- `GET /api/calls[?chatId=]` — без `chatId` ищет входящий. Ответ
+  `{call: null, ice: []}` или
+  `{call: {id, chatId, status: ringing|active|ended, role: from|to, rev, endedBy, lost, offer, answer}, ice: [...]}`.
+  Каждый GET — ещё и heartbeat: без опроса 25 с сторона «пропала» (`lost`).
+  Звонок звонит 45 с.
+- `POST /api/calls` `{action, chatId, ...}`: `start {sdp}` → `{ok, call: {id, chatId}}`
+  (409 — занято / нельзя звонить), `answer {sdp, rev}`, `reoffer {sdp}` → `{ok, rev}`,
+  `ice {candidate}`, `decline`, `cancel`, `end`.
+
+## Push (APNs)
+
+- `POST /api/push/apns` `{token: hex, kind: "alert"|"voip", environment: "sandbox"|"production", bundleId}` → `{ok}`.
+  Токен привязывается к пользователю и сеансу.
+- `DELETE /api/push/apns` `{token}` → `{ok}` — удаляет только свой токен.
+- Сообщение: `aps.alert {title, body}`, `badge`, `mutable-content: 1`,
+  `thread-id: chatId`, `category: "MESSAGE"` (звонок без VoIP-токена — `CALL`);
+  поля `chatId`, `messageId`, `sender` (логин), `group` (название группы).
+- VoIP: `{callId, chatId, caller}`, `apns-expiration: 0`.
+- Мёртвые токены (410, `BadDeviceToken`, `Unregistered`,
+  `DeviceTokenNotForTopic`) сервер удаляет сам.
+
+## Поток событий
+
+`GET /api/events` — SSE: `event: ready` при подключении, `event: change`
+при любом изменении данных (сами данные не приходят — клиент перечитывает),
+`: ping` раз в 15 с, соединение до 5 мин. Открытый поток отмечает «в сети».
+
+## Служебное
+
+- `GET /api/health` → `{ok: true}` — для скриптов и мониторинга.
+- `GET /profile/:username` — HTML-страница, открывает
+  `kilin://profile/<username>` (ссылка «Поделиться профилем»).
+- `POST /api/bot/reply` `{secret, username, text (≤ 1000)}` — только для
+  `bot/bot.mjs` (`BOT_SECRET`): сообщение человеку в чат с Kilin от имени
+  Kilin + push.
