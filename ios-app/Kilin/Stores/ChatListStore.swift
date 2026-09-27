@@ -144,6 +144,17 @@ final class ChatListStore {
         }
     }
 
+    func deleteFolder(_ folderId: String) async {
+        let next = folders.filter { $0.id != folderId }
+        withAnimation(.snappy) { folders = next }
+        do {
+            try await saveFolders(next)
+        } catch {
+            self.error = error.localizedDescription
+            await refresh()
+        }
+    }
+
     // MARK: Виджет
 
     private func updateWidget() {

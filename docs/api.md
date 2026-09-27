@@ -159,20 +159,36 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
   списка API (скрытое меню iOS: 5 нажатий на версию). 503 — нет ключа.
 - Лимиты на человека: `KILIN_AI_HOURLY_LIMIT` (60), `KILIN_AI_DAILY_LIMIT` (300).
 
-## Звонки (аудио, WebRTC; сигналинг опросом)
+## Звонки (аудио, WebRTC; сигналинг опросом + событие потока)
 
 Звонить можно только в личном чате двух людей (не в группе, не в
 «Избранное», не Kilin) и не при блокировке.
 
-- `GET /api/calls/ice-servers` → `{iceServers: [{urls, username?, credential?}]}`.
+- `GET /api/calls/ice-servers` → `{iceServers: [{urls, username?, credential?}], iceTransportPolicy?: "relay"}`.
+  Первым — STUN своего сервера (`stun:<IP>:3478`), затем свой TURN с
+  временным логином на сутки (`username = "<срок>:<id пользователя>"`,
+  пароль — HMAC-SHA1 от `TURN_SECRET`, схема TURN REST API), затем запасные
+  провайдеры, если заданы. `iceTransportPolicy: "relay"` — только через TURN
+  (включается `TURN_FORCE_RELAY=1`).
 - `GET /api/calls[?chatId=]` — без `chatId` ищет входящий. Ответ
   `{call: null, ice: []}` или
-  `{call: {id, chatId, status: ringing|active|ended, role: from|to, rev, endedBy, lost, offer, answer}, ice: [...]}`.
-  Каждый GET — ещё и heartbeat: без опроса 25 с сторона «пропала» (`lost`).
-  Звонок звонит 45 с.
-- `POST /api/calls` `{action, chatId, ...}`: `start {sdp}` → `{ok, call: {id, chatId}}`
-  (409 — занято / нельзя звонить), `answer {sdp, rev}`, `reoffer {sdp}` → `{ok, rev}`,
-  `ice {candidate}`, `decline`, `cancel`, `end`.
+  `{call: {id, chatId, status: ringing|active|ended, role: from|to, rev, endedBy, lost, unanswered, restartSeq, offer, answer}, ice: [...]}`.
+  Каждый GET — ещё и heartbeat: сторона «пропала» (`lost`), если не
+  опрашивала 25 с, пока звонит, и 45 с в разговоре. Без ответа 45 с —
+  `ended` с `unanswered: true` (у принимающего — push «Пропущенный звонок»).
+  `restartSeq` растёт, когда принимающий просит перезапустить соединение.
+- `POST /api/calls` `{action, chatId, ...}`:
+  - `start {sdp: {type: "offer", sdp}}` → `{ok, call: {id, chatId}}` (409 — занято / нельзя звонить);
+  - `answer {sdp: {type: "answer", sdp}, rev}` — ответ на offer с номером `rev`;
+  - `reoffer {sdp}` → `{ok, rev}` — звонящий перезапускает ICE (сменилась сеть);
+  - `restart` — принимающий просит звонящего о `reoffer` (409 — не в разговоре);
+  - `ice {candidate: {candidate, sdpMid?, sdpMLineIndex?}}` (400 — кривой кандидат);
+  - `decline`, `cancel`, `end`.
+  SDP — до 100 000 символов, тип строго `offer`/`answer`.
+
+Клиент: answer применяет только к последнему своему offer (`rev`);
+связь пропала — звонящий делает `reoffer`, принимающий — `restart`;
+не соединилось за 30 с или не восстановилось за 40 с — звонок заканчивается.
 
 ## Push (APNs)
 
@@ -190,7 +206,9 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 
 `GET /api/events` — SSE: `event: ready` при подключении, `event: change`
 при любом изменении данных (сами данные не приходят — клиент перечитывает),
-`: ping` раз в 15 с, соединение до 5 мин. Открытый поток отмечает «в сети».
+`event: call` — изменился звонок этого человека (входящий, ответ, ICE-кандидат,
+конец): опросить `/api/calls` сразу. `: ping` раз в 15 с, соединение до 5 мин.
+Открытый поток отмечает «в сети». Неизвестные события клиент пропускает.
 
 ## Служебное
 

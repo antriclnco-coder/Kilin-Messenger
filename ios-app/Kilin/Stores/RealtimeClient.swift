@@ -4,6 +4,8 @@ import os
 extension Notification.Name {
     /// Сервер сообщил, что данные изменились: сторы перечитывают своё.
     static let kilinRealtimeChange = Notification.Name("app.kilin.realtime.change")
+    /// Изменился звонок (входящий, ответ, кандидат, конец): опросить /api/calls сейчас.
+    static let kilinRealtimeCall = Notification.Name("app.kilin.realtime.call")
 }
 
 /// Мгновенные обновления: поток Server-Sent Events `/api/events`.
@@ -79,6 +81,8 @@ final class RealtimeClient {
                 if event == "ready" || event == "change" {
                     if !isConnected { isConnected = true }
                     NotificationCenter.default.post(name: .kilinRealtimeChange, object: nil)
+                } else if event == "call" {
+                    NotificationCenter.default.post(name: .kilinRealtimeCall, object: nil)
                 }
                 event = "message"
             }

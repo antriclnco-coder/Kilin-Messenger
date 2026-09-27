@@ -63,6 +63,6 @@ bash .claude/skills/kilin-server-check/scripts/check.sh  # всё сразу н�
 |---|---|
 | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` | push в iOS (ключ .p8 из Apple Developer); без них push выключен |
 | `BOT_TOKEN`, `BOT_ADMIN_ID`, `BOT_SECRET` | бот поддержки |
-| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | свой TURN (заполняет `deploy/install.sh`); либо `METERED_*` / `CLOUDFLARE_TURN_*` |
+| `TURN_URLS`, `TURN_SECRET` | свой TURN/STUN (coturn, заполняет `deploy/turn-setup.sh`): временный логин на каждого человека; `TURN_FORCE_RELAY=1` — звук только через сервер. Запасные провайдеры — `METERED_*` / `CLOUDFLARE_TURN_*` |
 
 Секреты в репозиторий не коммитятся: только `.env` на сервере.

@@ -1,4 +1,5 @@
 import { getUserFromRequest, touchLastSeen } from "@/lib/auth";
+import { onCallChange } from "@/lib/call-store";
 import { changeVersion, onLocalChange, redisEnabled } from "@/lib/db";
 
 /*
@@ -6,6 +7,10 @@ import { changeVersion, onLocalChange, redisEnabled } from "@/lib/db";
   сами данные — только сигнал «change», по которому клиент перечитывает
   список чатов и открытый чат. Так контракт остальных API не меняется,
   а опрос раз в 2–3 секунды больше не нужен.
+
+  Отдельное событие «call» — что-то изменилось в звонке этого человека
+  (входящий, ответ, ICE-кандидат, конец): приложение сразу опрашивает
+  /api/calls. Старые сборки неизвестные события пропускают.
 
   Один процесс (свой сервер, служба kilin-api): поток просыпается сразу по событию
   записи в базу. Несколько процессов (Vercel + Redis): поток раз в
@@ -42,6 +47,11 @@ export async function GET(request: Request) {
         }
       };
       const off = onLocalChange(() => wake?.());
+      let callPending = false;
+      const offCall = onCallChange(user.id, () => {
+        callPending = true;
+        wake?.();
+      });
       request.signal.addEventListener("abort", () => {
         closed = true;
         wake?.();
@@ -55,15 +65,24 @@ export async function GET(request: Request) {
       let lastWrite = Date.now();
       let lastSeen = Date.now();
       while (!closed && Date.now() - started < LIFETIME_MS) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, redisEnabled ? REDIS_CHECK_MS : HEARTBEAT_MS);
-          wake = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-        });
+        // Сигнал о звонке мог прийти, пока поток был занят записью, — тогда не ждём.
+        if (!callPending) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, redisEnabled ? REDIS_CHECK_MS : HEARTBEAT_MS);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+        }
         wake = null;
         if (closed) break;
+        if (callPending) {
+          // Звонку важна каждая доля секунды — без паузы на склейку.
+          callPending = false;
+          write(`event: call\ndata: {}\n\n`);
+          lastWrite = Date.now();
+        }
         // Пачка записей подряд (отправка + отметка прочтения) — один сигнал.
         await new Promise((resolve) => setTimeout(resolve, 60));
 
@@ -85,6 +104,7 @@ export async function GET(request: Request) {
         }
       }
       off();
+      offCall();
       closed = true;
       try {
         controller.close();

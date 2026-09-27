@@ -442,6 +442,10 @@ struct CallInfo: Codable, Hashable {
     var rev: Int
     var endedBy: String?
     var lost: Bool
+    /// Никто не взял трубку за 45 с (сервер до 09.2026 не присылает).
+    var unanswered: Bool?
+    /// Принимающий просит звонящего перезапустить соединение.
+    var restartSeq: Int?
     var offer: SessionDescription?
     var answer: SessionDescription?
 
@@ -515,7 +519,13 @@ struct PublicProfileResponse: Decodable {
 struct UsersResponse: Decodable { var users: [UserSearchResult] }
 struct ContactsResponse: Decodable { var contacts: [Contact] }
 struct ContactResponse: Decodable { var contact: Contact }
-struct IceServersResponse: Decodable { var iceServers: [IceServerDTO] }
+struct IceServersResponse: Decodable {
+    var iceServers: [IceServerDTO]
+    /// "relay" — звук только через TURN сервера (настройка TURN_FORCE_RELAY).
+    var iceTransportPolicy: String?
+
+    var relayOnly: Bool { iceTransportPolicy == "relay" }
+}
 struct StartCallResponse: Decodable {
     struct Started: Decodable { var id: String }
     var call: Started?

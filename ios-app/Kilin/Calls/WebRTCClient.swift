@@ -33,13 +33,20 @@ final class WebRTCClient: NSObject, RTCPeerConnectionDelegate, @unchecked Sendab
     var onCandidate: ((IceCandidateDTO) -> Void)?
     var onConnectionChange: ((RTCPeerConnectionState) -> Void)?
 
-    init?(iceServers: [IceServerDTO]) {
+    /// `relayOnly` — только через TURN сервера Kilin (без прямого соединения).
+    init?(iceServers: [IceServerDTO], relayOnly: Bool = false) {
         let configuration = RTCConfiguration()
         configuration.iceServers = iceServers.map {
             RTCIceServer(urlStrings: $0.urls, username: $0.username, credential: $0.credential)
         }
+        configuration.iceTransportPolicy = relayOnly ? .relay : .all
         configuration.sdpSemantics = .unifiedPlan
         configuration.bundlePolicy = .maxBundle
+        configuration.rtcpMuxPolicy = .require
+        // TCP-кандидаты — запасной путь там, где UDP режут (TURN по TCP 3478).
+        configuration.tcpCandidatePolicy = .enabled
+        // Непрерывный сбор: при смене сети (Wi-Fi ↔ LTE) новые кандидаты
+        // появляются сами и досылаются собеседнику.
         configuration.continualGatheringPolicy = .gatherContinually
 
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
@@ -255,12 +262,13 @@ final class WebRTCClient: NSObject, RTCPeerConnectionDelegate, @unchecked Sendab
 }
 
 enum CallError: LocalizedError {
-    case negotiation, microphone, busy(String)
+    case negotiation, microphone, cancelled, busy(String)
 
     var errorDescription: String? {
         switch self {
         case .negotiation: "Не удалось установить соединение"
         case .microphone: "Нет доступа к микрофону"
+        case .cancelled: "Звонок завершён"
         case .busy(let reason): reason
         }
     }

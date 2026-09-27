@@ -58,6 +58,25 @@ struct ModelDecodingTests {
         """.utf8))
         #expect(servers.iceServers[0].urls == ["stun:stun.l.google.com:19302"])
         #expect(servers.iceServers[1].urls.count == 2)
+        // Старый сервер: ни политики, ни новых полей звонка.
+        #expect(!servers.relayOnly)
+        #expect(poll.call?.unanswered == nil)
+        #expect(poll.call?.restartSeq == nil)
+    }
+
+    @Test func decodesCallRecoveryFields() throws {
+        let poll = try JSONDecoder().decode(CallPoll.self, from: Data("""
+        {"call":{"id":"c1","chatId":"dm:a:b","status":"ended","role":"from","rev":2,"endedBy":"from",
+        "lost":false,"unanswered":true,"restartSeq":3,"offer":null,"answer":null},"ice":[]}
+        """.utf8))
+        #expect(poll.call?.unanswered == true)
+        #expect(poll.call?.restartSeq == 3)
+
+        let servers = try JSONDecoder().decode(IceServersResponse.self, from: Data("""
+        {"iceServers":[{"urls":["turn:a:3478?transport=udp"],"username":"1790000000:u1","credential":"x"}],
+        "iceTransportPolicy":"relay"}
+        """.utf8))
+        #expect(servers.relayOnly)
     }
 }
 
@@ -88,6 +107,26 @@ struct HelperTests {
         #expect(Formatters.members(3) == "3 участника")
         #expect(Formatters.members(11) == "11 участников")
         #expect(Formatters.members(22) == "22 участника")
+        #expect(Formatters.chatCount(0) == "пусто")
+        #expect(Formatters.chatCount(1) == "1 чат")
+        #expect(Formatters.chatCount(4) == "4 чата")
+        #expect(Formatters.chatCount(12) == "12 чатов")
+    }
+
+    @Test func chatFilterSurvivesStorage() {
+        for filter in [ChatFilter.all, .unread, .personal, .groups, .folder("f1a2b3")] {
+            #expect(ChatFilter(storageKey: filter.storageKey) == filter)
+        }
+        #expect(ChatFilter(storageKey: "что-то старое") == .all)
+    }
+
+    @Test func folderNameLimitCountsUTF16() {
+        #expect(FolderEditorView.limitName("Работа") == "Работа")
+        let long = String(repeating: "а", count: 30)
+        #expect(FolderEditorView.limitName(long).utf16.count == FolderEditorView.nameLimit)
+        // Эмодзи — два UTF-16: не режем пополам.
+        let emoji = String(repeating: "а", count: 23) + "💼"
+        #expect(FolderEditorView.limitName(emoji) == String(repeating: "а", count: 23))
     }
 
     @Test func markdownBlocksSplitCode() {

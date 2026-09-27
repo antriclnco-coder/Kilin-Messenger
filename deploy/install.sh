@@ -131,10 +131,11 @@ APNS_KEY_ID=
 APNS_TEAM_ID=
 APNS_BUNDLE_ID=app.kilin.messenger
 
-# TURN для звонков — свой coturn на этом сервере
+# TURN/STUN для звонков — свой coturn на этом сервере (deploy/turn-setup.sh).
+# TURN_SECRET — общий с coturn секрет: у каждого человека свой временный логин.
 TURN_URLS=turn:$PUBLIC_IP:3478?transport=udp,turn:$PUBLIC_IP:3478?transport=tcp
-TURN_USERNAME=kilin
-TURN_CREDENTIAL=$(rand 16)
+TURN_SECRET=$(rand 32)
+# TURN_FORCE_RELAY=1 — звук только через сервер, без прямого соединения
 EOF
   echo "Создан $ENV_FILE — впишите в него ключи APNs и бота"
 fi
@@ -157,8 +158,10 @@ for key in APNS_KEY APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_ID BOT_TOKEN BOT_ADMIN_
   '
   echo "  $key записан в .env"
 done
-TURN_USER=$(envget TURN_USERNAME)
-TURN_PASS=$(envget TURN_CREDENTIAL)
+
+say "TURN (coturn)"
+# До перезапуска API: скрипт может дописать в .env TURN_SECRET.
+APP_DIR="$APP_DIR" DOMAIN="$DOMAIN" PUBLIC_IP="$PUBLIC_IP" bash "$APP_DIR/deploy/turn-setup.sh"
 
 say "Сборка"
 mkdir -p "$APP_DIR/.data"
@@ -256,32 +259,6 @@ else
   echo "Бот поддержки не запущен: в .env нет BOT_TOKEN / BOT_ADMIN_ID"
 fi
 
-say "TURN (coturn)"
-cat > /etc/turnserver.conf <<EOF
-listening-port=3478
-external-ip=$PUBLIC_IP
-realm=$DOMAIN
-fingerprint
-lt-cred-mech
-user=$TURN_USER:$TURN_PASS
-min-port=49160
-max-port=49999
-no-tls
-no-dtls
-no-cli
-no-multicast-peers
-# Не пускать ретрансляцию во внутренние сети сервера.
-denied-peer-ip=0.0.0.0-0.255.255.255
-denied-peer-ip=10.0.0.0-10.255.255.255
-denied-peer-ip=100.64.0.0-100.127.255.255
-denied-peer-ip=127.0.0.0-127.255.255.255
-denied-peer-ip=169.254.0.0-169.254.255.255
-denied-peer-ip=172.16.0.0-172.31.255.255
-denied-peer-ip=192.168.0.0-192.168.255.255
-EOF
-[ -f /etc/default/coturn ] && sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
-systemctl enable coturn
-systemctl restart coturn
 
 say "HTTPS (Caddy) для $DOMAIN"
 cat > /etc/caddy/Caddyfile <<EOF
@@ -298,6 +275,9 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 443/udp
   ufw allow 3478/tcp; ufw allow 3478/udp; ufw allow 49160:49999/udp
 fi
+echo
+echo "Звонки: в облаке (AWS Security Group и т. п.) должны быть открыты"
+echo "  UDP 3478, TCP 3478 и UDP 49160–49999 — иначе через мобильную сеть звонки не соединятся."
 
 say "Проверка"
 for _ in $(seq 1 30); do
