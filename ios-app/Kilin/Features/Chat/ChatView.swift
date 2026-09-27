@@ -146,8 +146,9 @@ struct ChatView: View {
                         liftArmedAt = .now
                     }
                     proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    if last.isOwn { settleAtBottom(proxy, animated: false) }
                 } else if last.isOwn {
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                    settleAtBottom(proxy, animated: true)
                 } else {
                     unseenCount += 1
                 }
@@ -311,6 +312,23 @@ struct ChatView: View {
     }
 
     private static let bottomID = "chat-bottom"
+
+    /// После своей отправки лента всегда уезжает к самому низу. Прокрутка —
+    /// после раскладки новой строки: в момент вставки низ ленты ещё старый,
+    /// и `scrollTo` останавливался на сообщение выше нового.
+    /// У низа — без анимации (строки и так доезжают через `FeedLift`), только
+    /// досылка, если якорь прокрутки не удержал низ. Выше — плавно, затем
+    /// точная доводка: ленивая лента уточняет высоты строк по пути.
+    private func settleAtBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(40))
+            if animated {
+                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+            if !atBottom || animated { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        }
+    }
 
     @ViewBuilder
     private func scrollDownButton(proxy: ScrollViewProxy) -> some View {
