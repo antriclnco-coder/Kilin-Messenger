@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import os
 import SwiftUI
 import UIKit
 
@@ -22,10 +23,17 @@ final class VideoNoteRecorder {
     private(set) var isRecording = false
     private(set) var duration: TimeInterval = 0
 
-    /// Сессия захвата: видоискатель кружка (`VideoNotePreview`) показывает её.
+    /// Сессия захвата.
     @ObservationIgnored let capture = VideoNoteCapture()
-    /// Упёрлись в предел длительности — экран отправляет кружок сам.
-    @ObservationIgnored var onLimit: (() -> Void)?
+    /// Видоискатель кружка (`VideoNotePreview`). Подключается к сессии один
+    /// раз, до первой записи: подключение посреди записи — это смена
+    /// конфигурации сессии, и камера обрывает файл
+    /// (`AVError.sessionConfigurationChanged`) — кружок уходил «на 0 секунд».
+    @ObservationIgnored private(set) var previewLayer: AVCaptureVideoPreviewLayer?
+    /// Запись кончилась сама (предел длительности или камера её оборвала) —
+    /// экран завершает кружок: отправляет или показывает ошибку.
+    @ObservationIgnored var onAutoStop: (() -> Void)?
+    @ObservationIgnored private var autoStopSent = false
     @ObservationIgnored private var starting = false
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var startedAt: Date?
@@ -37,21 +45,30 @@ final class VideoNoteRecorder {
         starting = true
         defer { starting = false }
         guard await AVCaptureDevice.requestAccess(for: .video),
-              await AVCaptureDevice.requestAccess(for: .audio),
-              let device = await capture.prepare()
-        else {
+              await AVCaptureDevice.requestAccess(for: .audio)
+        else { return false }
+        if previewLayer == nil {
+            let layer = AVCaptureVideoPreviewLayer(session: capture.session)
+            layer.videoGravity = .resizeAspectFill
+            previewLayer = layer
+        }
+        guard let device = await capture.prepare() else {
             capture.shutdown()
             return false
         }
         // Угол записи под то, как держат устройство (портрет — 90°).
         let rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
             .videoRotationAngleForHorizonLevelCapture
-        guard await capture.startRecording(rotation: rotation) else {
+        let started = await capture.startRecording(rotation: rotation) { [weak self] in
+            Task { @MainActor in self?.autoStop() }
+        }
+        guard started else {
             capture.shutdown()
             return false
         }
         duration = 0
         startedAt = .now
+        autoStopSent = false
         isRecording = true
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -62,7 +79,14 @@ final class VideoNoteRecorder {
     private func tick() {
         guard isRecording, let startedAt else { return }
         duration = min(Date.now.timeIntervalSince(startedAt), Self.maxDuration)
-        if duration >= Self.maxDuration { onLimit?() }
+        if duration >= Self.maxDuration { autoStop() }
+    }
+
+    /// Предел и обрыв могут прийти почти вместе — экрану сообщаем один раз.
+    private func autoStop() {
+        guard isRecording, !autoStopSent else { return }
+        autoStopSent = true
+        onAutoStop?()
     }
 
     /// Остановить запись и получить файл.
@@ -71,14 +95,19 @@ final class VideoNoteRecorder {
         timer?.invalidate()
         timer = nil
         isRecording = false
-        let recorded = startedAt.map { Date.now.timeIntervalSince($0) } ?? 0
+        let held = startedAt.map { Date.now.timeIntervalSince($0) } ?? 0
         startedAt = nil
         let url = await capture.stopRecording()
         capture.shutdown()
-        guard let url else { return recorded < Self.minDuration ? .tooShort : .failed }
+        guard let url else { return held < Self.minDuration ? .tooShort : .failed }
+        // Длина — по самому файлу, а не по таймеру на экране: камера могла
+        // оборвать запись раньше, чем отпустили кнопку.
+        let seconds = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
+        let recorded = seconds.isFinite ? seconds : 0
         guard recorded >= Self.minDuration else {
             try? FileManager.default.removeItem(at: url)
-            return .tooShort
+            // Файл заметно короче, чем держали кнопку, — запись оборвалась.
+            return held - recorded > 1 ? .failed : .tooShort
         }
         return .file(url)
     }
@@ -97,8 +126,12 @@ final class VideoNoteRecorder {
 /// `didStartRecordingTo`. Остановка до этого момента не присылает
 /// `didFinishRecordingTo`, поэтому и начало, и конец ждём с таймаутом —
 /// ожидание не может повиснуть навсегда и сломать следующие записи.
+///
+/// Во время записи конфигурацию сессии (входы, выходы, слои видоискателя)
+/// не трогать: камера от этого обрывает файл.
 final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
     static let maxDuration: TimeInterval = 60
+    private static let log = Logger(subsystem: "app.kilin", category: "video-note")
 
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "kilin.video-note")
@@ -111,8 +144,10 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
     private var activeURL: URL?
     private var startWaiter: CheckedContinuation<Bool, Never>?
     private var stopWaiter: CheckedContinuation<URL?, Never>?
-    /// Файл, записанный без ожидающего (запись сама упёрлась в предел).
+    /// Файл, записанный без ожидающего (запись кончилась сама).
     private var finished: URL?
+    /// Сообщить, что запись кончилась сама, а не по `stopRecording`.
+    private var onEnded: (@Sendable () -> Void)?
 
     /// Настроить и запустить сессию; вернёт камеру, если всё готово.
     func prepare() async -> AVCaptureDevice? {
@@ -152,7 +187,8 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
     }
 
     /// Начать запись и дождаться, когда она реально пошла (до 3 с).
-    func startRecording(rotation: CGFloat) async -> Bool {
+    /// `onEnded` — запись кончилась сама: предел длительности или обрыв.
+    func startRecording(rotation: CGFloat, onEnded: @escaping @Sendable () -> Void) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 // Прошлая запись ещё не закрылась — не наслаиваем новую.
@@ -173,6 +209,7 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
                 generation += 1
                 let current = generation
                 finished = nil
+                self.onEnded = onEnded
                 startWaiter = continuation
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("round-\(UUID().uuidString).mov")
                 activeURL = url
@@ -181,6 +218,7 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
                     guard generation == current, let waiter = startWaiter else { return }
                     // Камера так и не начала писать — сдаёмся и убираем хвосты.
                     startWaiter = nil
+                    self.onEnded = nil
                     if output.isRecording { output.stopRecording() }
                     activeURL = nil
                     waiter.resume(returning: false)
@@ -193,6 +231,7 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
     func stopRecording() async -> URL? {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
+                onEnded = nil
                 guard activeURL != nil else {
                     continuation.resume(returning: finished)
                     finished = nil
@@ -232,6 +271,7 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
             || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
         if !intact { try? FileManager.default.removeItem(at: outputFileURL) }
         let url = intact ? outputFileURL : nil
+        let code = (error as NSError?)?.code
         queue.async { [self] in
             guard outputFileURL == activeURL else {
                 // Запись, от которой уже отказались по таймауту.
@@ -240,40 +280,67 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
             }
             activeURL = nil
             if let waiter = startWaiter {
-                // Закончилась, так и не начавшись.
+                // Закончилась, так и не начавшись: файл не нужен.
                 startWaiter = nil
+                onEnded = nil
+                if let url { try? FileManager.default.removeItem(at: url) }
                 waiter.resume(returning: false)
+                return
             }
             if let waiter = stopWaiter {
                 stopWaiter = nil
                 waiter.resume(returning: url)
             } else {
+                // Кончилась сама, пока кнопку ещё держат.
+                if let code { Self.log.notice("Запись кружка кончилась сама, код \(code)") }
                 finished = url
+                let ended = onEnded
+                onEnded = nil
+                ended?()
             }
         }
     }
 }
 
-/// Живой видоискатель кружка.
+/// Живой видоискатель кружка: показывает готовый слой рекордера
+/// (`VideoNoteRecorder.previewLayer`). К сессии слой подключён заранее —
+/// здесь он только встраивается в экран, конфигурация сессии не меняется.
 struct VideoNotePreview: UIViewRepresentable {
-    var session: AVCaptureSession
+    var previewLayer: AVCaptureVideoPreviewLayer
 
     func makeUIView(context: Context) -> PreviewView {
-        let view = PreviewView()
-        view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        return view
+        PreviewView(previewLayer: previewLayer)
     }
 
     func updateUIView(_ view: PreviewView, context: Context) {}
 
+    static func dismantleUIView(_ view: PreviewView, coordinator: ()) {
+        // Слой живёт дольше экрана; новый видоискатель мог уже забрать его себе.
+        if view.previewLayer.superlayer === view.layer { view.previewLayer.removeFromSuperlayer() }
+    }
+
     final class PreviewView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        let previewLayer: AVCaptureVideoPreviewLayer
         private var rotation: AVCaptureDevice.RotationCoordinator?
+
+        init(previewLayer: AVCaptureVideoPreviewLayer) {
+            self.previewLayer = previewLayer
+            super.init(frame: .zero)
+            layer.addSublayer(previewLayer)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            // Без неявной анимации слой сразу во всю рамку.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer.frame = bounds
+            CATransaction.commit()
             // Картинка ровно при любом положении устройства.
             if rotation == nil,
                let device = previewLayer.session?.inputs
@@ -281,9 +348,12 @@ struct VideoNotePreview: UIViewRepresentable {
                 .first(where: { $0.hasMediaType(.video) }) {
                 rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
             }
+            // Запись уже идёт — соединение трогаем, только если угол и правда другой.
             if let rotation, let connection = previewLayer.connection {
                 let angle = rotation.videoRotationAngleForHorizonLevelPreview
-                if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+                if connection.videoRotationAngle != angle, connection.isVideoRotationAngleSupported(angle) {
+                    connection.videoRotationAngle = angle
+                }
             }
         }
     }
