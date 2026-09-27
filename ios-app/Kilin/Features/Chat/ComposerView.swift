@@ -15,7 +15,9 @@ struct ComposerView: View {
     private var accent: Color { themes.current.accentColor }
 
     @State private var recorder = VoiceRecorder()
-    @State private var videoNote = VideoNoteRecorder()
+    private var videoNote: VideoNoteRecorder { store.videoNote }
+    /// Подсказку «удерживайте…» показываем только в первый раз.
+    @AppStorage("kilin.recordHintShown") private var recordHintShown = false
     /// Кнопка записи — кружок, а не голосовое (переключается нажатием, как в Telegram).
     @AppStorage("kilin.recordVideoNote") private var videoMode = false
     /// Палец на кнопке записи: когда нажали (nil — отпустили).
@@ -163,13 +165,6 @@ struct ComposerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        // Видоискатель кружка — над панелью, раскладку ленты не трогает.
-        .overlay(alignment: .top) {
-            if videoNote.isRecording {
-                videoNotePreview
-                    .alignmentGuide(.top) { $0[.bottom] + 16 }
-            }
-        }
         // Панель ввода задаёт нижний отступ ленты: пружинящая анимация её
         // высоты раскачивала всю ленту. Поэтому — плавно и без отскока.
         .animation(Self.motion, value: store.replyTo?.id)
@@ -448,23 +443,6 @@ struct ComposerView: View {
             }
     }
 
-    /// Видоискатель кружка с кольцом оставшегося времени.
-    private var videoNotePreview: some View {
-        VideoNotePreview(session: videoNote.capture.session)
-            .frame(width: 260, height: 260)
-            .clipShape(.circle)
-            .overlay {
-                Circle()
-                    .trim(from: 0, to: min(videoNote.duration / VideoNoteRecorder.maxDuration, 1))
-                    .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-            .transition(.scale(scale: 0.6).combined(with: .opacity))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
     private var smartReplyRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 8) {
@@ -583,14 +561,17 @@ struct ComposerView: View {
     }
 
     private func toggleRecordMode() {
+        if !store.isAssistant { videoMode.toggle() }
+        // Как пользоваться — объясняем один раз, дальше только смена значка.
+        guard !recordHintShown else { return }
+        recordHintShown = true
         if store.isAssistant {
             recordHint = "Удерживайте, чтобы записать голосовое"
-            return
+        } else {
+            recordHint = videoMode
+                ? "Удерживайте, чтобы записать кружок. Нажмите — голосовое"
+                : "Удерживайте, чтобы записать голосовое. Нажмите — кружок"
         }
-        videoMode.toggle()
-        recordHint = videoMode
-            ? "Удерживайте, чтобы записать кружок. Нажмите — голосовое"
-            : "Удерживайте, чтобы записать голосовое. Нажмите — кружок"
     }
 
     @discardableResult

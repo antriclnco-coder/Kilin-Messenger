@@ -176,6 +176,18 @@ struct ChatView: View {
                     .animation(.snappy, value: atBottom)
                     .animation(.snappy, value: unseenCount)
             }
+            // Кружок пишется — видоискатель посреди ленты, как в Telegram.
+            // Касаний не ловит: палец остаётся на кнопке записи.
+            .overlay {
+                // Анимация — только у видоискателя, не у всей ленты.
+                ZStack {
+                    if store.videoNote.isRecording {
+                        VideoNoteRecordingOverlay(recorder: store.videoNote, accent: themes.current.accentColor)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.smooth(duration: 0.3), value: store.videoNote.isRecording)
+            }
             // Закреплённые — стеклянная плашка под шапкой (навигационный слой).
             // safeAreaBar, а не safeAreaInset: блюр края ленты продолжается
             // под плашкой, и шапка с закрепом плавно переходят в сообщения.
@@ -751,5 +763,39 @@ struct ChatTitlePill<Subtitle: View>: View {
         .frame(minWidth: 120, maxWidth: 220, minHeight: 44)
         .contentShape(.capsule)
         .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
+/// Затемнение ленты и круглый видоискатель в центре с кольцом оставшегося времени.
+private struct VideoNoteRecordingOverlay: View {
+    var recorder: VideoNoteRecorder
+    var accent: Color
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+            VideoNotePreview(session: recorder.capture.session)
+                .frame(width: 280, height: 280)
+                .clipShape(.circle)
+                .overlay {
+                    Circle()
+                        .trim(from: 0, to: min(recorder.duration / VideoNoteRecorder.maxDuration, 1))
+                        .stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(-6)
+                }
+                .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
+                .scaleEffect(shown ? 1 : 0.4)
+                .offset(y: shown ? 0 : 220)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            // Выкатывается от кнопки записи в центр.
+            withAnimation(.spring(duration: 0.4, bounce: 0.2)) { shown = true }
+        }
     }
 }
