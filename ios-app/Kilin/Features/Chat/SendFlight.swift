@@ -138,18 +138,25 @@ extension View {
             KeyframeTrack(\.y) {
                 CubicKeyframe(3, duration: 0.07)        // замах вниз
                 CubicKeyframe(-22, duration: 0.15)      // выстрел вверх
-                LinearKeyframe(12, duration: 0.02)      // невидимой — под кнопку
-                SpringKeyframe(0, duration: 0.3, spring: .snappy)
+                LinearKeyframe(10, duration: 0.02)      // невидимой — под кнопку
+                // Возврат — кубической кривой, а не пружиной: пружина за
+                // отведённое время не успевала дойти до нуля, и стрелка так и
+                // оставалась ниже центра. Последний кадр каждой дорожки —
+                // ровно состояние покоя (y 0, масштаб 1, непрозрачность 1).
+                CubicKeyframe(0, duration: 0.22)
+                LinearKeyframe(0, duration: 0.05)
             }
             KeyframeTrack(\.scale) {
                 CubicKeyframe(0.8, duration: 0.07)
                 CubicKeyframe(1, duration: 0.15)
+                LinearKeyframe(1, duration: 0.29)
             }
             KeyframeTrack(\.opacity) {
                 LinearKeyframe(1, duration: 0.1)
                 LinearKeyframe(0, duration: 0.12)
                 LinearKeyframe(0, duration: 0.04)
-                LinearKeyframe(1, duration: 0.18)
+                LinearKeyframe(1, duration: 0.15)
+                LinearKeyframe(1, duration: 0.1)
             }
         }
     }
