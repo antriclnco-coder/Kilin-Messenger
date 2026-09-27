@@ -11,6 +11,7 @@ struct ComposerView: View {
     var isGroup: Bool
 
     @Environment(ThemeStore.self) private var themes
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var accent: Color { themes.current.accentColor }
 
     @State private var recorder = VoiceRecorder()
@@ -23,6 +24,10 @@ struct ComposerView: View {
     @State private var showFiles = false
     @State private var processing = false
     @State private var sentCount = 0
+    /// Стрелка «выстреливает» (`sendArrowLaunch`), а кнопка «Отправить» ещё
+    /// ~0,26 с не превращается в микрофон — пузырь вылетает именно из неё.
+    @State private var launchTick = 0
+    @State private var launching = false
     @State private var mediaError: String?
     @State private var showSchedule = false
     @State private var showScheduled = false
@@ -110,6 +115,14 @@ struct ComposerView: View {
                     }
                 }
             }
+            // Точка вылета своего сообщения — центр кнопки справа (44×44):
+            // «Отправить» и при наборе, и при записи голосового.
+            .onGeometryChange(for: CGPoint.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                return CGPoint(x: frame.maxX - 22, y: frame.maxY - 22)
+            } action: { center in
+                store.sendOrigin = center
+            }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -123,6 +136,7 @@ struct ComposerView: View {
         .animation(Self.motion, value: store.notice)
         .animation(Self.motion, value: smartReplies.suggestions)
         .animation(Self.motion, value: mediaError)
+        .animation(Self.motion, value: launching)
         .sheet(isPresented: $showSchedule) {
             SchedulePickerSheet { date in
                 Task { await store.schedule(at: date) }
@@ -173,7 +187,9 @@ struct ComposerView: View {
                 mediaError = error.localizedDescription
             }
         }
-        .sensoryFeedback(.success, trigger: sentCount)
+        // Мягкий короткий толчок в момент вылета: «успех» с двойным
+        // стуком был слишком тяжёлым для каждого сообщения.
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.8), trigger: sentCount)
         .task(id: store.timeline.last?.id) {
             // Kilin и так ответит сам — подсказывать ответы ему незачем.
             guard !store.isAssistant else { return }
@@ -221,11 +237,12 @@ struct ComposerView: View {
             .glassEffectID("field", in: glass)
             .onSubmit { send() }
 
-        if hasText || store.editing != nil {
+        if hasText || store.editing != nil || launching {
             Button(action: send) {
                 Image(systemName: store.editing == nil ? "arrow.up" : "checkmark")
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.white)
+                    .sendArrowLaunch(trigger: launchTick, isEnabled: !reduceMotion)
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }
@@ -240,8 +257,9 @@ struct ComposerView: View {
             }
             // При редактировании кнопка видна и с пустым полем — но пустым
             // сообщение не сохранить, пусть это будет видно.
-            .disabled(!hasText)
-            .opacity(hasText ? 1 : 0.5)
+            // Во время вылета поле уже пустое, но кнопка не тускнеет.
+            .disabled(!hasText && !launching)
+            .opacity(hasText || launching ? 1 : 0.5)
             .accessibilityLabel(store.editing == nil ? "Отправить" : "Сохранить")
             .keyboardShortcut(.return, modifiers: .command)
         } else if store.assistant?.isBusy == true {
@@ -371,9 +389,23 @@ struct ComposerView: View {
 
     private func send() {
         guard hasText else { return }
+        let isNew = store.editing == nil
         store.sendText()
         sentCount += 1
         smartReplies.suggestions = []
+        if isNew { launchSendButton() }
+    }
+
+    /// Стрелка вылетает, кнопка остаётся «Отправить», пока пузырь выходит из неё.
+    private func launchSendButton() {
+        launchTick += 1
+        launching = true
+        let tick = launchTick
+        Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            // Отправили ещё раз — кнопку отпустит уже новая отправка.
+            if launchTick == tick { launching = false }
+        }
     }
 
     private func startRecording() async {

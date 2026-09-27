@@ -24,6 +24,12 @@ struct ChatView: View {
     @State private var confirmClear = false
     /// Согласие на отправку переписки нейросети (только чат с Kilin).
     @State private var assistantConsent = AssistantConsent.isGiven
+    /// Своё сообщение ушло, пока лента у низа: ждём, на сколько она вырастет.
+    @State private var liftArmedAt: Date?
+    /// На сколько лента выросла от отправки — строки доезжают вверх (`FeedLift`).
+    @State private var lift = FeedLift.Pulse()
+    /// Верх видимой области ленты — там прилипает заголовок дня.
+    @State private var topInset: CGFloat = 0
 
     init(chatId: String, app: AppModel) {
         _store = State(initialValue: ChatStore(chatId: chatId, api: app.api, myUsername: app.myUsername))
@@ -63,6 +69,7 @@ struct ChatView: View {
                     ForEach(store.sections) { day in
                         Section {
                             ForEach(day.rows) { row in
+                                let launch = store.launch?.rowId == row.id ? store.launch : nil
                                 // Строка перерисовывается, только если изменилось
                                 // её сообщение: опрос раз в 2 с не трогает всю ленту.
                                 MessageRow(
@@ -80,10 +87,15 @@ struct ChatView: View {
                                     actions: actions
                                 )
                                 .equatable()
+                                // Своё только что отправленное вылетает из кнопки,
+                                // остальные строки плавно уступают ему место.
+                                .modifier(SendFlight(launch: launch))
+                                .modifier(FeedLift(pulse: lift, isActive: launch == nil))
                                 .id(row.id)
                             }
                         } header: {
                             DayHeader(date: day.date)
+                                .modifier(FeedLift(pulse: lift, pinnedEdge: topInset))
                         }
                     }
 
@@ -125,15 +137,36 @@ struct ChatView: View {
             // сервером (локальный id → настоящий) не дёргает прокрутку.
             // У низа ленту держит `defaultScrollAnchor(.bottom, for: .sizeChanges)` —
             // своей анимированной прокрутки поверх неё не делаем (две сразу давали тряску).
-            .onChange(of: store.sections.last?.rows.last?.id) { oldId, _ in
+            .onChange(of: store.sections.last?.rows.last?.id) { oldId, newId in
                 guard oldId != nil, let last = store.timeline.last else { return }
                 if atBottom {
+                    // Своё с панели ввода: лента сейчас вырастет и прыгнет вверх
+                    // на высоту пузыря — этот прыжок сгладит `FeedLift`.
+                    if last.isOwn, !reduceMotion, let newId, newId == store.launch?.rowId {
+                        liftArmedAt = .now
+                    }
                     proxy.scrollTo(Self.bottomID, anchor: .bottom)
                 } else if last.isOwn {
                     withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                 } else {
                     unseenCount += 1
                 }
+            }
+            // Прирост высоты ленты от своего сообщения = на сколько подвинулись
+            // строки. Приходит в том же обновлении, что и вставка строки.
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height
+            } action: { oldHeight, newHeight in
+                guard let armed = liftArmedAt else { return }
+                liftArmedAt = nil
+                let grown = newHeight - oldHeight
+                guard armed.timeIntervalSinceNow > -0.3, grown > 1, grown < 800 else { return }
+                lift = FeedLift.Pulse(height: grown, token: lift.token + 1)
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentInsets.top
+            } action: { _, top in
+                topInset = top
             }
             .overlay(alignment: .bottomTrailing) {
                 scrollDownButton(proxy: proxy)
