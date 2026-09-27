@@ -580,13 +580,13 @@ struct MessageRow: View, Equatable {
         } else {
             ControlGroup {
                 ForEach(Palette.reactions.prefix(4), id: \.self) { emoji in
-                    Button(emoji) { actions.react(emoji, message) }
+                    Button(emoji) { reactAfterMenu(emoji) }
                 }
             }
             .controlGroupStyle(.compactMenu)
             Menu("Другие реакции", systemImage: "face.smiling") {
                 ForEach(Palette.reactions.dropFirst(4), id: \.self) { emoji in
-                    Button(emoji) { actions.react(emoji, message) }
+                    Button(emoji) { reactAfterMenu(emoji) }
                 }
             }
             Divider()
@@ -621,6 +621,20 @@ struct MessageRow: View, Equatable {
             }
         }
     }
+
+    /// Реакция из контекстного меню — когда превью меню вернулось на место.
+    /// Сразу пузырь менял размер прямо под улетающим превью: оно промахивалось
+    /// мимо пузыря и с рывком «доезжало» до него.
+    private func reactAfterMenu(_ emoji: String) {
+        let message = message, react = actions.react
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Self.menuDismissDelay))
+            react(emoji, message)
+        }
+    }
+
+    /// Сколько длится закрытие контекстного меню.
+    private static let menuDismissDelay = 400
 
     // MARK: Свайп влево — ответить
 
@@ -823,7 +837,9 @@ struct ReactionsRow: View {
                 .transition(.scale(scale: 0.4).combined(with: .opacity))
             }
         }
-        .animation(.spring(duration: 0.3, bounce: 0.35), value: reactions)
+        // Своей анимации у таблеток нет: они едут в той же, что и пузырь
+        // (`ChatStore.toggleReaction`). Отдельная пружина с отскоком
+        // выносила их за края пузыря, пока тот менял размер.
     }
 
     private func chip(_ reaction: ReactionSummary) -> some View {

@@ -555,7 +555,9 @@ final class ChatStore {
             } else {
                 reactions.append(ReactionSummary(emoji: emoji, count: 1, mine: true))
             }
-            withAnimation(.bouncy) { messages[index].reactions = reactions }
+            // Без отскока: пузырь и высота ленты перелетали итоговый размер
+            // и откатывались — сообщение «уезжало» и возвращалось.
+            withAnimation(.snappy(duration: 0.25)) { messages[index].reactions = reactions }
         }
         await mutate { try await api.toggleReaction(chatId, message.id, emoji: emoji) }
     }
