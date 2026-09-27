@@ -5,6 +5,8 @@ import SwiftUI
 @Observable
 final class ChatStore {
     let chatId: String
+    /// Запись кружка: пишет панель ввода, видоискатель посреди ленты рисует `ChatView`.
+    let videoNote = VideoNoteRecorder()
     private let api: APIClient
     private let myUsername: String
 
