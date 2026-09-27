@@ -6,7 +6,9 @@ import {
 import { clientIp, hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_EMAIL = 254; // предел адреса по RFC 5321
 const MIN_PASSWORD = 8;
+const MAX_PASSWORD = 256; // пароль длиннее — только лишняя нагрузка на scrypt
 
 export async function POST(request: Request) {
   let body: { email?: string; password?: string };
@@ -16,10 +18,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
 
-  const email = (body.email ?? "").trim();
-  const password = body.password ?? "";
+  // Открытый маршрут: поле не той формы — это «неверные данные», а не падение сервера.
+  const email = typeof body.email === "string" ? body.email.trim() : "";
+  const password = typeof body.password === "string" ? body.password : "";
 
-  if (!EMAIL_PATTERN.test(email)) {
+  if (!EMAIL_PATTERN.test(email) || email.length > MAX_EMAIL) {
     return Response.json(
       { error: "Введите корректный адрес почты" },
       { status: 400 },
@@ -28,6 +31,12 @@ export async function POST(request: Request) {
   if (password.length < MIN_PASSWORD) {
     return Response.json(
       { error: `Пароль должен быть не короче ${MIN_PASSWORD} символов` },
+      { status: 400 },
+    );
+  }
+  if (password.length > MAX_PASSWORD) {
+    return Response.json(
+      { error: `Пароль должен быть не длиннее ${MAX_PASSWORD} символов` },
       { status: 400 },
     );
   }

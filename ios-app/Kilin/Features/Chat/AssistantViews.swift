@@ -136,18 +136,7 @@ struct AssistantEmptyState: View {
     }
 }
 
-/// Согласие перед первым сообщением Kilin (App Store 5.1.2(i): передача данных
-/// стороннему ИИ — только с явного разрешения). Хранится на устройстве.
-enum AssistantConsent {
-    private static let key = "kilin.assistant.consent"
-
-    static var isGiven: Bool {
-        get { UserDefaults.standard.bool(forKey: key) }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
-    }
-}
-
-/// Карточка вместо поля ввода, пока согласия нет.
+/// Карточка вместо поля ввода, пока согласия нет (`AssistantConsent` — в `Shared/Models.swift`).
 struct AssistantConsentCard: View {
     var onAccept: () -> Void
 

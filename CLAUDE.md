@@ -23,3 +23,38 @@ iOS-клиента из `ios-app/` (свои правила — `ios-app/CLAUDE.
 `deploy/README.md`. Указание из `AGENTS.md` про документацию Next.js
 относится к серверному коду (`src/`, конфиги Next.js), для `ios-app/` и
 `bot/` оно не нужно.
+
+## Карта сервера
+
+| Где | Что |
+|---|---|
+| `src/app/api/*/route.ts` | тонкие маршруты: разбор тела, вход (`getUserFromRequest`), вызов lib, JSON |
+| `src/lib/db.ts` | файл `.data/db.json`; всё, что меняет базу, — внутри `transaction()` |
+| `src/lib/chat-store.ts` | чаты, сообщения, вложения (`validateAttachment`), пересылка, чат с Kilin (`ensureAssistantChat`) |
+| `src/lib/assistant*.ts` | ИИ-ассистент Kilin (логин `support`, `SUPPORT_USER_ID`), поток ответа, лимиты |
+| `src/lib/moderation.ts` | блокировки (`blockReason`) и жалобы — проверять для всего, что доставляется в личку |
+| `src/lib/call-store.ts`, `turn.ts` | звонки (только личный чат двух людей) и TURN |
+| `src/lib/push.ts`, `apns.ts` | токены устройств и отправка APNs |
+| `src/instrumentation.ts` | фоновая доставка отложенных |
+| `scripts/smoke-api.mjs` | живой смоук-тест API (только localhost) |
+
+Контракт API для приложения — `docs/api.md`: меняется маршрут → меняется
+справочник, Swift-модели в `ios-app/Shared/` и смоук-тест в одном изменении
+(порядок — скилл `kilin-api-change`). Сервер обратно совместим со старыми
+сборками приложения. `docs/ios-claude-code-prompt.md` и
+`docs/ios-migration-plan.md` — исторические, как контракт не использовать.
+Последний аудит и список известных проблем — `docs/audit-2026-09.md`.
+
+## Проверки и скиллы проекта
+
+| Когда | Что |
+|---|---|
+| правка `src/`, `scripts/`, `package*.json` | `bash .claude/skills/kilin-server-check/scripts/check.sh` (lint, типы, сборка, смоук-тест; `--quick` — без сборки и смоука) |
+| правка `ios-app/**/*.swift` | `node .claude/skills/swift-syntax-check/scripts/check.mjs` (Xcode в облаке нет — только синтаксис) |
+| новый/изменённый маршрут | скилл `kilin-api-change` |
+| выкладка в `main` | скилл `kilin-ship` |
+| вопросы про рабочий сервер, логи, `.env` | скилл `kilin-server-ops` (SSH из сессии нет) |
+
+Те же проверки идут в GitHub Actions (`.github/workflows/checks.yml`) на
+каждый pull request: перед влитием дождаться зелёного результата.
+iOS-скиллы — `ios-app/CLAUDE.md` и `docs/ios-skills.md`.

@@ -1,0 +1,46 @@
+# Проверки каждого pull request и main: сервер (ESLint, TypeScript, сборка,
+# смоук-тест API на временном сервере) и синтаксис изменённых Swift-файлов.
+# Те же скрипты запускаются локально — см. .claude/skills/kilin-server-check
+# и .claude/skills/swift-syntax-check.
+name: Проверки
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Сервер
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Lint, типы, сборка, смоук-тест
+        run: bash .claude/skills/kilin-server-check/scripts/check.sh
+
+  swift:
+    name: Swift (синтаксис)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Новые ошибки разбора в изменённых .swift
+        run: node .claude/skills/swift-syntax-check/scripts/check.mjs --base "origin/${{ github.base_ref || 'main' }}"

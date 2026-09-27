@@ -58,6 +58,6 @@ export async function DELETE(request: Request) {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
   if (!body.token) return Response.json({ error: "Нужен token" }, { status: 400 });
-  await removeApnsToken(body.token.toLowerCase());
+  await removeApnsToken(user.id, body.token.toLowerCase());
   return Response.json({ ok: true });
 }

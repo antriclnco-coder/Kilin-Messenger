@@ -76,6 +76,8 @@ struct AvatarView: View {
 }
 
 /// Аватар Kilin: градиент иконки приложения и «искры».
+/// Размер задаёт сам: `Circle` без рамки занимает всё предложенное место,
+/// и в приветствии пустого чата круг растягивался на всю ширину экрана.
 struct KilinAvatarFace: View {
     var size: CGFloat
 
@@ -92,6 +94,7 @@ struct KilinAvatarFace: View {
                 .font(.system(size: size * 0.44, weight: .semibold))
                 .foregroundStyle(.white)
         }
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }

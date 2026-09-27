@@ -27,9 +27,17 @@ const removeApnsTokens = transaction(async function removeApnsTokens(tokens: str
   await saveDb(db);
 });
 
-export async function removeApnsToken(token: string): Promise<void> {
-  await removeApnsTokens([token]);
-}
+// Отписка устройства по просьбе пользователя — только его собственного токена:
+// чужой токен так не отключить, даже зная его.
+export const removeApnsToken = transaction(async function removeApnsToken(
+  userId: string,
+  token: string,
+): Promise<void> {
+  const db = await loadDb();
+  const before = (db.apnsTokens ?? []).length;
+  db.apnsTokens = (db.apnsTokens ?? []).filter((t) => !(t.token === token && t.userId === userId));
+  if (db.apnsTokens.length !== before) await saveDb(db);
+});
 
 type PushPayload = {
   title: string;

@@ -6,6 +6,7 @@ import {
   isAvatarDataUrl,
   isAvatarEmoji,
   isAvatarGradientIndex,
+  isScriptableImage,
 } from "./palette";
 import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
 import { ASSISTANT_PROFILE, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
@@ -47,7 +48,7 @@ function validateAttachment(
   if (kind !== "image" && kind !== "video" && kind !== "audio") {
     return { ok: false, reason: "Только фото, видео или голосовое" };
   }
-  if (typeof dataUrl !== "string" || !dataUrl.startsWith(`data:${kind}/`)) {
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith(`data:${kind}/`) || isScriptableImage(dataUrl)) {
     return { ok: false, reason: "Некорректный файл" };
   }
   const limit =
@@ -215,6 +216,16 @@ function ensureSupport(db: Db, userId: string): boolean {
   }
   return changed;
 }
+
+// Чат пользователя с Kilin, даже если он ни разу не открывал список чатов
+// (туда пишет Telegram-бот от имени Kilin). Возвращает id чата.
+export const ensureAssistantChat = transaction(async function ensureAssistantChat(
+  userId: string,
+): Promise<string> {
+  const db = await loadDb();
+  if (ensureSupport(db, userId)) await saveDb(db);
+  return dmChatId(userId, SUPPORT_USER_ID);
+});
 
 // «Избранное» заводим так же лениво, как чат с поддержкой.
 function ensureSaved(db: Db, userId: string): boolean {
@@ -1191,6 +1202,12 @@ export const forwardMessage = transaction(async function forwardMessage(
   }
   if (!target || !target.members.includes(userId)) {
     return { ok: false, reason: "Чат для пересылки не найден" };
+  }
+  // Как и обычная отправка: пересылкой в личку блокировку не обойти.
+  if (target.kind === "dm") {
+    const other = target.members.find((id) => id !== userId);
+    const blocked = other ? blockReason(db, userId, other) : null;
+    if (blocked) return { ok: false, reason: blocked };
   }
 
   const message = db.messages.find((m) => m.id === messageId && m.chatId === sourceChatId);

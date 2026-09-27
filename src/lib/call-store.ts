@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { loadDb, redisCommand, redisEnabled } from "@/lib/db";
+import { SUPPORT_USER_ID } from "@/lib/support";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -55,9 +56,11 @@ type LocalEntry = { v: unknown; exp: number };
 let localQueue: Promise<unknown> = Promise.resolve();
 function withLocal<T>(fn: (store: Record<string, LocalEntry>) => T): Promise<T> {
   const run = localQueue.then(async () => {
+    let raw = "";
     let store: Record<string, LocalEntry> = {};
     try {
-      store = JSON.parse(await readFile(CALLS_FILE, "utf8")) as Record<string, LocalEntry>;
+      raw = await readFile(CALLS_FILE, "utf8");
+      store = JSON.parse(raw) as Record<string, LocalEntry>;
     } catch {
       // Файла нет — начинаем с пустого.
     }
@@ -66,9 +69,14 @@ function withLocal<T>(fn: (store: Record<string, LocalEntry>) => T): Promise<T> 
       if (!entry || typeof entry !== "object" || !("exp" in entry) || entry.exp <= now) delete store[key];
     }
     const result = fn(store);
-    await mkdir(DATA_DIR, { recursive: true });
-    await writeFile(CALLS_FILE + ".tmp", JSON.stringify(store));
-    await rename(CALLS_FILE + ".tmp", CALLS_FILE);
+    // Чтение (приложение ищет входящий звонок раз в 2 с) ничего не меняет —
+    // файл переписываем, только если что-то изменилось.
+    const next = JSON.stringify(store);
+    if (next !== raw) {
+      await mkdir(DATA_DIR, { recursive: true });
+      await writeFile(CALLS_FILE + ".tmp", next);
+      await rename(CALLS_FILE + ".tmp", CALLS_FILE);
+    }
     return result;
   });
   localQueue = run.catch(() => undefined);
@@ -133,11 +141,17 @@ const other = (role: CallRole): CallRole => (role === "from" ? "to" : "from");
 
 /* ----- Состояние звонка ----- */
 
-// Участники чата по id: звонок можно звать только в личном чате.
-export async function chatMembers(chatId: string): Promise<string[] | null> {
+// Кому звоним: только в личном чате двух людей — не в группе,
+// не в «Избранном» и не Kilin (отвечать на звонок там некому).
+async function callee(chatId: string, fromUserId: string): Promise<{ ok: true; toUserId: string } | { ok: false; reason: string }> {
   const db = await loadDb();
   const chat = db.chats.find((c) => c.id === chatId);
-  return chat ? chat.members : null;
+  if (!chat || !chat.members.includes(fromUserId)) return { ok: false, reason: "Чат не найден" };
+  const toUserId = chat.members.find((id) => id !== fromUserId);
+  if (chat.kind !== "dm" || chat.members.length !== 2 || !toUserId || toUserId === SUPPORT_USER_ID) {
+    return { ok: false, reason: "Звонить можно только в личном чате" };
+  }
+  return { ok: true, toUserId };
 }
 
 export async function getChatCall(chatId: string): Promise<CallState | null> {
@@ -252,11 +266,9 @@ export async function startCall(
   fromUserId: string,
   offer: Sdp,
 ): Promise<{ ok: true; call: CallState } | { ok: false; reason: string }> {
-  const members = await chatMembers(chatId);
-  if (!members || members.length !== 2 || !members.includes(fromUserId)) {
-    return { ok: false, reason: "Чат не найден" };
-  }
-  const toUserId = members.find((id) => id !== fromUserId) as string;
+  const target = await callee(chatId, fromUserId);
+  if (!target.ok) return target;
+  const { toUserId } = target;
 
   const existing = await getChatCall(chatId);
   if (existing && existing.status !== "ended" && !(await staleRole(existing))) {

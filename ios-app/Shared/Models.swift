@@ -138,6 +138,24 @@ enum KilinAssistant {
     }
 }
 
+/// Согласие на передачу переписки с Kilin нейросети (App Store 5.1.2(i):
+/// данные стороннему ИИ — только с явного разрешения). Хранится в группе
+/// приложений: «Поделиться → Kilin» тоже должно его видеть.
+enum AssistantConsent {
+    private static let key = "kilin.assistant.consent"
+
+    static var isGiven: Bool {
+        get {
+            if AppConfig.sharedDefaults.bool(forKey: key) { return true }
+            // Прежние версии хранили согласие только у приложения — переносим.
+            guard UserDefaults.standard.bool(forKey: key) else { return false }
+            AppConfig.sharedDefaults.set(true, forKey: key)
+            return true
+        }
+        set { AppConfig.sharedDefaults.set(newValue, forKey: key) }
+    }
+}
+
 struct ReactionSummary: Codable, Hashable {
     var emoji: String
     var count: Int

@@ -1,12 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { getUserByUsername } from "@/lib/auth";
-import { sendMessage } from "@/lib/chat-store";
-import { SUPPORT_USER_ID } from "@/lib/support";
+import { ensureAssistantChat, sendMessage } from "@/lib/chat-store";
+import { plainPreview } from "@/lib/assistant-prompt";
+import { pushToUser } from "@/lib/push";
+import { SUPPORT_DISPLAY_NAME, SUPPORT_USER_ID, SUPPORT_USERNAME } from "@/lib/support";
 
 /*
-  Внутренний эндпоинт для Telegram-бота (bot/bot.mjs): админ ответил
-  юзеру в телеграме — бот кладёт ответ в чат с поддержкой от имени
-  support. Защита общим секретом BOT_SECRET из .env.
+  Внутренний эндпоинт для Telegram-бота (bot/bot.mjs): админ пишет
+  человеку командой /to — бот кладёт сообщение в его чат с Kilin от имени
+  Kilin и шлёт push. Защита общим секретом BOT_SECRET из .env.
 */
 
 export async function POST(request: Request) {
@@ -40,12 +42,24 @@ export async function POST(request: Request) {
     return Response.json({ error: "Пользователь не найден" }, { status: 404 });
   }
 
-  // Чат пользователя с поддержкой мог ещё не существовать, если он ни разу
+  // Чат пользователя с Kilin мог ещё не существовать, если он ни разу
   // не открывал список чатов — создаём так же, как в listChats.
-  const supportChatId = `dm:${[target.id, SUPPORT_USER_ID].sort().join(":")}`;
+  const supportChatId = await ensureAssistantChat(target.id);
   const result = await sendMessage(supportChatId, SUPPORT_USER_ID, text);
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
+  }
+  // Без push человек не узнал бы о сообщении, пока сам не откроет чат
+  // (если только он не выключил звук этого чата).
+  if (result.kind === "sent" && !result.duplicate && !result.recipients.some((r) => r.muted)) {
+    void pushToUser(target.id, {
+      title: SUPPORT_DISPLAY_NAME,
+      body: plainPreview(text) || "Новое сообщение",
+      chatId: supportChatId,
+      tag: `kilin-${supportChatId}`,
+      messageId: result.messageId,
+      sender: SUPPORT_USERNAME,
+    }).catch(() => undefined);
   }
   return Response.json({ ok: true });
 }

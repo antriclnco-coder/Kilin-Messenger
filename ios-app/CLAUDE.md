@@ -1,8 +1,10 @@
 # iOS-клиент Kilin — памятка для работы
 
 Читается автоматически при работе в `ios-app/`. Инструкция по запуску —
-`README.md` рядом, исходное ТЗ — `../docs/ios-claude-code-prompt.md`,
-план — `../docs/ios-migration-plan.md`, каталог скиллов — `../docs/ios-skills.md`.
+`README.md` рядом, контракт API — `../docs/api.md`, каталог скиллов —
+`../docs/ios-skills.md`, последний аудит — `../docs/audit-2026-09.md`.
+Исходное ТЗ (`../docs/ios-claude-code-prompt.md`) и план
+(`../docs/ios-migration-plan.md`) — исторические.
 
 ## Стек
 
@@ -34,7 +36,7 @@
 | `Kilin/Features/Chat/ChatTimeline.swift` | группировка ленты по дням и сериям; стабильный id строки (локальный id своего сообщения остаётся после подтверждения сервером) |
 | `Kilin/Features/Chat/SwipeToReplyGesture.swift` | свайп «ответить» на UIKit-распознавателе — не конфликтует с прокруткой ленты |
 | `Kilin/Stores/ChatListStore.swift` | список чатов, папки, закреплённые чаты, снимок для виджета; обновление по сигналу потока, опрос 30 с (без потока — 3 с) |
-| `Kilin/Stores/AssistantStream.swift`, `Kilin/Features/Chat/AssistantViews.swift` | чат с ИИ-ассистентом Kilin (бывшая «Поддержка», логин `support`, `KilinAssistant` в `Shared/Models.swift`): поток хода ответа `GET /api/chats/<id>/assistant` (SSE, текст копится и отрисовывается ~16 раз в секунду), живой пузырь, ошибка с «Повторить», приветствие с подсказками, согласие на передачу переписки ИИ (App Store 5.1.2(i)). Стоп — кнопка вместо микрофона (`ComposerView`), «Ответить заново» и «Очистить переписку» — `ChatStore`. Голосовые для Kilin расшифровываются сразу после отправки. Нейросеть вызывает сервер (`src/lib/assistant*.ts`), ключа в приложении нет |
+| `Kilin/Stores/AssistantStream.swift`, `Kilin/Features/Chat/AssistantViews.swift` | чат с ИИ-ассистентом Kilin (бывшая «Поддержка», логин `support`, `KilinAssistant` в `Shared/Models.swift`): поток хода ответа `GET /api/chats/<id>/assistant` (SSE, текст копится и отрисовывается ~16 раз в секунду), живой пузырь, ошибка с «Повторить», приветствие с подсказками, согласие на передачу переписки ИИ (App Store 5.1.2(i); `AssistantConsent` в `Shared/Models.swift`, хранится в группе приложений — его читает и «Поделиться»). Стоп — кнопка вместо микрофона (`ComposerView`), «Ответить заново» и «Очистить переписку» — `ChatStore`. Голосовые для Kilin расшифровываются сразу после отправки. Нейросеть вызывает сервер (`src/lib/assistant*.ts`), ключа в приложении нет |
 | `Kilin/Design/MarkdownParser.swift` | разбор Markdown по блокам: заголовки, списки (вложенные, чек-листы), цитаты, код (незакрытый — до конца, для потока), таблицы GFM, разделители. Отрисовка — `MarkdownText` (строчная разметка — `AttributedString(markdown:)`), превью без разметки — `MarkdownText.plain` |
 | `Kilin/Stores/RealtimeClient.swift` | поток `/api/events` (SSE): сигнал `.kilinRealtimeChange`, переподключение с паузой |
 | `Kilin/Stores/Outbox.swift` | очередь неотправленных на диске: переживает перезапуск, досылает по сети/сигналу, `clientId` против дублей |
@@ -44,19 +46,20 @@
 | `Kilin/Media/PhotoLibrary.swift` | PhotoKit: доступ (полный / «только выбранные» / нет), альбомы, миниатюры потоком (черновая → чёткая), оригиналы для отправки с докачкой из iCloud |
 | `Kilin/Intelligence/Transcriber.swift` | расшифровка голосовых (`SFSpeechRecognizer`, на устройстве, если язык поддерживается) |
 | `KilinWidget/` | виджет «Чаты Kilin» (WidgetKit): читает `WidgetSnapshot` из группы приложений |
-| `KilinShare/` | «Поделиться → Kilin»: текст, ссылка, фото; отправляет сам, токен — из общей группы Keychain |
+| `KilinShare/` | «Поделиться → Kilin»: текст, ссылка, фото; отправляет сам, токен — из общей группы Keychain. Чат с Kilin показывается только после согласия (`AssistantConsent`) |
 | `Kilin/Stores/MediaStore.swift`, `LocalCache.swift` | медиа с Bearer на диск, кэш/черновики. Размер фото/видео (`width`/`height`) клиент шлёт с файлом, сервер отдаёт в `attachment` — рамка в ленте сразу нужной пропорции; для старых сообщений пропорции запоминает `MediaAspect` |
 | `Kilin/Media/*` | сжатие фото/видео под лимиты data-URL, запись голосовых |
 | `Kilin/Features/*` | экраны; самые крупные — `ChatView`, `MessageRow`, `ComposerView` |
-| `Kilin/Design/*` | `AvatarView`, `Glass.swift`, `MarkdownText`, форматтеры |
+| `Kilin/Design/*` | `AvatarView` (лого Kilin — `KilinAvatarFace`, рисуется в рамке `size`: без неё растягивается на весь экран), `Glass.swift`, `MarkdownText`, форматтеры |
 | `Kilin/Design/TabIcons.swift` | иконки вкладок, нарисованные кодом (сетка 24×24): контур/заливка и кадры анимации выбора. Системный таб-бар не проигрывает `symbolEffect`, поэтому `MainTabView` меняет кадры сам (60 к/с, по времени). Аватарка «Профиля» — `TabAvatar.popFrames` |
 | `Kilin/Design/Theme.swift` | оформление: светлая/тёмная (`AppearanceMode`), темы чата (`ChatTheme`, готовые — `presets`), `ThemeStore` в окружении (UserDefaults), обои `ChatWallpaper`. Экраны — `Features/Settings/AppearanceView`, `ThemeEditorView`. Акцент — через `.tint` в `RootView`: вместо `Color.accentColor` писать `.tint` или `themes.current.accentColor` |
 | `Shared/*` | модели, `APIClient`, Keychain, `AppConfig` — общие с расширением |
 | `KilinNotificationService/` | NSE: аватар отправителя в уведомлении |
 | `Config/` | `Kilin.xcconfig` (адрес сервера, Bundle ID), Info.plist, entitlements (платные и `-Free`) |
+| `*/PrivacyInfo.xcprivacy` | манифесты приватности приложения и каждого расширения: новое «required reason» API (UserDefaults, время файлов и т. п.) или новые собираемые данные — дописать сюда |
 
 Проект использует синхронизируемые папки (`PBXFileSystemSynchronizedRootGroup`):
-новый `.swift`-файл в `Kilin/`, `Shared/`, `KilinTests/` подхватывается сам —
+новый файл в `Kilin/`, `Shared/`, `KilinTests/` и папках расширений подхватывается сам —
 `project.pbxproj` для этого править не нужно.
 
 ## Правила
@@ -64,23 +67,32 @@
 1. **Не выдумывать API.** Сомнение в сигнатуре — проверить по документации
    Apple (`https://developer.apple.com/tutorials/data/documentation/<путь>.json`).
    Всё из iOS 27 — только за `if #available(iOS 27, *)` с фолбэком.
-2. **Серверный контракт** — в `../docs/ios-claude-code-prompt.md`, раздел 2.
-   Меняем сервер → правим `src/app/api/*` и Swift-модели в `Shared/Models.swift`
-   в одном изменении. id чатов с `:` — всегда через `APIClient.segment`.
-3. **Звонки:** на каждый VoIP-push — сразу `reportNewIncomingCall`, иначе iOS
+2. **Серверный контракт** — `../docs/api.md`. Меняем сервер → правим
+   `src/app/api/*`, справочник и Swift-модели в `Shared/Models.swift` в одном
+   изменении (скилл `kilin-api-change`). id чатов с `:` — всегда через
+   `APIClient.segment`. Новые поля — с мягким декодированием.
+3. **`Shared/` собирается в приложение и все три расширения** (NSE, виджет,
+   «Поделиться»): там нельзя API, недоступные расширениям
+   (`UIApplication.shared` и т. п.), и типы из `Kilin/`. Настройки, которые
+   нужны расширениям, — в `AppConfig.sharedDefaults`, не в `UserDefaults.standard`.
+4. **Звонки:** на каждый VoIP-push — сразу `reportNewIncomingCall`, иначе iOS
    перестанет доставлять VoIP. Не выполнять `CXAnswerCallAction`, пока WebRTC
    не готов. Аудио — `RTCAudioSession.useManualAudio` + `didActivate/didDeactivate`.
-4. **Стекло:** стандартные компоненты вместо своих; несколько стеклянных
+5. **Стекло:** стандартные компоненты вместо своих; несколько стеклянных
    элементов — в одном `GlassEffectContainer`; `.clear` — только поверх
    медиа/экрана звонка; не задавать фоны барам.
-5. **Локализация:** интерфейс на русском. Тексты ошибок сервера показываем как есть.
-6. **Логи:** `os.Logger`; токены и тексты сообщений не логировать.
-7. **Секреты** не коммитить: ключ APNs — только в переменных окружения сервера.
+6. **Локализация:** интерфейс на русском. Тексты ошибок сервера показываем как есть.
+7. **Логи:** `os.Logger`; токены и тексты сообщений не логировать.
+8. **Секреты** не коммитить: ключ APNs — только в переменных окружения сервера.
 
 ## Проверка изменений
 
 В облачной сессии (Linux) **нет Xcode и Swift** — собрать и запустить
 приложение нельзя. Поэтому:
+- `node ../.claude/skills/swift-syntax-check/scripts/check.mjs` (из корня —
+  `node .claude/skills/swift-syntax-check/scripts/check.mjs`): новые ошибки
+  разбора в изменённых `.swift` (скобки, опечатки, оборванные выражения).
+  Типы и concurrency он не проверяет. Тот же прогон — в CI на каждый PR;
 - сверять каждое новое API с документацией Apple (см. правило 1);
 - перечитывать дифф на ошибки Swift 6 concurrency и опечатки в типах;
 - в ответе пользователю честно писать, что код не компилировался, и просить
@@ -109,6 +121,13 @@
 | Перед отправкой в App Store | `appstore-review` |
 | Полный аудит кодовой базы | `ios-code-audit` |
 | Сборка и отладка на симуляторе (только Mac) | `ios-debugger-agent` |
+| Виджет «Чаты Kilin» | `widgetkit` |
+| Медиатека, камера, `AttachmentSheet`, `PhotoLibrary` | `photokit` |
+| Расшифровка голосовых (`Transcriber`) | `speech-recognition` |
+| `FoundationModels`, быстрые ответы | `apple-on-device-ai` |
+| String Catalog, английская локализация | `ios-localization` |
+| Синтаксис Swift в облаке без Xcode | `swift-syntax-check` |
+| Меняется то, что приложение шлёт/получает | `kilin-api-change` |
 
 ## Что известно и ещё не сделано
 
@@ -126,4 +145,8 @@
 - Нет String Catalog (`Localizable.xcstrings`) и английской локализации.
 - Синхронизация — поток SSE `/api/events` + редкий опрос. Пагинация ленты
   и медиа вне JSON — доработки сервера (см. план, этап 0).
+- Правки аудита 09.2026 (лого Kilin, согласие в «Поделиться», манифесты
+  расширений, имя звонящего) проверены только синтаксически — нужна сборка
+  в Xcode. Прочие находки по iOS (Swift 5, ответ из уведомления в чат Kilin
+  без согласия и др.) — `../docs/audit-2026-09.md`.
 - Код ещё не собирался компилятором Swift (см. `README.md`, раздел «Важно»).

@@ -1,6 +1,6 @@
 # Скиллы для iOS-разработки Kilin
 
-Собрано 25.09.2026. Скиллы — папки с `SKILL.md` в формате Agent Skills:
+Собрано 25.09.2026, дополнено 27.09.2026. Скиллы — папки с `SKILL.md` в формате Agent Skills:
 Claude Code сам подключает нужный, когда задача подходит под его описание,
 или его можно вызвать явно (`/swiftui-pro`). Копии лежат в `.claude/skills/`,
 поэтому работают в любой сессии с этим репозиторием без установки.
@@ -8,8 +8,9 @@ Claude Code сам подключает нужный, когда задача п
 Отбор: только известные авторы из iOS-сообщества, свежие версии (2026),
 лицензии, совместимые с App Store. Из каждого скилла убраны логотипы,
 файлы для других агентов (`agents/openai.yaml`) и тестовые наборы (`evals/`);
-текст не менялся. Скрипты есть только в `swiftui-expert-skill/scripts`
-(разбор трасс Instruments через `xctrace`, работает только на Mac).
+текст не менялся. Из сторонних скриптов — только `swiftui-expert-skill/scripts`
+(разбор трасс Instruments через `xctrace`, работает только на Mac); скрипты
+проектных скиллов (`kilin-server-check`, `swift-syntax-check`) — свои.
 
 ## Установлено в `.claude/skills/`
 
@@ -31,10 +32,28 @@ Claude Code сам подключает нужный, когда задача п
 | `observability` | `Logger`, приватность в логах, signposts, MetricKit | Anton Novoselov — [n0an/Observability-Agent-Skill](https://github.com/n0an/Observability-Agent-Skill) | MIT |
 | `appstore-review` | проверка перед отправкой в App Store (правила 1.2, 5.1.1(v) и др.) | Dann Beauregard — [3paws-ai/mobile-ai-skills](https://github.com/3paws-ai/mobile-ai-skills) | MIT |
 | `ios-code-audit` | полный аудит: баги, мёртвый код, concurrency, безопасность | Chad Etzel — [jazzychad/ios-code-audit](https://github.com/jazzychad/ios-code-audit) | MIT |
+| `widgetkit` | виджет «Чаты Kilin»: таймлайны, App Group, перезагрузка | [dpearson2699/swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) | PolyForm Perimeter 1.0.0¹ |
+| `photokit` | медиатека, `PhotosPicker`, камера (`AttachmentSheet`, `PhotoLibrary`) | [dpearson2699/swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) | PolyForm Perimeter 1.0.0¹ |
+| `speech-recognition` | расшифровка голосовых (`Transcriber`), `SpeechAnalyzer` в iOS 26 | [dpearson2699/swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) | PolyForm Perimeter 1.0.0¹ |
+| `apple-on-device-ai` | `FoundationModels` — быстрые ответы (`SmartReplies`) | [dpearson2699/swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) | PolyForm Perimeter 1.0.0¹ |
+| `ios-localization` | String Catalog, английская локализация, форматтеры | [dpearson2699/swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) | PolyForm Perimeter 1.0.0¹ |
 
 ¹ PolyForm Perimeter разрешает использование и распространение с сохранением
 строки `Required Notice` (она в `LICENSE` внутри папки) для любых целей,
 кроме создания продукта-конкурента самим скиллам. Мессенджер им не конкурирует.
+Скиллы `dpearson2699/swift-ios-skills` — снимок коммита `8d90fd1` (27.09.2026).
+
+## Скиллы проекта
+
+Написаны для Kilin, лежат там же, в `.claude/skills/`.
+
+| Скилл | Для чего |
+|---|---|
+| `swift-syntax-check` | синтаксис изменённых `.swift` без Xcode (tree-sitter-swift): показывает только новые ошибки разбора относительно базы. `--base origin/main`, `--all` |
+| `kilin-server-check` | ESLint, TypeScript, сборка и смоук-тест API на временном сервере с пустой базой |
+| `kilin-api-change` | порядок и чек-листы изменения контракта сервер ↔ приложение |
+| `kilin-ship` | проверки → коммит → PR на русском → CI → влитие в `main` |
+| `kilin-server-ops` | выкладка, логи и диагностика рабочего сервера (команды для владельца) |
 
 ## Найдено, но не установлено
 
@@ -50,7 +69,7 @@ Claude Code сам подключает нужный, когда задача п
 | [App Store Changelog](https://github.com/Dimillian/Skills) | «Что нового» к релизу из git-истории |
 | [App Store Connect CLI](https://github.com/rudrankriyam/app-store-connect-cli-skills) | TestFlight, метаданные, выкладка из терминала (нужен `asc`) |
 | [iOS Simulator Skill](https://github.com/conorluddy/ios-simulator-skill) | управление симулятором (только Mac) |
-| [swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) — ещё 80+ | `swiftui-webkit`, `avkit`, `photokit`, `apple-on-device-ai`, `ios-localization`, `app-intents`, `widgetkit`, `activitykit` и др. |
+| [swift-ios-skills](https://github.com/dpearson2699/swift-ios-skills) — ещё 70+ | `swiftui-webkit`, `avkit`, `app-intents`, `activitykit` и др. |
 | [claude-code-apple-skills](https://github.com/rshankras/claude-code-apple-skills) | генераторы шаблонного кода (онбординг, настройки, пагинация) |
 
 Сводные каталоги: [twostraws/swift-agent-skills](https://github.com/twostraws/swift-agent-skills)
@@ -63,7 +82,8 @@ Claude Code сам подключает нужный, когда задача п
   Нужен для `ios-debugger-agent`. Установка на Mac: `brew tap getsentry/xcodebuildmcp && brew install xcodebuildmcp`
   или `npx -y xcodebuildmcp@latest mcp`.
 - В облачной сессии Claude Code (Linux) Xcode нет: собрать iOS-приложение
-  там нельзя, только писать и ревьюить код. Сборка и тесты — на Mac.
+  там нельзя, только писать и ревьюить код; грубые синтаксические ошибки
+  ловит `swift-syntax-check`. Сборка и тесты — на Mac.
 
 ## Обновление
 
