@@ -177,6 +177,14 @@ struct AttachmentInfo: Codable, Hashable {
     /// сразу нужной пропорции, и лента не прыгает после загрузки.
     var width: Int?
     var height: Int?
+    /// Видеосообщение («кружок»): квадратное видео, лента рисует его кругом.
+    /// Старый сервер поля не пришлёт — тогда это обычное видео.
+    var round: Bool?
+
+    var isRound: Bool { kind == .video && round == true }
+
+    /// Подпись там, где нужен текст: превью, цитата ответа, VoiceOver.
+    var label: String { isRound ? "Видеосообщение" : kind.label }
 
     var aspectRatio: CGFloat? {
         guard let width, let height, width > 0, height > 0 else { return nil }
@@ -243,7 +251,7 @@ struct Message: Codable, Identifiable, Hashable {
     }
 
     /// Черновик своего сообщения, пока сервер его не подтвердил.
-    init(pendingId: String, text: String, sender: String, reply: ReplyPreview?, attachmentKind: AttachmentKind?, localURL: URL?, mediaWidth: Int? = nil, mediaHeight: Int? = nil) {
+    init(pendingId: String, text: String, sender: String, reply: ReplyPreview?, attachmentKind: AttachmentKind?, localURL: URL?, mediaWidth: Int? = nil, mediaHeight: Int? = nil, round: Bool = false) {
         id = pendingId
         self.text = text
         timestamp = Date().timeIntervalSince1970 * 1000
@@ -253,7 +261,7 @@ struct Message: Codable, Identifiable, Hashable {
         reactions = []
         self.reply = reply
         attachment = attachmentKind.map {
-            AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? "файл", url: "", width: mediaWidth, height: mediaHeight)
+            AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? "файл", url: "", width: mediaWidth, height: mediaHeight, round: round ? true : nil)
         }
         edited = false
         delivery = .sending
@@ -267,7 +275,7 @@ struct Message: Codable, Identifiable, Hashable {
     var isPending: Bool { delivery != .sent }
     var previewText: String {
         if !text.isEmpty { return text }
-        return attachment?.kind.label ?? ""
+        return attachment?.label ?? ""
     }
 }
 

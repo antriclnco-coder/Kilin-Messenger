@@ -342,6 +342,7 @@ extension APIClient {
                 payload["width"] = width
                 payload["height"] = height
             }
+            if attachment.round { payload["round"] = true }
             body["attachment"] = payload
         }
         return try await send("POST", "/api/chats/\(Self.segment(chatId))/messages", body: body, as: SendResponse.self)
@@ -498,4 +499,6 @@ struct OutgoingAttachment: Sendable {
     /// Размер фото/видео в пикселях — уходит на сервер вместе с файлом.
     var width: Int? = nil
     var height: Int? = nil
+    /// Видеосообщение («кружок») — только у видео.
+    var round = false
 }

@@ -112,6 +112,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
             return
         }
         stop()
+        RoundVideoPlayer.shared.stop()
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
             try AVAudioSession.sharedInstance().setActive(true)

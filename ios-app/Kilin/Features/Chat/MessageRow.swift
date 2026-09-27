@@ -107,8 +107,8 @@ struct MessageRow: View, Equatable {
                     }
                     .sensoryFeedback(.impact(weight: .light), trigger: heartBurst)
 
-                // У пузырей реакции внутри, у крупных эмодзи пузыря нет.
-                if isJumboEmoji, !message.reactions.isEmpty {
+                // У пузырей реакции внутри, у крупных эмодзи и кружков пузыря нет.
+                if isJumboEmoji || isRoundVideo, !message.reactions.isEmpty {
                     ReactionsRow(reactions: message.reactions, style: .standalone(tint: theme.accentColor)) { emoji in
                         actions.react(emoji, message)
                     }
@@ -199,6 +199,11 @@ struct MessageRow: View, Equatable {
             && !(isGroup && !own && isFirstInRun)
     }
 
+    /// Видеосообщение без подписи — кружок без пузыря, как в Telegram.
+    private var isRoundVideo: Bool {
+        album.isEmpty && message.attachment?.isRound == true && message.text.isEmpty
+    }
+
     /// 1–3 эмодзи без ничего — крупно и без пузыря.
     private var isJumboEmoji: Bool {
         message.attachment == nil && message.reply == nil && message.forwardedFrom == nil
@@ -217,6 +222,8 @@ struct MessageRow: View, Equatable {
                 albumBubble
             } else if isJumboEmoji {
                 jumboEmoji
+            } else if isRoundVideo {
+                roundVideo
             } else if isMediaOnly {
                 mediaBubble
             } else {
@@ -450,6 +457,48 @@ struct MessageRow: View, Equatable {
         ))
     }
 
+    /// Кружок: имя, пересылка и ответ — маленькой плашкой над ним, время — на нём.
+    private var roundVideo: some View {
+        let hasPlaque = (isGroup && !own && isFirstInRun) || message.forwardedFrom != nil || message.reply != nil
+        return VStack(alignment: own ? .trailing : .leading, spacing: 4) {
+            if hasPlaque {
+                VStack(alignment: .leading, spacing: 3) {
+                    if isGroup && !own && isFirstInRun {
+                        Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Palette.fallbackColor(for: message.sender))
+                            .lineLimit(1)
+                    }
+                    if let from = message.forwardedFrom {
+                        Label("Переслано от @\(from)", systemImage: "arrowshape.turn.up.right")
+                            .font(.caption)
+                            .foregroundStyle(foreground.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    if let reply = message.reply {
+                        ReplyQuote(reply: reply, foreground: foreground, bar: theme.onBubble(own: own))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: RoundVideoView.diameter, alignment: .leading)
+                .background(bubbleFill, in: .rect(cornerRadius: 14, style: .continuous))
+            }
+            RoundVideoView(message: message, theme: theme)
+                .overlay(alignment: .bottomTrailing) {
+                    footer(tint: .white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.4), in: .capsule)
+                        .padding(.trailing, 18)
+                        .padding(.bottom, 14)
+                        .allowsHitTesting(false)
+                }
+        }
+        .contentShape(.rect(cornerRadius: 14))
+        .contentShape(.contextMenuPreview, hasPlaque ? AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous)) : AnyShape(Circle()))
+    }
+
     private var jumboEmoji: some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 2) {
             if isGroup && !own && isFirstInRun {
@@ -498,8 +547,8 @@ struct MessageRow: View, Equatable {
         if let from = message.forwardedFrom { parts.append("переслано от \(from)") }
         if album.count > 1 {
             parts.append("альбом, \(album.count) фото и видео")
-        } else if let kind = message.attachment?.kind {
-            parts.append(kind.label)
+        } else if let attachment = message.attachment {
+            parts.append(attachment.label)
         }
         if !message.text.isEmpty { parts.append(message.text) }
         parts.append(Formatters.time(message.date))
@@ -555,7 +604,7 @@ struct MessageRow: View, Equatable {
                 Button("Расшифровать", systemImage: "text.quote") { actions.transcribe(message) }
             }
             if own {
-                if !message.text.isEmpty || message.attachment != nil {
+                if !message.text.isEmpty || (message.attachment != nil && !isRoundVideo) {
                     Button("Изменить", systemImage: "pencil") { actions.edit(message) }
                 }
                 Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {

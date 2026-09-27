@@ -108,7 +108,7 @@ Message {
   isOwn, read,                          // read своих — прочитано собеседником
   reactions: [{emoji, count, mine}],
   reply: {id, sender, text, attachment} | null,
-  attachment: {kind: "image"|"video"|"audio", name, url, width?, height?} | null,
+  attachment: {kind: "image"|"video"|"audio", name, url, width?, height?, round?} | null,
   edited, forwardedFrom, transcript, albumId
 }
 pinned:    [{id, text, sender, attachment, timestamp}]   // последнее закреплённое первым
@@ -116,13 +116,16 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 ```
 
 `POST /api/chats/:id/messages`:
-`{text, replyTo?, attachment?: {kind, dataUrl, name, width?, height?}, clientId?, sendAt?, albumId?}`
+`{text, replyTo?, attachment?: {kind, dataUrl, name, width?, height?, round?}, clientId?, sendAt?, albumId?}`
 → `{ok, id}` или для отложенного `{ok, scheduledId, sendAt}`.
 
 - Текст ≤ 1000 символов, в чат с Kilin — ≤ 4000.
 - Вложение — data-URL в JSON; лимиты по длине строки: фото ≤ 1 500 000,
   видео ≤ 6 000 000, аудио ≤ 1 500 000. SVG не принимается. iOS шлёт
   `image/jpeg`, `video/mp4`, `audio/mp4`.
+- `round: true` — только у `video`: видеосообщение («кружок», квадратное
+  видео, клиент рисует кругом). В ответах — `attachment.round: true`, в
+  превью и push — «Видеосообщение». Старые сборки видят обычное видео.
 - `clientId` (8–64, `[A-Za-z0-9_.:-]`) — повтор не создаёт дубль и вернёт
   тот же `id` (очередь `Outbox`).
 - `sendAt` в будущем (≥ +20 с, ≤ год) — отложенное, до 50 на чат.

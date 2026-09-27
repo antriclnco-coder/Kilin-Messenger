@@ -205,6 +205,21 @@ async function main() {
     body: { text: "", attachment: { kind: "image", dataUrl: SVG, name: "x.svg" } },
   });
   check("SVG не принимается", svg.status === 400, `статус ${svg.status}`);
+  const VIDEO = "data:video/mp4;base64," + Buffer.from("kilin-round").toString("base64");
+  const round = await call("POST", `/api/chats/${segment(dmId)}/messages`, {
+    token: alice.token,
+    body: { text: "", attachment: { kind: "video", dataUrl: VIDEO, name: "round.mp4", width: 480, height: 480, round: true } },
+  });
+  check("кружок принимается", round.status === 200, `статус ${round.status}`);
+  const roundPhoto = await call("POST", `/api/chats/${segment(dmId)}/messages`, {
+    token: alice.token,
+    body: { text: "", attachment: { kind: "image", dataUrl: PNG_1x1, name: "dot.png", round: true } },
+  });
+  const withRound = await call("GET", `/api/chats/${segment(dmId)}/messages`, { token: bob.token });
+  const roundView = withRound.json?.messages?.find((m) => m.id === round.json?.id)?.attachment;
+  const roundPhotoView = withRound.json?.messages?.find((m) => m.id === roundPhoto.json?.id)?.attachment;
+  check("у кружка в ленте round: true", roundView?.kind === "video" && roundView?.round === true, JSON.stringify(roundView));
+  check("у фото round не бывает", roundPhotoView && roundPhotoView.round === undefined, JSON.stringify(roundPhotoView));
 
   console.log("\nЗвонки");
   const offer = { type: "offer", sdp: "v=0" };
