@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// «Настройки → Оформление»: светлая/тёмная тема, выбор темы чата, свои темы.
+/// «Настройки → Оформление»: светлая/тёмная тема, иконка приложения, выбор темы чата, свои темы.
 struct AppearanceView: View {
     @Environment(ThemeStore.self) private var themes
     @State private var editing: ChatTheme?
@@ -26,6 +26,8 @@ struct AppearanceView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
+
+            AppIconSection()
 
             Section {
                 LazyVGrid(columns: columns, spacing: 12) {
