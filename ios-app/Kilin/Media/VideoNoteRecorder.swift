@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import SwiftUI
 import UIKit
 
 /// Запись видеосообщения («кружка»): фронтальная камера и микрофон, до минуты.
