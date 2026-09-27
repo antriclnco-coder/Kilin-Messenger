@@ -280,22 +280,94 @@ struct ContactsTab: View {
 
 struct ChatsTab: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        // iPad, Mac и широкое окно — две колонки, как в Сообщениях: список
+        // слева, чат справа. iPhone и узкое окно в Split View — стопка экранов.
+        // Путь один (`chatPath`), поэтому при смене ширины окна открытый чат
+        // остаётся открытым.
+        if sizeClass == .regular {
+            ChatsSplitView()
+        } else {
+            ChatsStackView()
+        }
+    }
+}
+
+private struct ChatsStackView: View {
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         @Bindable var app = app
 
         NavigationStack(path: $app.chatPath) {
             ChatListView()
-                .navigationDestination(for: ChatRoute.self) { route in
-                    switch route {
-                    case .chat(let id):
-                        ChatView(chatId: id, app: app)
-                    case .profile(let username):
-                        ProfileView(username: username)
-                    case .groupInfo(let id):
-                        GroupInfoView(chatId: id)
-                    }
-                }
+                .navigationDestination(for: ChatRoute.self) { ChatRouteView(route: $0) }
         }
     }
+}
+
+/// Две колонки: слева список чатов, справа — первый экран из `chatPath`
+/// (обычно чат), поверх него — остальные (профиль, сведения о группе).
+private struct ChatsSplitView: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        NavigationSplitView {
+            ChatListView(isSidebar: true)
+                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
+        } detail: {
+            NavigationStack(path: detailPath) {
+                Group {
+                    if let root = app.chatPath.first {
+                        // id: другой чат — новый экран со своим состоянием
+                        // (черновик, прокрутка), а не старый с подменённым id.
+                        ChatRouteView(route: root)
+                            .id(root)
+                    } else {
+                        ContentUnavailableView {
+                            Label("Выберите чат", systemImage: "bubble.left.and.bubble.right")
+                        } description: {
+                            Text("Переписка откроется здесь, список останется слева.")
+                        }
+                    }
+                }
+                .navigationDestination(for: ChatRoute.self) { ChatRouteView(route: $0) }
+            }
+            .environment(\.isChatSplitDetail, true)
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    /// Всё, что открыто поверх чата справа.
+    private var detailPath: Binding<[ChatRoute]> {
+        Binding(
+            get: { Array(app.chatPath.dropFirst()) },
+            set: { rest in app.chatPath = Array(app.chatPath.prefix(1)) + rest }
+        )
+    }
+}
+
+/// Экран по маршруту: чат, профиль или сведения о группе.
+struct ChatRouteView: View {
+    @Environment(AppModel.self) private var app
+    var route: ChatRoute
+
+    var body: some View {
+        switch route {
+        case .chat(let id):
+            ChatView(chatId: id, app: app)
+        case .profile(let username):
+            ProfileView(username: username)
+        case .groupInfo(let id):
+            GroupInfoView(chatId: id)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Экран открыт в правой колонке (iPad, Mac): таб-бар не прячем —
+    /// без него не перейти на другие вкладки.
+    @Entry var isChatSplitDetail = false
 }

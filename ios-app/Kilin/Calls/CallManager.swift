@@ -7,8 +7,17 @@ import WebRTC
 /// Звонки: системный экран CallKit + аудио WebRTC + сигналинг через /api/calls.
 ///
 /// Сервер не держит постоянных соединений: состояние звонка и ICE-кандидаты
-/// забираются опросом (раз в секунду во время звонка, раз в 2 с — поиск
-/// входящего, пока приложение открыто). Закрытое приложение будит VoIP-push.
+/// забираются опросом (раз в секунду во время звонка), а поток /api/events
+/// присылает событие «call», и тогда опрос идёт сразу. Закрытое приложение
+/// будит VoIP-push.
+///
+/// Надёжность (всё само, без действий человека):
+/// - связь пропала или сменилась сеть — звонящий перезапускает ICE,
+///   принимающий просит его об этом через сервер (`restart`);
+/// - не соединилось за 30 с или не восстановилось за 40 с — звонок
+///   заканчивается с понятной причиной, а не висит «Соединение…»;
+/// - запросы короткие (8 с) и повторяются при сбое сети;
+/// - логины TURN берутся заранее, пока звонит.
 @MainActor
 @Observable
 final class CallManager: NSObject {
@@ -33,6 +42,22 @@ final class CallManager: NSObject {
         var answered = false
     }
 
+    /// Сроки ожидания, в секундах.
+    private enum Limits {
+        /// Гудки без ответа (сервер сам заканчивает вызов через 45 с).
+        static let outgoingRing: TimeInterval = 60
+        /// От ответа до первого звука.
+        static let connect: TimeInterval = 30
+        /// Сколько ждать, что связь вернётся сама, прежде чем перезапускать.
+        static let reconnectAfter: TimeInterval = 2.5
+        /// Не чаще одного перезапуска за это время.
+        static let recoveryInterval: TimeInterval = 6
+        /// Связи нет дольше — звонок заканчивается.
+        static let giveUp: TimeInterval = 40
+        /// Логины TURN выдаются на сутки; держим их час.
+        static let iceCache: TimeInterval = 60 * 60
+    }
+
     private(set) var phase: Phase = .idle
     private(set) var current: Current?
     private(set) var muted = false
@@ -52,13 +77,27 @@ final class CallManager: NSObject {
     private var bufferedIce: [IceCandidateDTO] = []
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     @ObservationIgnored private var statsTask: Task<Void, Never>?
+    @ObservationIgnored private var watchdogTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
-    private var lastPathSignature: String?
-    private var appliedAnswer = false
-    private var appliedRev = -1
-    private var knownCallIds: [String: UUID] = [:]
-    private var lossBaseline = (lost: 0.0, received: 0.0)
+    @ObservationIgnored private var lastPathSignature: String?
+    @ObservationIgnored private var appliedAnswer = false
+    @ObservationIgnored private var appliedRev = -1
+    /// Номер последнего своего offer: answer к старому offer не применяем.
+    @ObservationIgnored private var offerRev = 0
+    @ObservationIgnored private var handledRestartSeq = 0
+    @ObservationIgnored private var restarting = false
+    @ObservationIgnored private var knownCallIds: [String: UUID] = [:]
+    @ObservationIgnored private var lossBaseline = (lost: 0.0, received: 0.0)
+    @ObservationIgnored private var ringingSince: Date?
+    @ObservationIgnored private var negotiationStartedAt: Date?
+    @ObservationIgnored private var disconnectedSince: Date?
+    @ObservationIgnored private var lastRecoveryAt: Date?
+    @ObservationIgnored private var peerState: RTCPeerConnectionState = .new
+    @ObservationIgnored private var cachedIce: (config: IceServersResponse, at: Date)?
+    @ObservationIgnored private var polling = false
+    @ObservationIgnored private var pollAgain = false
 
     init(api: APIClient) {
         self.api = api
@@ -90,7 +129,7 @@ final class CallManager: NSObject {
         case .idle: ""
         case .ringing(let incoming): incoming ? "Входящий звонок" : "Вызов…"
         case .connecting: "Соединение…"
-        case .active: quality == .lost ? "Связь потеряна…" : (quality == .weak ? "Слабая связь" : "Идёт разговор")
+        case .active: quality == .lost ? "Переподключение…" : (quality == .weak ? "Слабая связь" : "Идёт разговор")
         case .ended(let reason): reason
         }
     }
@@ -102,7 +141,19 @@ final class CallManager: NSObject {
         watchTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.checkIncoming()
-                try? await Task.sleep(for: .seconds(2))
+                // Пока жив поток событий, о входящем он скажет сам — опрос редкий.
+                let live = AppModel.shared.realtime.isConnected
+                try? await Task.sleep(for: .seconds(live ? 6 : 2))
+            }
+        }
+        realtimeTask = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .kilinRealtimeCall) {
+                guard let self else { return }
+                if self.current != nil {
+                    Task { await self.pollNow() }
+                } else {
+                    await self.checkIncoming()
+                }
             }
         }
     }
@@ -110,13 +161,15 @@ final class CallManager: NSObject {
     func stopWatching() {
         watchTask?.cancel()
         watchTask = nil
+        realtimeTask?.cancel()
+        realtimeTask = nil
     }
 
     private func checkIncoming() async {
-        guard phase == .idle, Keychain.sessionToken != nil,
+        guard phase == .idle, current == nil, Keychain.sessionToken != nil,
               let poll = try? await api.pollCall(chatId: nil),
               let call = poll.call, !call.isCaller, call.status == .ringing,
-              knownCallIds[call.id] == nil, phase == .idle
+              knownCallIds[call.id] == nil, phase == .idle, current == nil
         else { return }
         // Не «Kilin»: так зовут ИИ-ассистента, и казалось бы, что звонит он.
         let (name, style) = nameResolver?(call.chatId) ?? (Self.unknownCaller, .empty)
@@ -176,6 +229,8 @@ final class CallManager: NSObject {
                 completion?()
             }
         }
+        // Пока звонит, запасаем логины TURN: ответ соединится быстрее.
+        prefetchIce()
         startPolling()
     }
 
@@ -189,7 +244,10 @@ final class CallManager: NSObject {
         let uuid = UUID()
         current = Current(uuid: uuid, chatId: chatId, name: name, style: style, outgoing: true)
         phase = .ringing(incoming: false)
+        ringingSince = Date()
         isScreenPresented = true
+        updateProximity()
+        startWatchdog()
         let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: name))
         action.isVideo = false
         controller.request(CXTransaction(action: action)) { [weak self] error in
@@ -224,14 +282,55 @@ final class CallManager: NSObject {
         session.lockForConfiguration()
         try? session.overrideOutputAudioPort(speaker ? .speaker : .none)
         session.unlockForConfiguration()
+        updateProximity()
+    }
+
+    /// Телефон у уха — экран гаснет, щека не нажимает кнопки. С громкой
+    /// связью и вне звонка датчик выключен.
+    private func updateProximity() {
+        UIDevice.current.isProximityMonitoringEnabled = isInCall && !speaker
     }
 
     // MARK: Переговоры
 
-    private func makeClient() async throws -> WebRTCClient {
+    /// Логины TURN (ICE-серверы): из запаса, если он свежий, иначе с сервера.
+    private func iceConfig() async throws -> IceServersResponse {
+        if let cachedIce, Date().timeIntervalSince(cachedIce.at) < Limits.iceCache {
+            return cachedIce.config
+        }
+        let config = try await retrying { try await self.api.iceConfig() }
+        cachedIce = (config, Date())
+        return config
+    }
+
+    private func prefetchIce() {
+        Task { _ = try? await iceConfig() }
+    }
+
+    /// Повтор запроса, который можно безопасно повторить, при сбое сети:
+    /// на телефоне она моргает, особенно при переходе Wi-Fi ↔ LTE.
+    /// Ответ сервера с ошибкой (занято, завершён) не повторяется.
+    private func retrying<T>(attempts: Int = 3, _ body: () async throws -> T) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await body()
+            } catch let error as APIError where error.kind == .network && attempt < attempts - 1 {
+                attempt += 1
+                try await Task.sleep(for: .milliseconds(500 * attempt))
+            }
+        }
+    }
+
+    /// Соединение WebRTC для звонка `uuid`. Звонок успели закончить, пока
+    /// шли запросы, — соединение не создаётся и не достаётся следующему звонку.
+    private func makeClient(for uuid: UUID) async throws -> WebRTCClient {
         guard await AVAudioApplication.requestRecordPermission() else { throw CallError.microphone }
-        let servers = try await api.iceServers()
-        guard let client = WebRTCClient(iceServers: servers) else { throw CallError.negotiation }
+        let config = try await iceConfig()
+        guard current?.uuid == uuid else { throw CallError.cancelled }
+        guard let client = WebRTCClient(iceServers: config.iceServers, relayOnly: config.relayOnly) else {
+            throw CallError.negotiation
+        }
         client.onCandidate = { [weak self] candidate in
             Task { @MainActor in self?.sendCandidate(candidate) }
         }
@@ -250,7 +349,10 @@ final class CallManager: NSObject {
         if let mid = candidate.sdpMid { body["sdpMid"] = mid }
         if let index = candidate.sdpMLineIndex { body["sdpMLineIndex"] = Int(index) }
         let api = self.api
-        Task { try? await api.callSignal(["action": "ice", "chatId": chatId, "candidate": body]) }
+        // Кандидат можно послать повторно: лишний собеседник просто отбросит.
+        Task { [weak self] in
+            _ = try? await self?.retrying { try await api.callSignal(["action": "ice", "chatId": chatId, "candidate": body]) }
+        }
     }
 
     private func performStart(_ action: CXStartCallAction) {
@@ -258,21 +360,27 @@ final class CallManager: NSObject {
         configureAudioSession()
         Task {
             do {
-                let client = try await makeClient()
+                let client = try await makeClient(for: current.uuid)
                 let offer = try await client.makeOffer()
                 let response = try await api.callSignal(
                     ["action": "start", "chatId": current.chatId, "sdp": ["type": offer.type, "sdp": offer.sdp]],
                     as: StartCallResponse.self
                 )
+                // Положили трубку, пока ждали сервер, — у собеседника не должно звонить.
+                guard self.current?.uuid == current.uuid else {
+                    try? await api.callSignal(["action": "cancel", "chatId": current.chatId])
+                    return
+                }
                 self.current?.callId = response.call?.id
                 if let id = response.call?.id { knownCallIds[id] = current.uuid }
+                offerRev = 0
                 action.fulfill()
                 provider.reportOutgoingCall(with: current.uuid, startedConnectingAt: Date())
                 client.resumeTrickle()
                 startPolling()
             } catch {
                 action.fail()
-                cleanup(reason: error.localizedDescription)
+                if self.current?.uuid == current.uuid { cleanup(reason: error.localizedDescription) }
             }
         }
     }
@@ -282,18 +390,22 @@ final class CallManager: NSObject {
         configureAudioSession()
         isScreenPresented = true
         phase = .connecting
+        negotiationStartedAt = Date()
+        updateProximity()
+        startWatchdog()
         Task {
             do {
-                let poll = try await api.pollCall(chatId: current.chatId)
+                let poll = try await retrying { try await self.api.pollCall(chatId: current.chatId) }
+                guard self.current?.uuid == current.uuid else { action.fail(); return }
                 guard let call = poll.call, call.status != .ended, let offer = call.offer else {
                     action.fail()
                     cleanup(reason: "Звонок завершён")
                     return
                 }
                 bufferedIce.append(contentsOf: poll.ice)
-                let client = try await makeClient()
+                let client = try await makeClient(for: current.uuid)
                 let answer = try await client.acceptOffer(offer)
-                try await api.callSignal([
+                try await sendAnswer([
                     "action": "answer", "chatId": current.chatId,
                     "sdp": ["type": answer.type, "sdp": answer.sdp], "rev": call.rev,
                 ])
@@ -303,8 +415,27 @@ final class CallManager: NSObject {
                 action.fulfill()
             } catch {
                 action.fail()
-                try? await api.callSignal(["action": "decline", "chatId": current.chatId])
+                guard self.current?.uuid == current.uuid else { return }
+                let signal = self.current?.answered == true ? "end" : "decline"
+                try? await api.callSignal(["action": signal, "chatId": current.chatId])
                 cleanup(reason: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Ответ на offer с повтором. Если первая попытка дошла до сервера, а
+    /// ответ потерялся, повтор получит «уже принят» — это успех.
+    private func sendAnswer(_ body: [String: Any]) async throws {
+        var lostResponse = false
+        for attempt in 0..<3 {
+            do {
+                try await api.callSignal(body)
+                return
+            } catch let error as APIError where error.kind == .network && attempt < 2 {
+                lostResponse = true
+                try await Task.sleep(for: .milliseconds(500 * (attempt + 1)))
+            } catch let error as APIError where error.status == 409 && lostResponse {
+                return
             }
         }
     }
@@ -331,10 +462,25 @@ final class CallManager: NSObject {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.pollOnce()
+                await self?.pollNow()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Опрос сейчас. Если опрос уже идёт, после него будет ещё один:
+    /// сигнал сервера мог прийти, когда ответ уже был в пути.
+    private func pollNow() async {
+        if polling {
+            pollAgain = true
+            return
+        }
+        polling = true
+        defer { polling = false }
+        repeat {
+            pollAgain = false
+            await pollOnce()
+        } while pollAgain && current != nil
     }
 
     private func pollOnce() async {
@@ -345,7 +491,9 @@ final class CallManager: NSObject {
         } catch {
             return // сеть моргнула — попробуем через секунду
         }
-        guard self.current?.uuid == current.uuid else { return }
+        // Пока ждали ответ, звонок мог закончиться (экран «Звонок завершён»
+        // ещё показан) — поздний ответ его не трогает.
+        guard self.current?.uuid == current.uuid, isInCall else { return }
 
         guard let call = poll.call, current.callId == nil || call.id == current.callId else {
             remoteEnded(reason: "Звонок завершён", cxReason: .remoteEnded)
@@ -361,6 +509,8 @@ final class CallManager: NSObject {
             let cxReason: CXCallEndedReason
             if call.lost {
                 reason = "Связь потеряна"; cxReason = .failed
+            } else if call.unanswered == true {
+                reason = current.outgoing ? "Нет ответа" : "Пропущенный звонок"; cxReason = .unanswered
             } else if current.outgoing && !appliedAnswer && call.endedBy == "to" {
                 reason = "Звонок отклонён"; cxReason = .remoteEnded
             } else if !current.outgoing && !current.answered {
@@ -373,16 +523,29 @@ final class CallManager: NSObject {
         }
 
         if current.outgoing {
-            if let answer = call.answer, !appliedAnswer, let rtc {
+            // Answer только к последнему своему offer: ответ на старый
+            // (до перезапуска) испортил бы соединение.
+            if let answer = call.answer, !appliedAnswer, call.rev == offerRev, let rtc {
                 appliedAnswer = true
-                if phase != .active { phase = .connecting }
+                ringingSince = nil
+                if phase != .active {
+                    phase = .connecting
+                    if negotiationStartedAt == nil { negotiationStartedAt = Date() }
+                }
                 do { try await rtc.applyAnswer(answer) } catch { appliedAnswer = false }
+            }
+            if let seq = call.restartSeq, seq > handledRestartSeq {
+                // Собеседник потерял связь и просит перезапуск.
+                handledRestartSeq = seq
+                lastRecoveryAt = Date()
+                Task { await restartIce() }
             }
         } else if current.answered, call.rev > appliedRev, let offer = call.offer, let rtc {
             // Звонящий сменил сеть и прислал новый offer (ICE restart).
             appliedRev = call.rev
-            if let answer = try? await rtc.acceptOffer(offer) {
-                try? await api.callSignal([
+            let answer = try? await rtc.acceptOffer(offer)
+            if let answer {
+                try? await sendAnswer([
                     "action": "answer", "chatId": current.chatId,
                     "sdp": ["type": answer.type, "sdp": answer.sdp], "rev": call.rev,
                 ])
@@ -400,10 +563,13 @@ final class CallManager: NSObject {
     // MARK: Соединение
 
     private func connectionChanged(_ state: RTCPeerConnectionState) {
-        guard var current else { return }
+        // Событие от уже закрытого соединения могло прийти после конца звонка.
+        guard var current, isInCall else { return }
+        peerState = state
         switch state {
         case .connected:
             quality = .good
+            disconnectedSince = nil
             if phase != .active {
                 phase = .active
                 if current.startedAt == nil {
@@ -413,30 +579,57 @@ final class CallManager: NSObject {
                 if current.outgoing { provider.reportOutgoingCall(with: current.uuid, connectedAt: Date()) }
                 startStats()
                 startPathMonitor()
+                updateProximity()
             }
-        case .disconnected:
+        case .disconnected, .failed:
             quality = .lost
-        case .failed:
-            quality = .lost
-            if current.outgoing { Task { await restartIce() } }
+            if disconnectedSince == nil { disconnectedSince = Date() }
+            // «disconnected» часто проходит само за секунду-две — ждёт
+            // сторож; «failed» само не пройдёт — перезапуск сразу.
+            if state == .failed { recover(force: true) }
         default:
             break
         }
     }
 
-    /// Смена сети у звонящего: ICE restart и новый offer (как в веб-версии).
+    /// Связь пропала: звонящий перезапускает ICE сам, принимающий просит
+    /// его об этом через сервер. Не чаще раза в несколько секунд.
+    private func recover(force: Bool = false) {
+        guard let current, isInCall else { return }
+        let interval = force ? 2 : Limits.recoveryInterval
+        if let last = lastRecoveryAt, Date().timeIntervalSince(last) < interval { return }
+        lastRecoveryAt = Date()
+        if current.outgoing {
+            Task { await restartIce() }
+        } else if current.answered {
+            let api = self.api
+            let chatId = current.chatId
+            Task { try? await api.callSignal(["action": "restart", "chatId": chatId]) }
+        }
+    }
+
+    /// ICE restart и новый offer (как в веб-версии). Только звонящий и
+    /// только после ответа: до него сервер перезапуск не примет.
     private func restartIce() async {
-        guard let current, current.outgoing, let rtc, isInCall else { return }
+        guard let current, current.outgoing, let rtc, isInCall, !restarting,
+              appliedAnswer || phase == .active
+        else { return }
+        restarting = true
+        defer { restarting = false }
         do {
             let offer = try await rtc.makeOffer(iceRestart: true)
-            _ = try await api.callSignal(
+            let response = try await api.callSignal(
                 ["action": "reoffer", "chatId": current.chatId, "sdp": ["type": offer.type, "sdp": offer.sdp]],
                 as: ReofferResponse.self
             )
+            guard self.current?.uuid == current.uuid else { return }
+            if let rev = response.rev { offerRev = rev }
             appliedAnswer = false
             rtc.resumeTrickle()
+            Task { await pollNow() }
         } catch {
-            // Следующая попытка — при следующей смене сети или состояния.
+            // Кандидаты не держим: следующая попытка — по сторожу или смене сети.
+            rtc.resumeTrickle()
         }
     }
 
@@ -449,11 +642,63 @@ final class CallManager: NSObject {
                 guard let self else { return }
                 defer { self.lastPathSignature = signature }
                 guard let previous = self.lastPathSignature, previous != signature, path.status == .satisfied else { return }
-                await self.restartIce()
+                // Сменилась сеть: старый путь звука почти наверняка умер.
+                self.recover(force: true)
             }
         }
         monitor.start(queue: DispatchQueue(label: "kilin.path"))
         pathMonitor = monitor
+    }
+
+    /// Сторож звонка: раз в секунду проверяет, не пора ли перезапустить
+    /// связь или закончить звонок, который уже не соединится.
+    private func startWatchdog() {
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                self?.watchdogTick()
+            }
+        }
+    }
+
+    private func watchdogTick() {
+        guard current != nil, isInCall else { return }
+        let now = Date()
+        switch phase {
+        case .ringing(incoming: false):
+            if let since = ringingSince, now.timeIntervalSince(since) > Limits.outgoingRing {
+                fail(reason: "Нет ответа", signal: "cancel", cxReason: .unanswered)
+            }
+        case .connecting:
+            guard let since = negotiationStartedAt else { return }
+            let elapsed = now.timeIntervalSince(since)
+            if elapsed > Limits.connect {
+                fail(reason: "Не удалось соединиться", signal: "end", cxReason: .failed)
+            } else if elapsed > 10, peerState != .connected {
+                recover()
+            }
+        case .active:
+            guard let since = disconnectedSince else { return }
+            let elapsed = now.timeIntervalSince(since)
+            if elapsed > Limits.giveUp {
+                fail(reason: "Связь потеряна", signal: "end", cxReason: .failed)
+            } else if elapsed > Limits.reconnectAfter {
+                recover()
+            }
+        default:
+            break
+        }
+    }
+
+    /// Звонок не спасти: сообщаем собеседнику и CallKit, закрываем.
+    private func fail(reason: String, signal: String, cxReason: CXCallEndedReason) {
+        guard let current else { return }
+        let api = self.api
+        let chatId = current.chatId
+        Task { try? await api.callSignal(["action": signal, "chatId": chatId]) }
+        provider.reportCall(with: current.uuid, endedAt: Date(), reason: cxReason)
+        cleanup(reason: reason)
     }
 
     private func startStats() {
@@ -472,7 +717,7 @@ final class CallManager: NSObject {
                     self.quality = .lost
                 } else if lossRate > 0.08 || (stats.rtt ?? 0) > 0.6 {
                     self.quality = .weak
-                } else {
+                } else if self.disconnectedSince == nil {
                     self.quality = .good
                 }
             }
@@ -504,12 +749,21 @@ final class CallManager: NSObject {
         }
         pollTask?.cancel(); pollTask = nil
         statsTask?.cancel(); statsTask = nil
+        watchdogTask?.cancel(); watchdogTask = nil
         pathMonitor?.cancel(); pathMonitor = nil
         lastPathSignature = nil
         rtc?.close(); rtc = nil
         bufferedIce = []
         appliedAnswer = false
         appliedRev = -1
+        offerRev = 0
+        handledRestartSeq = 0
+        restarting = false
+        ringingSince = nil
+        negotiationStartedAt = nil
+        disconnectedSince = nil
+        lastRecoveryAt = nil
+        peerState = .new
         muted = false
         if speaker { toggleSpeaker() }
 
@@ -525,6 +779,7 @@ final class CallManager: NSObject {
         ))
 
         phase = .ended(reason ?? "Звонок завершён")
+        updateProximity()
         let uuid = finished.uuid
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))

@@ -11,13 +11,65 @@ import {
   heartbeat,
   pushIce,
   reofferCall,
+  requestRestart,
   startCall,
+  type CallState,
   type CallRole,
   type Sdp,
 } from "@/lib/call-store";
 import { pushToUser } from "@/lib/push";
 import { loadDb } from "@/lib/db";
 import { isBlockedBetween } from "@/lib/moderation";
+
+const MAX_SDP_LENGTH = 100_000;
+const MAX_CANDIDATE_LENGTH = 2_000;
+
+// Описание соединения из тела запроса: только {type, sdp} и разумного размера.
+function readSdp(value: unknown, type: "offer" | "answer"): Sdp | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { type: kind, sdp } = value as Record<string, unknown>;
+  if (kind !== type || typeof sdp !== "string" || !sdp || sdp.length > MAX_SDP_LENGTH) return null;
+  return { type, sdp };
+}
+
+type Candidate = { candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null };
+
+// ICE-кандидат уходит собеседнику как есть — лишние поля отбрасываем.
+function readCandidate(value: unknown): Candidate | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { candidate, sdpMid, sdpMLineIndex } = value as Record<string, unknown>;
+  if (typeof candidate !== "string" || candidate.length > MAX_CANDIDATE_LENGTH) return null;
+  const result: Candidate = { candidate };
+  if (typeof sdpMid === "string" && sdpMid.length <= 64) result.sdpMid = sdpMid;
+  if (typeof sdpMLineIndex === "number" && Number.isInteger(sdpMLineIndex) && sdpMLineIndex >= 0 && sdpMLineIndex < 64) {
+    result.sdpMLineIndex = sdpMLineIndex;
+  }
+  return result;
+}
+
+// Имя для push: «@логин» звонящего.
+async function callerTitle(userId: string): Promise<string> {
+  const db = await loadDb();
+  const username = db.users.find((u) => u.id === userId)?.username;
+  return username ? `@${username}` : "Звонок";
+}
+
+// Вызов закончился без ответа — принимающему «Пропущенный звонок» тем же
+// tag, что и «Входящий звонок»: уведомление в шторке заменяется.
+function notifyMissed(call: CallState): void {
+  after(async () => {
+    try {
+      await pushToUser(call.toUserId, {
+        title: await callerTitle(call.fromUserId),
+        body: "Пропущенный звонок",
+        chatId: call.chatId,
+        tag: `call-${call.chatId}`,
+      });
+    } catch {
+      // Push не критичен: пропущенный виден и в истории звонков.
+    }
+  });
+}
 
 // Опрос состояния звонка: что происходит в моём чате + ICE-кандидаты для меня.
 export async function GET(request: Request) {
@@ -35,7 +87,9 @@ export async function GET(request: Request) {
   }
 
   const role: CallRole = call.fromUserId === user.id ? "from" : "to";
+  const wasRinging = call.status === "ringing";
   call = await heartbeat(call, role);
+  if (wasRinging && call.status === "ended" && call.unanswered) notifyMissed(call);
   // Пока принимающий не поднял трубку, его кандидаты ждут на сервере:
   // сессии, чтобы их применить, у него ещё нет.
   const ice = call.status === "ringing" && role === "to" ? [] : await drainIce(chatId, role);
@@ -48,6 +102,8 @@ export async function GET(request: Request) {
       rev: call.rev,
       endedBy: call.endedBy ?? null,
       lost: call.lost ?? false,
+      unanswered: call.unanswered ?? false,
+      restartSeq: call.restartSeq ?? 0,
       offer: role === "to" ? (call.offer ?? null) : null,
       answer: role === "from" ? (call.answer ?? null) : null,
     },
@@ -56,10 +112,10 @@ export async function GET(request: Request) {
 }
 
 type Body = {
-  action?: "start" | "answer" | "reoffer" | "decline" | "cancel" | "end" | "ice";
-  chatId?: string;
-  sdp?: Sdp;
-  rev?: number;
+  action?: "start" | "answer" | "reoffer" | "restart" | "decline" | "cancel" | "end" | "ice";
+  chatId?: unknown;
+  sdp?: unknown;
+  rev?: unknown;
   candidate?: unknown;
 };
 
@@ -73,22 +129,24 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
-  const chatId = body.chatId;
+  const chatId = typeof body.chatId === "string" && body.chatId.length <= 200 ? body.chatId : "";
   if (!chatId || !body.action) {
     return Response.json({ error: "Нужны action и chatId" }, { status: 400 });
   }
-  const callerName = user.username ? `@${user.username}` : "Kilin";
+  // Не «Kilin»: так зовут ИИ-ассистента, и казалось бы, что звонит он.
+  const callerName = user.username ? `@${user.username}` : "Звонок";
 
   switch (body.action) {
     case "start": {
-      if (!body.sdp) return Response.json({ error: "Нужен offer" }, { status: 400 });
+      const offer = readSdp(body.sdp, "offer");
+      if (!offer) return Response.json({ error: "Нужен offer" }, { status: 400 });
       const db = await loadDb();
       const chat = db.chats.find((c) => c.id === chatId);
       const other = chat?.members.find((id) => id !== user.id);
       if (other && isBlockedBetween(db, user.id, other)) {
         return Response.json({ error: "Звонок недоступен" }, { status: 409 });
       }
-      const result = await startCall(chatId, user.id, body.sdp);
+      const result = await startCall(chatId, user.id, offer);
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });
       // Приложение у собеседника может быть свёрнуто: зовём push-уведомлением.
       after(() =>
@@ -105,16 +163,24 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, call: { id: result.call.id, chatId } });
     }
     case "answer": {
-      if (!body.sdp) return Response.json({ error: "Нужен answer" }, { status: 400 });
-      const result = await answerCall(chatId, user.id, body.sdp, body.rev ?? 0);
+      const answer = readSdp(body.sdp, "answer");
+      if (!answer) return Response.json({ error: "Нужен answer" }, { status: 400 });
+      const rev = typeof body.rev === "number" && Number.isInteger(body.rev) ? body.rev : 0;
+      const result = await answerCall(chatId, user.id, answer, rev);
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });
       return Response.json({ ok: true });
     }
     case "reoffer": {
-      if (!body.sdp) return Response.json({ error: "Нужен offer" }, { status: 400 });
-      const result = await reofferCall(chatId, user.id, body.sdp);
+      const offer = readSdp(body.sdp, "offer");
+      if (!offer) return Response.json({ error: "Нужен offer" }, { status: 400 });
+      const result = await reofferCall(chatId, user.id, offer);
       if (!result.ok) return Response.json({ error: "Звонок не найден" }, { status: 409 });
       return Response.json({ ok: true, rev: result.rev });
+    }
+    case "restart": {
+      const result = await requestRestart(chatId, user.id);
+      if (!result.ok) return Response.json({ error: "Звонок не найден" }, { status: 409 });
+      return Response.json({ ok: true });
     }
     case "decline": {
       await declineCall(chatId, user.id);
@@ -146,7 +212,9 @@ export async function POST(request: Request) {
       if (!call || call.status === "ended" || (call.fromUserId !== user.id && call.toUserId !== user.id)) {
         return Response.json({ error: "Звонок не найден" }, { status: 409 });
       }
-      await pushIce(chatId, call.fromUserId === user.id ? "to" : "from", body.candidate);
+      const candidate = readCandidate(body.candidate);
+      if (!candidate) return Response.json({ error: "Некорректный кандидат" }, { status: 400 });
+      await pushIce(call, call.fromUserId === user.id ? "to" : "from", candidate);
       return Response.json({ ok: true });
     }
     default:

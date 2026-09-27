@@ -21,6 +21,8 @@ chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 sudo -u "$APP_USER" -H env PATH=/usr/bin:/bin NEXT_TELEMETRY_DISABLED=1 \
   bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && npm run build"
 install -m 755 "$APP_DIR/deploy/backup.sh" /usr/local/bin/kilin-backup
+# Настройки TURN для звонков: coturn перезапускается, только если они поменялись.
+APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/turn-setup.sh" || echo "Настройка coturn не удалась — звонки через мобильную сеть могут не соединяться" >&2
 
 systemctl restart kilin-api
 systemctl is-enabled --quiet kilin-bot 2>/dev/null && systemctl restart kilin-bot

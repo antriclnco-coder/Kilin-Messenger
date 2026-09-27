@@ -1,38 +1,39 @@
+import { createHmac } from "node:crypto";
+
 /*
   ICE-серверы для звонков. STUN узнаёт внешний адрес, но сотовые операторы
   и корпоративные сети часто не пропускают прямое соединение — тогда звук
-  идёт через TURN-ретранслятор. Бесплатного общего TURN больше нет, поэтому
-  ключи берём из переменных окружения, в порядке приоритета:
+  идёт через TURN-ретранслятор.
 
-    METERED_TURN_DOMAIN + METERED_TURN_API_KEY
-      — Metered (metered.ca): домен вида kilin.metered.live и API key
-        из панели, временные логины выдаёт их API;
-    CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN
-      — Cloudflare Realtime TURN: Turn Token ID и API token ключа;
-    TURN_URLS + TURN_USERNAME + TURN_CREDENTIAL
-      — любой свой TURN (coturn и т. п.), адреса через запятую.
+  Основной — свой coturn на сервере Kilin (его ставит deploy/install.sh):
+    TURN_URLS      — адреса через запятую (turn:IP:3478?transport=udp,…);
+    TURN_SECRET    — общий секрет coturn (use-auth-secret): каждому человеку
+                     выдаётся свой временный логин на сутки, как в TURN REST API;
+    TURN_USERNAME + TURN_CREDENTIAL — постоянный логин, если секрета нет.
+  С него же берётся STUN (тот же порт 3478), так что весь путь звонка —
+  сигналинг, STUN и ретрансляция — идёт через наш сервер.
 
-  Ответ кэшируется в памяти функции, чтобы не ходить за логином на каждый звонок.
+  Запасные провайдеры (добавляются к своему, если заданы):
+    METERED_TURN_DOMAIN + METERED_TURN_API_KEY — Metered (metered.ca);
+    CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN — Cloudflare Realtime TURN.
+
+  TURN_FORCE_RELAY=1 — звук только через ретранслятор, без прямого
+  соединения устройств (скрывает адреса собеседников, но добавляет задержку).
 */
 
-const STUN: RTCIceServer = {
-  urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"],
+export type IceConfig = {
+  iceServers: RTCIceServer[];
+  // Приложение применяет, если поле есть; старые сборки его не читают.
+  iceTransportPolicy?: "relay";
 };
 
-// Старый публичный openrelay: на случай, если ключи не заданы. Скорее всего
-// уже не пускает, но и не мешает — сбор кандидатов ограничен по времени.
-const LEGACY_OPENRELAY: RTCIceServer = {
-  urls: [
-    "turn:openrelay.metered.ca:80",
-    "turn:openrelay.metered.ca:443",
-    "turn:openrelay.metered.ca:443?transport=tcp",
-  ],
-  username: "openrelayproject",
-  credential: "openrelayproject",
-};
+// Публичный STUN — запасной, если свой TURN не настроен или недоступен.
+const PUBLIC_STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 
-const TTL_SECONDS = 12 * 60 * 60;
-let cache: { servers: RTCIceServer[]; until: number } | null = null;
+// Временный логин живёт сутки: звонок, начатый перед полуночью, не оборвётся.
+const CREDENTIAL_TTL_SECONDS = 24 * 60 * 60;
+const PROVIDER_TTL_SECONDS = 12 * 60 * 60;
+let providerCache: { servers: RTCIceServer[]; until: number } | null = null;
 
 // Порт 53 браузеры не открывают (Firefox висит на нём до таймаута).
 function withoutPort53(servers: RTCIceServer[]): RTCIceServer[] {
@@ -46,13 +47,44 @@ function withoutPort53(servers: RTCIceServer[]): RTCIceServer[] {
     .filter((server) => server.urls.length > 0);
 }
 
+function ownTurnUrls(): string[] {
+  return (process.env.TURN_URLS ?? "")
+    .split(",")
+    .map((url) => url.trim())
+    .filter((url) => /^turns?:/.test(url));
+}
+
+// turn:1.2.3.4:3478?transport=udp → stun:1.2.3.4:3478 (coturn отвечает и на STUN).
+function ownStunUrls(turnUrls: string[]): string[] {
+  const stun = turnUrls
+    .filter((url) => url.startsWith("turn:"))
+    .map((url) => url.replace(/^turn:/, "stun:").replace(/\?.*$/, ""));
+  return [...new Set(stun)];
+}
+
+// Логин по схеме TURN REST API: «срок:кто», пароль — HMAC-SHA1 от логина.
+export function turnRestCredential(secret: string, userId: string, now = Date.now()) {
+  const expires = Math.floor(now / 1000) + CREDENTIAL_TTL_SECONDS;
+  const username = `${expires}:${userId}`;
+  const credential = createHmac("sha1", secret).update(username).digest("base64");
+  return { username, credential };
+}
+
+function fromOwnTurn(userId: string): RTCIceServer[] {
+  const urls = ownTurnUrls();
+  if (!urls.length) return [];
+  const secret = process.env.TURN_SECRET?.trim();
+  if (secret) return [{ urls, ...turnRestCredential(secret, userId) }];
+  return [{ urls, username: process.env.TURN_USERNAME ?? "", credential: process.env.TURN_CREDENTIAL ?? "" }];
+}
+
 async function fromMetered(): Promise<RTCIceServer[] | null> {
   const domain = process.env.METERED_TURN_DOMAIN?.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const key = process.env.METERED_TURN_API_KEY;
   if (!domain || !key) return null;
   const response = await fetch(
     `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(key)}`,
-    { cache: "no-store" },
+    { cache: "no-store", signal: AbortSignal.timeout(5000) },
   );
   if (!response.ok) throw new Error(`Metered ${response.status}`);
   return (await response.json()) as RTCIceServer[];
@@ -67,8 +99,9 @@ async function fromCloudflare(): Promise<RTCIceServer[] | null> {
     {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ ttl: TTL_SECONDS * 2 }),
+      body: JSON.stringify({ ttl: PROVIDER_TTL_SECONDS * 2 }),
       cache: "no-store",
+      signal: AbortSignal.timeout(5000),
     },
   );
   if (!response.ok) throw new Error(`Cloudflare ${response.status}`);
@@ -76,31 +109,38 @@ async function fromCloudflare(): Promise<RTCIceServer[] | null> {
   return Array.isArray(data.iceServers) ? data.iceServers : [data.iceServers];
 }
 
-function fromEnv(): RTCIceServer[] | null {
-  const urls = process.env.TURN_URLS?.split(",").map((url) => url.trim()).filter(Boolean);
-  if (!urls?.length) return null;
-  return [
-    {
-      urls,
-      username: process.env.TURN_USERNAME ?? "",
-      credential: process.env.TURN_CREDENTIAL ?? "",
-    },
-  ];
+// Запасной провайдер: логины у него общие, поэтому ответ кэшируется.
+async function fromProvider(): Promise<RTCIceServer[]> {
+  if (providerCache && providerCache.until > Date.now()) return providerCache.servers;
+  let servers: RTCIceServer[] = [];
+  let configured = false;
+  for (const source of [fromMetered, fromCloudflare]) {
+    try {
+      const result = await source();
+      if (result === null) continue;
+      configured = true;
+      if (result.length) {
+        servers = result;
+        break;
+      }
+    } catch {
+      configured = true; // провайдер не ответил — пробуем следующий
+    }
+  }
+  // Ключей нет — кэшировать нечего; провайдер не ответил — повторим через минуту.
+  if (configured) {
+    providerCache = { servers, until: Date.now() + (servers.length ? PROVIDER_TTL_SECONDS : 60) * 1000 };
+  }
+  return servers;
 }
 
-export async function getIceServers(): Promise<RTCIceServer[]> {
-  if (cache && cache.until > Date.now()) return cache.servers;
-  let turn: RTCIceServer[] | null = null;
-  for (const source of [fromMetered, fromCloudflare, async () => fromEnv()]) {
-    try {
-      turn = await source();
-    } catch {
-      turn = null; // провайдер не ответил — пробуем следующий
-    }
-    if (turn?.length) break;
-  }
-  const servers = withoutPort53([STUN, ...(turn?.length ? turn : [LEGACY_OPENRELAY])]);
-  // Без своих ключей кэшируем ненадолго: вдруг их вот-вот добавят.
-  cache = { servers, until: Date.now() + (turn?.length ? TTL_SECONDS : 60) * 1000 };
-  return servers;
+export async function getIceConfig(userId: string): Promise<IceConfig> {
+  const own = fromOwnTurn(userId);
+  const provider = await fromProvider();
+  const stun: RTCIceServer = { urls: [...ownStunUrls(ownTurnUrls()), ...PUBLIC_STUN] };
+  const iceServers = withoutPort53([stun, ...own, ...provider]);
+  const hasRelay = own.length > 0 || provider.length > 0;
+  return process.env.TURN_FORCE_RELAY === "1" && hasRelay
+    ? { iceServers, iceTransportPolicy: "relay" }
+    : { iceServers };
 }

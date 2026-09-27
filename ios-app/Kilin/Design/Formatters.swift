@@ -90,12 +90,20 @@ enum Formatters {
     }
 
     static func members(_ count: Int) -> String {
+        "\(count) \(plural(count, "участник", "участника", "участников"))"
+    }
+
+    /// «1 чат», «3 чата», «5 чатов»; ноль — «пусто».
+    static func chatCount(_ count: Int) -> String {
+        count == 0 ? "пусто" : "\(count) \(plural(count, "чат", "чата", "чатов"))"
+    }
+
+    /// Форма слова для числа: один, два–четыре, пять и больше.
+    static func plural(_ count: Int, _ one: String, _ few: String, _ many: String) -> String {
         let mod10 = count % 10, mod100 = count % 100
-        let word: String
-        if mod10 == 1 && mod100 != 11 { word = "участник" }
-        else if (2...4).contains(mod10) && !(12...14).contains(mod100) { word = "участника" }
-        else { word = "участников" }
-        return "\(count) \(word)"
+        if mod10 == 1 && mod100 != 11 { return one }
+        if (2...4).contains(mod10) && !(12...14).contains(mod100) { return few }
+        return many
     }
 
     static func typing(_ names: [String], isGroup: Bool) -> String? {

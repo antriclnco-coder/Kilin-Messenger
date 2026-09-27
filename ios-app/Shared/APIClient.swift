@@ -109,9 +109,10 @@ final class APIClient: @unchecked Sendable {
         _ path: String,
         query: [URLQueryItem] = [],
         body: [String: Any]? = nil,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        timeout: TimeInterval? = nil
     ) async throws {
-        _ = try await send(method, path, query: query, body: body, headers: headers, as: OKResponse.self)
+        _ = try await send(method, path, query: query, body: body, headers: headers, timeout: timeout, as: OKResponse.self)
     }
 
     func send<T: Decodable>(
@@ -120,9 +121,11 @@ final class APIClient: @unchecked Sendable {
         query: [URLQueryItem] = [],
         body: [String: Any]? = nil,
         headers: [String: String] = [:],
+        timeout: TimeInterval? = nil,
         as type: T.Type
     ) async throws -> T {
         var request = authorizedRequest(url(path, query: query), method: method)
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         if let body {
@@ -420,22 +423,25 @@ extension APIClient {
         try await send("POST", messagePath(chatId, messageId, "forward"), body: ["chatId": target])
     }
 
-    // Звонки
-    func iceServers() async throws -> [IceServerDTO] {
-        try await send("GET", "/api/calls/ice-servers", as: IceServersResponse.self).iceServers
+    // Звонки. Короткие таймауты: зависший на плохой сети запрос не должен
+    // держать звонок — лучше быстро повторить (сервер ждёт опрос раз в секунду).
+    static let callTimeout: TimeInterval = 8
+
+    func iceConfig() async throws -> IceServersResponse {
+        try await send("GET", "/api/calls/ice-servers", timeout: Self.callTimeout, as: IceServersResponse.self)
     }
 
     func pollCall(chatId: String?) async throws -> CallPoll {
         let query = chatId.map { [URLQueryItem(name: "chatId", value: $0)] } ?? []
-        return try await send("GET", "/api/calls", query: query, as: CallPoll.self)
+        return try await send("GET", "/api/calls", query: query, timeout: Self.callTimeout, as: CallPoll.self)
     }
 
     func callSignal(_ body: [String: Any]) async throws {
-        try await send("POST", "/api/calls", body: body)
+        try await send("POST", "/api/calls", body: body, timeout: Self.callTimeout)
     }
 
     func callSignal<T: Decodable>(_ body: [String: Any], as type: T.Type) async throws -> T {
-        try await send("POST", "/api/calls", body: body, as: type)
+        try await send("POST", "/api/calls", body: body, timeout: Self.callTimeout, as: type)
     }
 
     // Push

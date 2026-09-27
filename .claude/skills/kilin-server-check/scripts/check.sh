@@ -59,10 +59,13 @@ PORT="${PORT:-3199}"
 while curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; do PORT=$((PORT + 1)); done
 
 BOT_SECRET="smoke-$(date +%s)"
+# Свой TURN с временными логинами — смоук-тест сверяет подпись логина.
+TURN_SECRET="smoke-turn-$RANDOM$RANDOM"
 printf '==> Временный сервер на порту %s … ' "$PORT"
 (
   cd "$WORK"
   exec env NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 BOT_SECRET="$BOT_SECRET" \
+    TURN_URLS="turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp" TURN_SECRET="$TURN_SECRET" \
     node "$ROOT/node_modules/next/dist/bin/next" start "$ROOT" -H 127.0.0.1 -p "$PORT"
 ) >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
@@ -78,7 +81,7 @@ fi
 echo "ok"
 
 echo "==> Смоук-тест API"
-if ! BASE_URL="http://127.0.0.1:$PORT" BOT_SECRET="$BOT_SECRET" node scripts/smoke-api.mjs; then
+if ! BASE_URL="http://127.0.0.1:$PORT" BOT_SECRET="$BOT_SECRET" TURN_SECRET="$TURN_SECRET" node scripts/smoke-api.mjs; then
   echo
   echo "Лог сервера (хвост):"
   tail -n 60 "$WORK/server.log"

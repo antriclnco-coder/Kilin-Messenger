@@ -9,12 +9,15 @@
 
   Только для локального сервера: на рабочем он насоздавал бы аккаунтов.
   BOT_SECRET — необязательно (без него проверка бота пропускается).
+  TURN_SECRET — тот же, что у сервера: проверяется подпись временного
+  логина TURN (без него — только то, что логин выдан).
 */
 
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 const BASE_URL = (process.env.BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const BOT_SECRET = process.env.BOT_SECRET ?? "";
+const TURN_SECRET = process.env.TURN_SECRET ?? "";
 
 const host = new URL(BASE_URL).hostname;
 if (!["127.0.0.1", "localhost", "::1"].includes(host) && !process.argv.includes("--force")) {
@@ -57,6 +60,39 @@ async function call(method, path, { token, body, headers = {} } = {}) {
     // Не JSON (файл вложения) — хватит статуса и заголовков.
   }
   return { status: response.status, json, headers: response.headers };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Открывает поток /api/events, после «ready» выполняет trigger и ждёт
+// событие name. true — пришло вовремя.
+async function waitForEvent(token, name, trigger, timeoutMs = 4000) {
+  const controller = new AbortController();
+  const response = await fetch(BASE_URL + "/api/events", {
+    headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+    signal: controller.signal,
+  });
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const deadline = Date.now() + timeoutMs;
+  let buffer = "";
+  let triggered = false;
+  try {
+    while (Date.now() < deadline) {
+      const chunk = await Promise.race([reader.read(), sleep(deadline - Date.now()).then(() => ({ done: true }))]);
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      if (!triggered && buffer.includes("event: ready")) {
+        triggered = true;
+        buffer = "";
+        await trigger();
+      }
+      if (triggered && buffer.includes(`event: ${name}`)) return true;
+    }
+    return false;
+  } finally {
+    controller.abort();
+  }
 }
 
 async function newUser(label) {
@@ -183,6 +219,52 @@ async function main() {
   await call("POST", "/api/calls", { token: alice.token, body: { action: "cancel", chatId: dmId } });
   const afterCancel = await call("GET", `/api/calls?chatId=${segment(dmId)}`, { token: bob.token });
   check("после отмены звонок завершён", afterCancel.json?.call?.status === "ended", JSON.stringify(afterCancel.json?.call?.status));
+
+  const ice = await call("GET", "/api/calls/ice-servers", { token: alice.token });
+  const servers = ice.json?.iceServers ?? [];
+  const urls = servers.flatMap((server) => (Array.isArray(server.urls) ? server.urls : [server.urls]));
+  check("STUN — с нашего сервера", urls.includes("stun:127.0.0.1:3478"), JSON.stringify(urls));
+  check("старого чужого openrelay больше нет", !urls.some((url) => url.includes("openrelay")));
+  const relay = servers.find((server) => [server.urls].flat().some((url) => url.startsWith("turn:127.0.0.1")));
+  const [expires, owner] = String(relay?.username ?? "").split(":");
+  const bobIce = await call("GET", "/api/calls/ice-servers", { token: bob.token });
+  const bobRelay = (bobIce.json?.iceServers ?? []).find((server) => [server.urls].flat().some((url) => url.startsWith("turn:")));
+  check(
+    "TURN — временный логин у каждого свой",
+    Number(expires) > Date.now() / 1000 && owner && bobRelay?.username && bobRelay.username.split(":")[1] !== owner,
+    `${relay?.username} / ${bobRelay?.username}`,
+  );
+  if (TURN_SECRET && relay) {
+    const expected = createHmac("sha1", TURN_SECRET).update(relay.username).digest("base64");
+    check("пароль TURN подписан секретом coturn", relay.credential === expected);
+  }
+
+  const rang = await waitForEvent(bob.token, "call", async () => {
+    await call("POST", "/api/calls", { token: alice.token, body: { action: "start", chatId: dmId, sdp: offer } });
+  });
+  check("о входящем звонке поток сообщает сразу", rang);
+  const badAnswer = await call("POST", "/api/calls", { token: bob.token, body: { action: "answer", chatId: dmId, sdp: { type: "offer", sdp: "v=0" }, rev: 0 } });
+  check("offer вместо answer не принимается", badAnswer.status === 400, `статус ${badAnswer.status}`);
+  const answered = await call("POST", "/api/calls", { token: bob.token, body: { action: "answer", chatId: dmId, sdp: { type: "answer", sdp: "v=0" }, rev: 0 } });
+  check("собеседник отвечает", answered.status === 200, `статус ${answered.status}`);
+  const badIce = await call("POST", "/api/calls", { token: bob.token, body: { action: "ice", chatId: dmId, candidate: { candidate: 42 } } });
+  check("кривой ICE-кандидат — 400", badIce.status === 400, `статус ${badIce.status}`);
+  await call("POST", "/api/calls", {
+    token: bob.token,
+    body: { action: "ice", chatId: dmId, candidate: { candidate: "candidate:1 1 udp 1 1.2.3.4 5 typ host", sdpMid: "0", sdpMLineIndex: 0, extra: "x".repeat(10) } },
+  });
+  const restart = await call("POST", "/api/calls", { token: bob.token, body: { action: "restart", chatId: dmId } });
+  check("принимающий просит перезапустить связь", restart.status === 200, `статус ${restart.status}`);
+  const callerView = await call("GET", `/api/calls?chatId=${segment(dmId)}`, { token: alice.token });
+  check("звонящий видит ответ", callerView.json?.call?.status === "active" && callerView.json?.call?.answer?.type === "answer");
+  check("звонящий видит просьбу о перезапуске", callerView.json?.call?.restartSeq === 1, JSON.stringify(callerView.json?.call?.restartSeq));
+  const got = callerView.json?.ice ?? [];
+  check("кандидат дошёл без лишних полей", got.length === 1 && got[0].sdpMid === "0" && !("extra" in got[0]), JSON.stringify(got));
+  const callerRestart = await call("POST", "/api/calls", { token: alice.token, body: { action: "restart", chatId: dmId } });
+  check("просить перезапуск может только принимающий", callerRestart.status === 409, `статус ${callerRestart.status}`);
+  await call("POST", "/api/calls", { token: alice.token, body: { action: "end", chatId: dmId } });
+  const afterEnd = await call("GET", `/api/calls?chatId=${segment(dmId)}`, { token: bob.token });
+  check("после «end» звонок завершён у обоих", afterEnd.json?.call?.status === "ended");
 
   console.log("\nPush-токены");
   const token = randomBytes(32).toString("hex");

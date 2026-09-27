@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { loadDb, redisCommand, redisEnabled } from "@/lib/db";
 import { SUPPORT_USER_ID } from "@/lib/support";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -18,13 +19,23 @@ import path from "node:path";
 
   По call-seen видно, что собеседник пропал (закрыл вкладку, потерял сеть):
   такой звонок завершается сам и не держит линию «занятой».
+
+  Опрос остаётся основным транспортом, но на своём сервере (один процесс)
+  каждое изменение звонка ещё и будит поток /api/events у участников
+  событием «call» — приложение опрашивает сразу, а не через секунду-две.
 */
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 const CALLS_FILE = path.join(DATA_DIR, "calls.json");
 const TTL_SECONDS = 120; // звонок целиком исчезает через 2 минуты тишины
-const RING_MS = 45_000; // сколько звонит без ответа
-const STALE_MS = 25_000; // столько без опроса — сторона считается пропавшей
+const RING_MS = 45_000; // сколько звонит без ответа, потом — «нет ответа»
+// Столько без опроса — сторона считается пропавшей. Пока звонит, пропавший
+// звонящий должен быстро перестать звонить. В разговоре — дольше: звук идёт
+// напрямую или через TURN, и смена сети (Wi-Fi → LTE) не должна рвать звонок
+// из-за того, что пара запросов опроса не дошла.
+const STALE_RINGING_MS = 25_000;
+const STALE_ACTIVE_MS = 45_000;
+const MAX_ICE_QUEUE = 200;
 
 export type CallRole = "from" | "to";
 export type Sdp = { type: string; sdp: string };
@@ -44,8 +55,34 @@ export type CallState = {
   endedBy?: CallRole;
   // Звонок закрыт сервером, потому что одна из сторон пропала.
   lost?: boolean;
+  // Никто не ответил за RING_MS.
+  unanswered?: boolean;
+  // Принимающий просит звонящего перезапустить соединение (у него сменилась
+  // сеть, а offer с ICE restart умеет слать только звонящий). Растёт на 1.
+  restartSeq?: number;
   updatedAt: number;
 };
+
+/* ----- Сигналы для потока /api/events ----- */
+
+// На globalThis: Next может загрузить модуль несколькими копиями (по одной
+// на бандл роута), а слушатели /api/events и запись /api/calls должны
+// видеть одну шину.
+const callGlobal = globalThis as typeof globalThis & { __kilinCallBus?: EventEmitter };
+const callBus = (callGlobal.__kilinCallBus ??= (() => {
+  const emitter = new EventEmitter();
+  emitter.setMaxListeners(0);
+  return emitter;
+})());
+
+export function onCallChange(userId: string, listener: () => void): () => void {
+  callBus.on(`user:${userId}`, listener);
+  return () => callBus.off(`user:${userId}`, listener);
+}
+
+function notifyCall(...userIds: string[]): void {
+  for (const id of new Set(userIds)) callBus.emit(`user:${id}`);
+}
 
 /* ----- Хранилище: Redis на Vercel, файл локально ----- */
 
@@ -165,10 +202,15 @@ async function setChatCall(call: CallState): Promise<void> {
 
 // Звонок заканчивается, но клиенту нужно узнать финал, поэтому запись
 // «ended» живёт ещё 30 секунд. Указатели и кандидаты убираем сразу.
-async function endChatCall(call: CallState, endedBy: CallRole, lost = false): Promise<CallState> {
-  const ended: CallState = { ...call, status: "ended", endedBy, lost, updatedAt: Date.now() };
+async function endChatCall(
+  call: CallState,
+  endedBy: CallRole,
+  { lost = false, unanswered = false }: { lost?: boolean; unanswered?: boolean } = {},
+): Promise<CallState> {
+  const ended: CallState = { ...call, status: "ended", endedBy, lost, unanswered, updatedAt: Date.now() };
   await kvSet(chatKey(call.chatId), ended, 30);
   await clearCallKeys(call);
+  notifyCall(call.fromUserId, call.toUserId);
   return ended;
 }
 
@@ -197,10 +239,11 @@ export async function getUserCallChat(userId: string): Promise<string | null> {
 async function staleRole(call: CallState): Promise<CallRole | null> {
   if (call.status === "ended") return null;
   const roles: CallRole[] = call.status === "ringing" ? ["from"] : ["from", "to"];
+  const limit = call.status === "ringing" ? STALE_RINGING_MS : STALE_ACTIVE_MS;
   const now = Date.now();
   for (const role of roles) {
     const seen = (await kvGet<number>(seenKey(call.chatId, role))) ?? call.updatedAt;
-    if (now - seen > STALE_MS) return role;
+    if (now - seen > limit) return role;
   }
   return null;
 }
@@ -210,8 +253,14 @@ async function staleRole(call: CallState): Promise<CallRole | null> {
 export async function heartbeat(call: CallState, role: CallRole): Promise<CallState> {
   if (call.status === "ended") return call;
   await kvSet(seenKey(call.chatId, role), Date.now(), TTL_SECONDS);
+  // Никто не взял трубку — звонок заканчивается сам, а не звонит вечно.
+  // endedBy «from»: у старых сборок звонящего это «Звонок завершён»,
+  // а не «Звонок отклонён».
+  if (call.status === "ringing" && Date.now() - call.updatedAt > RING_MS) {
+    return endChatCall(call, "from", { unanswered: true });
+  }
   const stale = await staleRole(call);
-  if (stale) return endChatCall(call, stale, true);
+  if (stale) return endChatCall(call, stale, { lost: true });
   await kvExpire(
     [
       chatKey(call.chatId),
@@ -227,19 +276,21 @@ export async function heartbeat(call: CallState, role: CallRole): Promise<CallSt
 }
 
 // Кандидаты складываются для получателя и забираются им целиком.
-export async function pushIce(chatId: string, forRole: CallRole, candidate: unknown): Promise<void> {
-  const key = iceKey(chatId, forRole);
+export async function pushIce(call: CallState, forRole: CallRole, candidate: unknown): Promise<void> {
+  const key = iceKey(call.chatId, forRole);
   if (redisEnabled) {
     await redisCommand([
       ["RPUSH", key, JSON.stringify(candidate)],
+      ["LTRIM", key, String(-MAX_ICE_QUEUE), "-1"],
       ["EXPIRE", key, String(TTL_SECONDS)],
     ]);
-    return;
+  } else {
+    await withLocal((store) => {
+      const list = (store[key]?.v as unknown[] | undefined) ?? [];
+      store[key] = { v: [...list, candidate].slice(-MAX_ICE_QUEUE), exp: Date.now() + TTL_SECONDS * 1000 };
+    });
   }
-  await withLocal((store) => {
-    const list = (store[key]?.v as unknown[] | undefined) ?? [];
-    store[key] = { v: [...list, candidate], exp: Date.now() + TTL_SECONDS * 1000 };
-  });
+  notifyCall(forRole === "from" ? call.fromUserId : call.toUserId);
 }
 
 export async function drainIce(chatId: string, role: CallRole): Promise<unknown[]> {
@@ -303,6 +354,7 @@ export async function startCall(
     kvSet(userKey(fromUserId), { chatId }, TTL_SECONDS),
     kvSet(userKey(toUserId), { chatId }, TTL_SECONDS),
   ]);
+  notifyCall(toUserId);
   return { ok: true, call };
 }
 
@@ -322,6 +374,7 @@ export async function answerCall(
   }
   await setChatCall({ ...call, status: "active", answer, updatedAt: Date.now() });
   await kvSet(seenKey(chatId, "to"), Date.now(), TTL_SECONDS);
+  notifyCall(call.fromUserId);
   return { ok: true };
 }
 
@@ -335,7 +388,19 @@ export async function reofferCall(
   if (!call || call.fromUserId !== userId || call.status !== "active") return { ok: false };
   const rev = call.rev + 1;
   await setChatCall({ ...call, rev, offer, answer: undefined, updatedAt: Date.now() });
+  notifyCall(call.toUserId);
   return { ok: true, rev };
+}
+
+// Принимающий потерял связь (сменил сеть) и просит звонящего прислать
+// новый offer с ICE restart. Сам он перезапустить соединение не может:
+// offer в разговоре шлёт только звонящий.
+export async function requestRestart(chatId: string, userId: string): Promise<{ ok: boolean }> {
+  const call = await getChatCall(chatId);
+  if (!call || call.toUserId !== userId || call.status !== "active") return { ok: false };
+  await setChatCall({ ...call, restartSeq: (call.restartSeq ?? 0) + 1 });
+  notifyCall(call.fromUserId);
+  return { ok: true };
 }
 
 export async function endCall(chatId: string, userId: string): Promise<{ ok: boolean }> {
