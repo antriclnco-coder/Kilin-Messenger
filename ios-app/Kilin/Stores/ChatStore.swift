@@ -41,6 +41,11 @@ final class ChatStore {
 
     var replyTo: Message?
     var editing: Message?
+    /// Центр кнопки «Отправить» в координатах окна — отсюда «вылетает» своё
+    /// сообщение. Пишет панель ввода; экран от этого не перерисовывается.
+    @ObservationIgnored var sendOrigin: CGPoint?
+    /// Последнее отправленное с панели ввода — его пузырь прилетает от кнопки.
+    private(set) var launch: SendLaunch?
     /// Черновик пишется на диск не на каждую букву, а через паузу в наборе
     /// (и сразу — при уходе из чата, `stop()`).
     var draft: String {
@@ -270,9 +275,16 @@ final class ChatStore {
     /// даже если сети сейчас нет или приложение закроют.
     private func enqueue(text: String, reply: Message?, attachment: OutgoingAttachment?, albumId: String? = nil) {
         let item = Outbox.shared.enqueue(chatId: chatId, text: text, reply: reply, attachment: attachment, albumId: albumId)
+        let message = Outbox.shared.message(for: item, sender: myUsername)
+        // Альбом в ленте — одна строка с id первого фото: летит она.
+        let sameAlbum = albumId != nil && launch?.albumId == albumId && launch?.isFresh == true
+        if let origin = sendOrigin, !sameAlbum {
+            launch = SendLaunch(rowId: message.id, albumId: albumId, origin: origin, date: .now)
+        }
         // Без анимации вставки: ленту к низу ведёт экран, а две анимации
-        // (вставка строки и прокрутка) вместе давали рывок.
-        pending.append(Outbox.shared.message(for: item, sender: myUsername))
+        // (вставка строки и прокрутка) вместе давали рывок. Полёт пузыря —
+        // только отрисовка (`SendFlight`), раскладку он не трогает.
+        pending.append(message)
     }
 
     private func outboxDelivered(_ info: [AnyHashable: Any]?) {
