@@ -26,7 +26,7 @@ struct KilinLogo: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: "bubble.left.and.bubble.right.fill")
+        Image(systemName: "message.fill")
             .resizable()
             .scaledToFit()
             .fontWeight(.semibold)
