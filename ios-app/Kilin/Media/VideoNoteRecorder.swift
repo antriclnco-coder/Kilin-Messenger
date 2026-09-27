@@ -9,6 +9,15 @@ import UIKit
 @Observable
 final class VideoNoteRecorder {
     static var maxDuration: TimeInterval { VideoNoteCapture.maxDuration }
+    /// Короче — не отправляем: случайное касание, а не сообщение.
+    static let minDuration: TimeInterval = 1
+
+    /// Чем закончилась запись.
+    enum Outcome {
+        case file(URL)
+        case tooShort
+        case failed
+    }
 
     private(set) var isRecording = false
     private(set) var duration: TimeInterval = 0
@@ -21,8 +30,8 @@ final class VideoNoteRecorder {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var startedAt: Date?
 
-    /// Спросить доступ, включить камеру и начать запись. false — нет
-    /// доступа к камере или микрофону либо камеры нет вовсе.
+    /// Спросить доступ, включить камеру и дождаться, когда запись в файл
+    /// реально пошла. false — нет доступа, камеры или запись не началась.
     func start() async -> Bool {
         guard !isRecording, !starting else { return false }
         starting = true
@@ -37,7 +46,10 @@ final class VideoNoteRecorder {
         // Угол записи под то, как держат устройство (портрет — 90°).
         let rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
             .videoRotationAngleForHorizonLevelCapture
-        capture.startRecording(rotation: rotation)
+        guard await capture.startRecording(rotation: rotation) else {
+            capture.shutdown()
+            return false
+        }
         duration = 0
         startedAt = .now
         isRecording = true
@@ -53,9 +65,9 @@ final class VideoNoteRecorder {
         if duration >= Self.maxDuration { onLimit?() }
     }
 
-    /// Остановить и вернуть файл (nil — слишком короткое или не записалось).
-    func stop() async -> URL? {
-        guard isRecording else { return nil }
+    /// Остановить запись и получить файл.
+    func stop() async -> Outcome {
+        guard isRecording else { return .failed }
         timer?.invalidate()
         timer = nil
         isRecording = false
@@ -63,23 +75,28 @@ final class VideoNoteRecorder {
         startedAt = nil
         let url = await capture.stopRecording()
         capture.shutdown()
-        guard let url else { return nil }
-        guard recorded >= 1 else {
+        guard let url else { return recorded < Self.minDuration ? .tooShort : .failed }
+        guard recorded >= Self.minDuration else {
             try? FileManager.default.removeItem(at: url)
-            return nil
+            return .tooShort
         }
-        return url
+        return .file(url)
     }
 
     func cancel() {
         guard isRecording else { return }
         Task {
-            if let url = await stop() { try? FileManager.default.removeItem(at: url) }
+            if case .file(let url) = await stop() { try? FileManager.default.removeItem(at: url) }
         }
     }
 }
 
 /// Сессия захвата кружка на своей очереди: startRunning/stopRunning блокируют поток.
+///
+/// Запись в файл начинается не сразу после `startRecording`, а когда придёт
+/// `didStartRecordingTo`. Остановка до этого момента не присылает
+/// `didFinishRecordingTo`, поэтому и начало, и конец ждём с таймаутом —
+/// ожидание не может повиснуть навсегда и сломать следующие записи.
 final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
     static let maxDuration: TimeInterval = 60
 
@@ -88,9 +105,12 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
     private let output = AVCaptureMovieFileOutput()
     private var device: AVCaptureDevice?
     private var configured = false
-    private var recording = false
-    /// Ждёт файл после stopRecording.
-    private var waiter: CheckedContinuation<URL?, Never>?
+    /// Номер текущей записи: колбэки и таймауты старой записи новую не трогают.
+    private var generation = 0
+    /// Файл текущей записи, пока она не закончилась.
+    private var activeURL: URL?
+    private var startWaiter: CheckedContinuation<Bool, Never>?
+    private var stopWaiter: CheckedContinuation<URL?, Never>?
     /// Файл, записанный без ожидающего (запись сама упёрлась в предел).
     private var finished: URL?
 
@@ -131,35 +151,62 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
         configured = true
     }
 
-    func startRecording(rotation: CGFloat) {
-        queue.async { [self] in
-            guard session.isRunning, !recording else { return }
-            if let connection = output.connection(with: .video) {
-                if connection.isVideoRotationAngleSupported(rotation) {
-                    connection.videoRotationAngle = rotation
+    /// Начать запись и дождаться, когда она реально пошла (до 3 с).
+    func startRecording(rotation: CGFloat) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                // Прошлая запись ещё не закрылась — не наслаиваем новую.
+                guard session.isRunning, !output.isRecording, activeURL == nil else {
+                    continuation.resume(returning: false)
+                    return
                 }
-                // Как в видоискателе: фронтальная камера — зеркалом.
-                if connection.isVideoMirroringSupported {
-                    connection.automaticallyAdjustsVideoMirroring = false
-                    connection.isVideoMirrored = true
+                if let connection = output.connection(with: .video) {
+                    if connection.isVideoRotationAngleSupported(rotation) {
+                        connection.videoRotationAngle = rotation
+                    }
+                    // Как в видоискателе: фронтальная камера — зеркалом.
+                    if connection.isVideoMirroringSupported {
+                        connection.automaticallyAdjustsVideoMirroring = false
+                        connection.isVideoMirrored = true
+                    }
+                }
+                generation += 1
+                let current = generation
+                finished = nil
+                startWaiter = continuation
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("round-\(UUID().uuidString).mov")
+                activeURL = url
+                output.startRecording(to: url, recordingDelegate: self)
+                queue.asyncAfter(deadline: .now() + 3) { [self] in
+                    guard generation == current, let waiter = startWaiter else { return }
+                    // Камера так и не начала писать — сдаёмся и убираем хвосты.
+                    startWaiter = nil
+                    if output.isRecording { output.stopRecording() }
+                    activeURL = nil
+                    waiter.resume(returning: false)
                 }
             }
-            finished = nil
-            recording = true
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("round-\(UUID().uuidString).mov")
-            output.startRecording(to: url, recordingDelegate: self)
         }
     }
 
+    /// Остановить запись и дождаться файла (до 5 с). nil — файла нет.
     func stopRecording() async -> URL? {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                if recording {
-                    waiter = continuation
-                    output.stopRecording()
-                } else {
+                guard activeURL != nil else {
                     continuation.resume(returning: finished)
                     finished = nil
+                    return
+                }
+                let current = generation
+                stopWaiter = continuation
+                output.stopRecording()
+                queue.asyncAfter(deadline: .now() + 5) { [self] in
+                    guard generation == current, let waiter = stopWaiter else { return }
+                    stopWaiter = nil
+                    if let url = activeURL { try? FileManager.default.removeItem(at: url) }
+                    activeURL = nil
+                    waiter.resume(returning: nil)
                 }
             }
         }
@@ -171,6 +218,14 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
         }
     }
 
+    func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
+        queue.async { [self] in
+            guard fileURL == activeURL, let waiter = startWaiter else { return }
+            startWaiter = nil
+            waiter.resume(returning: true)
+        }
+    }
+
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
         // Предел длительности — тоже «ошибка», но файл при этом цел.
         let intact = error == nil
@@ -178,9 +233,19 @@ final class VideoNoteCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @u
         if !intact { try? FileManager.default.removeItem(at: outputFileURL) }
         let url = intact ? outputFileURL : nil
         queue.async { [self] in
-            recording = false
-            if let waiter {
-                self.waiter = nil
+            guard outputFileURL == activeURL else {
+                // Запись, от которой уже отказались по таймауту.
+                if let url { try? FileManager.default.removeItem(at: url) }
+                return
+            }
+            activeURL = nil
+            if let waiter = startWaiter {
+                // Закончилась, так и не начавшись.
+                startWaiter = nil
+                waiter.resume(returning: false)
+            }
+            if let waiter = stopWaiter {
+                stopWaiter = nil
                 waiter.resume(returning: url)
             } else {
                 finished = url

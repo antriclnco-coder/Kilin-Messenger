@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import Photos
 import PhotosUI
 import UniformTypeIdentifiers
@@ -582,7 +583,11 @@ struct ComposerView: View {
         RoundVideoPlayer.shared.stop()
         if usesVideo {
             if await videoNote.start() { return true }
-            mediaError = "Нет доступа к камере или микрофону — разрешите их в Настройках"
+            let denied = AVCaptureDevice.authorizationStatus(for: .video) != .authorized
+                || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+            mediaError = denied
+                ? "Нет доступа к камере или микрофону — разрешите их в Настройках"
+                : "Не удалось включить камеру — попробуйте ещё раз"
             return false
         }
         if await recorder.start() { return true }
@@ -603,7 +608,17 @@ struct ComposerView: View {
         holding = false
         if videoNote.isRecording {
             Task {
-                guard let url = await videoNote.stop() else { return }
+                let url: URL
+                switch await videoNote.stop() {
+                case .file(let recorded):
+                    url = recorded
+                case .tooShort:
+                    mediaError = "Кружок слишком короткий — удерживайте кнопку дольше"
+                    return
+                case .failed:
+                    mediaError = "Кружок не записался — попробуйте ещё раз"
+                    return
+                }
                 processing = true
                 defer { processing = false }
                 do {
