@@ -777,19 +777,24 @@ private struct VideoNoteRecordingOverlay: View {
             Rectangle()
                 .fill(.ultraThinMaterial)
                 .ignoresSafeArea()
-            VideoNotePreview(session: recorder.capture.session)
-                .frame(width: 280, height: 280)
-                .clipShape(.circle)
-                .overlay {
-                    Circle()
-                        .trim(from: 0, to: min(recorder.duration / VideoNoteRecorder.maxDuration, 1))
-                        .stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .padding(-6)
+            // Слой есть с начала записи: рекордер создаёт его до камеры.
+            Group {
+                if let layer = recorder.previewLayer {
+                    VideoNotePreview(previewLayer: layer)
                 }
-                .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
-                .scaleEffect(shown ? 1 : 0.4)
-                .offset(y: shown ? 0 : 220)
+            }
+            .frame(width: 280, height: 280)
+            .clipShape(.circle)
+            .overlay {
+                Circle()
+                    .trim(from: 0, to: min(recorder.duration / VideoNoteRecorder.maxDuration, 1))
+                    .stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .padding(-6)
+            }
+            .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
+            .scaleEffect(shown ? 1 : 0.4)
+            .offset(y: shown ? 0 : 220)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

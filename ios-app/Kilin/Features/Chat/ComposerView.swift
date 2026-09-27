@@ -236,7 +236,7 @@ struct ComposerView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: lockTick)
         .sensoryFeedback(.selection, trigger: videoMode)
         .onAppear {
-            videoNote.onLimit = { finishRecording() }
+            videoNote.onAutoStop = { finishRecording() }
         }
         .onDisappear {
             // Ушли из чата посреди записи — ничего не отправляем.
@@ -608,6 +608,9 @@ struct ComposerView: View {
         holding = false
         if videoNote.isRecording {
             Task {
+                // Отпустили кнопку в тот же миг, когда запись кончилась сама, —
+                // первая остановка уже идёт, вторая дала бы ложную ошибку.
+                guard videoNote.isRecording else { return }
                 let url: URL
                 switch await videoNote.stop() {
                 case .file(let recorded):
