@@ -14,15 +14,16 @@ export type NewMessageAnnouncement = {
   senderUsername: string | null;
   senderId: string;
   text: string;
-  attachment: Pick<Attachment, "kind" | "name"> | null;
+  attachment: Pick<Attachment, "kind" | "name" | "round"> | null;
   groupTitle: string | null;
   // Сообщение пользователя в чат с Kilin: push самому Kilin не нужен.
   assistantChat: boolean;
   recipients: { id: string; username: string | null; muted: boolean }[];
 };
 
-function attachmentPreview(kind: Attachment["kind"] | undefined): string {
-  if (kind === "video") return "🎥 Видео";
+function attachmentPreview(attachment: NewMessageAnnouncement["attachment"]): string {
+  const kind = attachment?.kind;
+  if (kind === "video") return attachment?.round ? "📹 Видеосообщение" : "🎥 Видео";
   if (kind === "audio") return "🎤 Голосовое сообщение";
   if (kind === "image") return "📷 Фото";
   return "";
@@ -30,7 +31,7 @@ function attachmentPreview(kind: Attachment["kind"] | undefined): string {
 
 export async function announceMessage(message: NewMessageAnnouncement): Promise<void> {
   if (message.assistantChat) return;
-  const preview = attachmentPreview(message.attachment?.kind) || message.text.trim() || "(пусто)";
+  const preview = attachmentPreview(message.attachment) || message.text.trim() || "(пусто)";
   const title = message.senderUsername ? `@${message.senderUsername}` : "Новое сообщение";
 
   await Promise.all(

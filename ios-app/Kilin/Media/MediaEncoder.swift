@@ -137,6 +137,66 @@ enum MediaEncoder {
         throw EncodeError.tooLarge("Видео больше 4 МБ — выберите покороче")
     }
 
+    /// Видеосообщение («кружок»): середина кадра квадратом 480×480 с учётом
+    /// поворота и зеркала фронтальной камеры, MP4 под лимит сервера.
+    static func videoNote(at source: URL) async throws -> OutgoingAttachment {
+        let asset = AVURLAsset(url: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw EncodeError.cannotOpen("Не удалось открыть видео")
+        }
+        let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
+        let duration = try await asset.load(.duration)
+
+        // Кадр после поворота лежит в `oriented`; сдвигаем его в начало
+        // координат, режем середину квадратом и уменьшаем до `side`.
+        let side: CGFloat = 480
+        let oriented = CGRect(origin: .zero, size: natural).applying(transform)
+        let square = min(abs(oriented.width), abs(oriented.height))
+        guard square > 0 else { throw EncodeError.cannotOpen("Не удалось открыть видео") }
+        let scale = side / square
+        let placement = transform
+            .concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
+            .concatenating(CGAffineTransform(
+                translationX: -(abs(oriented.width) - square) / 2,
+                y: -(abs(oriented.height) - square) / 2
+            ))
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        layer.setTransform(placement, at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.layerInstructions = [layer]
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = CGSize(width: side, height: side)
+        composition.frameDuration = CMTime(value: 1, timescale: 30)
+        composition.instructions = [instruction]
+
+        for preset in [AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality] {
+            guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
+            let output = tempFolder.appendingPathComponent(UUID().uuidString + ".mp4")
+            session.videoComposition = composition
+            session.shouldOptimizeForNetworkUse = true
+            try await session.export(to: output, as: .mp4)
+            let size = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int) ?? Int.max
+            if DataURL.length(mime: "video/mp4", byteCount: size) <= Palette.maxVideoDataURL {
+                let data = try Data(contentsOf: output)
+                return OutgoingAttachment(
+                    kind: .video,
+                    dataURL: DataURL.make(mime: "video/mp4", data: data),
+                    name: "round.mp4",
+                    localURL: output,
+                    width: Int(side),
+                    height: Int(side),
+                    round: true
+                )
+            }
+            try? FileManager.default.removeItem(at: output)
+        }
+        throw EncodeError.tooLarge("Видеосообщение слишком большое — запишите покороче")
+    }
+
     /// Размер кадра с учётом поворота (вертикальное видео — вертикальное).
     private static func displaySize(of asset: AVAsset) async -> CGSize? {
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,

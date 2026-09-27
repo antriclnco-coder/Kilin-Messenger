@@ -52,6 +52,7 @@ export async function POST(request: Request, ctx: Ctx) {
       name: string;
       width?: number;
       height?: number;
+      round?: boolean; // видеосообщение («кружок»), только для video
     } | null;
     // id сообщения на стороне клиента: повтор после обрыва связи не создаёт дубль.
     clientId?: string;
@@ -97,7 +98,9 @@ export async function POST(request: Request, ctx: Ctx) {
       senderId: user.id,
       senderUsername: user.username,
       text: body.text ?? "",
-      attachment: body.attachment ? { kind: body.attachment.kind, name: body.attachment.name } : null,
+      attachment: body.attachment
+        ? { kind: body.attachment.kind, name: body.attachment.name, round: body.attachment.round === true }
+        : null,
       groupTitle: result.groupTitle,
       assistantChat: result.assistantChat,
       recipients: result.recipients,

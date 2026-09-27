@@ -123,6 +123,8 @@ export type Attachment = {
   // Размер фото/видео в пикселях: клиент сразу ставит рамку нужной пропорции.
   width?: number;
   height?: number;
+  // Видеосообщение («кружок»): квадратное видео, клиенты рисуют его кругом.
+  round?: boolean;
 };
 
 export type Message = {

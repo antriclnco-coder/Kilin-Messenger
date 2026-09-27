@@ -15,6 +15,24 @@ struct ComposerView: View {
     private var accent: Color { themes.current.accentColor }
 
     @State private var recorder = VoiceRecorder()
+    @State private var videoNote = VideoNoteRecorder()
+    /// Кнопка записи — кружок, а не голосовое (переключается нажатием, как в Telegram).
+    @AppStorage("kilin.recordVideoNote") private var videoMode = false
+    /// Палец на кнопке записи: когда нажали (nil — отпустили).
+    @State private var pressStart: Date?
+    /// Сбрасывается и при прерванном жесте, когда `onEnded` не приходит.
+    @GestureState private var recordPressed = false
+    /// Нажатие началось во время записи без рук — это «Отправить».
+    @State private var pressWasRecording = false
+    /// Это нажатие уже начало запись (удержанием).
+    @State private var pressStartedRecording = false
+    @State private var holdTask: Task<Void, Never>?
+    /// Запись идёт, пока держат кнопку; отпустили — отправить.
+    @State private var holding = false
+    /// Камера или микрофон ещё включаются.
+    @State private var startingRecording = false
+    @State private var lockTick = 0
+    @State private var recordHint: String?
     @State private var smartReplies = SmartReplyModel()
     @State private var showAttachments = false
     /// Выбор из листа вложений — выполняется, когда лист закроется.
@@ -39,6 +57,10 @@ struct ComposerView: View {
     private var hasText: Bool {
         !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    private var isRecording: Bool { recorder.isRecording || videoNote.isRecording }
+    /// Kilin видео не видит — в чате с ним кнопка записи всегда голосовая.
+    private var usesVideo: Bool { videoMode && !store.isAssistant }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -93,6 +115,18 @@ struct ComposerView: View {
                     withAnimation { if store.notice == notice { store.notice = nil } }
                 }
             }
+            if let recordHint {
+                GlassBanner {
+                    contextLine(icon: usesVideo ? "video" : "mic", title: usesVideo ? "Видеосообщение" : "Голосовое", text: recordHint) {
+                        self.recordHint = nil
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .task(id: recordHint) {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    withAnimation { if self.recordHint == recordHint { self.recordHint = nil } }
+                }
+            }
             if let mediaError {
                 GlassBanner {
                     contextLine(icon: "exclamationmark.triangle", title: "Не удалось отправить", text: mediaError) {
@@ -101,18 +135,21 @@ struct ComposerView: View {
                 }
             }
 
-            if !smartReplies.suggestions.isEmpty, !hasText, store.editing == nil, !recorder.isRecording {
+            if !smartReplies.suggestions.isEmpty, !hasText, store.editing == nil, !isRecording {
                 smartReplyRow
                     .transition(.opacity)
             }
 
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
-                    if recorder.isRecording {
+                    if isRecording {
                         recordingControls
                     } else {
                         inputControls
                     }
+                    // Кнопка справа — отдельно: кнопка записи остаётся той же
+                    // во время записи, и жест удержания не обрывается.
+                    actionButton
                 }
             }
             // Точка вылета своего сообщения — центр кнопки справа (44×44):
@@ -126,12 +163,21 @@ struct ComposerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        // Видоискатель кружка — над панелью, раскладку ленты не трогает.
+        .overlay(alignment: .top) {
+            if videoNote.isRecording {
+                videoNotePreview
+                    .alignmentGuide(.top) { $0[.bottom] + 16 }
+            }
+        }
         // Панель ввода задаёт нижний отступ ленты: пружинящая анимация её
         // высоты раскачивала всю ленту. Поэтому — плавно и без отскока.
         .animation(Self.motion, value: store.replyTo?.id)
         .animation(Self.motion, value: store.editing?.id)
         .animation(Self.motion, value: hasText)
-        .animation(Self.motion, value: recorder.isRecording)
+        .animation(Self.motion, value: isRecording)
+        .animation(Self.motion, value: holding)
+        .animation(Self.motion, value: recordHint)
         .animation(Self.motion, value: store.scheduled)
         .animation(Self.motion, value: store.notice)
         .animation(Self.motion, value: smartReplies.suggestions)
@@ -154,7 +200,7 @@ struct ComposerView: View {
             if id != nil, !showAttachments { focused = true }
         }
         .onChange(of: store.replyTo?.id) { _, id in
-            if id != nil, !showAttachments, !recorder.isRecording { focused = true }
+            if id != nil, !showAttachments, !isRecording { focused = true }
         }
         .sheet(isPresented: $showAttachments, onDismiss: runAttachmentAction) {
             AttachmentSheet(caption: $store.draft) { attachmentAction = $0 }
@@ -190,6 +236,19 @@ struct ComposerView: View {
         // Мягкий короткий толчок в момент вылета: «успех» с двойным
         // стуком был слишком тяжёлым для каждого сообщения.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.8), trigger: sentCount)
+        .sensoryFeedback(.impact(weight: .medium), trigger: holding) { _, new in new }
+        .sensoryFeedback(.impact(weight: .light), trigger: lockTick)
+        .sensoryFeedback(.selection, trigger: videoMode)
+        .onAppear {
+            videoNote.onLimit = { finishRecording() }
+        }
+        .onDisappear {
+            // Ушли из чата посреди записи — ничего не отправляем.
+            holdTask?.cancel()
+            holding = false
+            videoNote.cancel()
+            if recorder.isRecording { recorder.cancel() }
+        }
         .task(id: store.timeline.last?.id) {
             // Kilin и так ответит сам — подсказывать ответы ему незачем.
             guard !store.isAssistant else { return }
@@ -236,8 +295,13 @@ struct ComposerView: View {
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
             .glassEffectID("field", in: glass)
             .onSubmit { send() }
+    }
 
-        if hasText || store.editing != nil || launching {
+    // MARK: Кнопка справа
+
+    @ViewBuilder
+    private var actionButton: some View {
+        if !isRecording, hasText || store.editing != nil || launching {
             Button(action: send) {
                 Image(systemName: store.editing == nil ? "arrow.up" : "checkmark")
                     .font(.system(size: 18, weight: .bold))
@@ -262,7 +326,7 @@ struct ComposerView: View {
             .opacity(hasText || launching ? 1 : 0.5)
             .accessibilityLabel(store.editing == nil ? "Отправить" : "Сохранить")
             .keyboardShortcut(.return, modifiers: .command)
-        } else if store.assistant?.isBusy == true {
+        } else if !isRecording, store.assistant?.isBusy == true {
             // Kilin отвечает — вместо микрофона «Остановить», как в чат-ботах.
             Button {
                 Task { await store.stopAssistant() }
@@ -279,28 +343,17 @@ struct ComposerView: View {
             .accessibilityLabel("Остановить ответ Kilin")
             .keyboardShortcut(".", modifiers: .command)
         } else {
-            Button {
-                Task { await startRecording() }
-            } label: {
-                Image(systemName: "mic")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.primary)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .glassEffectID("action", in: glass)
-            .accessibilityLabel("Записать голосовое")
+            recordButton
         }
     }
 
-    // MARK: Запись голосового
+    // MARK: Запись голосового и кружка
 
+    /// Слева корзина, посередине время записи; кнопка справа — `recordButton`.
     @ViewBuilder
     private var recordingControls: some View {
         Button {
-            recorder.cancel()
+            cancelRecording()
         } label: {
             Image(systemName: "trash")
                 .font(.system(size: 17, weight: .semibold))
@@ -315,30 +368,101 @@ struct ComposerView: View {
         HStack(spacing: 10) {
             Circle().fill(.red).frame(width: 9, height: 9)
                 .symbolEffect(.pulse, options: .repeating, isActive: true)
-            Text(Formatters.duration(recorder.duration))
+            Text(Formatters.duration(recordingDuration))
                 .font(.body.monospacedDigit())
-            WaveformBars(levels: recorder.levels, progress: 1, tint: accent)
-                .frame(height: 24)
+            if holding {
+                // Как в Telegram: палец влево — отмена, вверх — запись без рук.
+                Text("‹ влево — отмена")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            } else if videoNote.isRecording {
+                Text("Видеосообщение")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                WaveformBars(levels: recorder.levels, progress: 1, tint: accent)
+                    .frame(height: 24)
+            }
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 44)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
         .glassEffectID("field", in: glass)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Идёт запись, \(Formatters.duration(recorder.duration))")
+        .accessibilityLabel("Идёт запись, \(Formatters.duration(recordingDuration))")
+    }
 
-        Button {
-            finishRecording()
-        } label: {
-            Image(systemName: "arrow.up")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.tint(accent).interactive(), in: .circle)
-        .glassEffectID("action", in: glass)
-        .accessibilityLabel("Отправить голосовое")
+    private var recordingDuration: TimeInterval {
+        videoNote.isRecording ? videoNote.duration : recorder.duration
+    }
+
+    /// Микрофон или камера, как в Telegram: нажатие переключает, удержание
+    /// записывает, отпустили — отправлено; вверх — запись без рук, влево — отмена.
+    /// Во время записи без рук это кнопка «Отправить».
+    private var recordButton: some View {
+        Image(systemName: isRecording ? "arrow.up" : (usesVideo ? "video" : "mic"))
+            .font(.system(size: 18, weight: isRecording ? .bold : .semibold))
+            .foregroundStyle(isRecording ? Color.white : Color.primary)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .glassEffect(isRecording ? .regular.tint(accent).interactive() : .regular.interactive(), in: .circle)
+            .glassEffectID("action", in: glass)
+            .scaleEffect(holding ? 1.2 : 1)
+            .overlay(alignment: .top) {
+                if holding {
+                    Image(systemName: "lock")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 36, height: 44)
+                        .glassEffect(.regular, in: .capsule)
+                        .offset(y: -64)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .accessibilityHidden(true)
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($recordPressed) { _, pressed, _ in pressed = true }
+                    .onChanged(recordPressChanged)
+                    .onEnded { _ in recordPressEnded() }
+            )
+            .onChange(of: recordPressed) { _, pressed in
+                if !pressed, pressStart != nil { recordPressEnded() }
+            }
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(isRecording ? "Отправить" : (usesVideo ? "Записать видеосообщение" : "Записать голосовое"))
+            .accessibilityAction {
+                if isRecording {
+                    finishRecording()
+                } else {
+                    Task { await startRecording() }
+                }
+            }
+            .accessibilityAction(named: usesVideo ? "Переключить на голосовое" : "Переключить на видеосообщение") {
+                toggleRecordMode()
+            }
+    }
+
+    /// Видоискатель кружка с кольцом оставшегося времени.
+    private var videoNotePreview: some View {
+        VideoNotePreview(session: videoNote.capture.session)
+            .frame(width: 260, height: 260)
+            .clipShape(.circle)
+            .overlay {
+                Circle()
+                    .trim(from: 0, to: min(videoNote.duration / VideoNoteRecorder.maxDuration, 1))
+                    .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var smartReplyRow: some View {
@@ -408,15 +532,108 @@ struct ComposerView: View {
         }
     }
 
-    private func startRecording() async {
+    // MARK: Запись: жест
+
+    private func recordPressChanged(_ value: DragGesture.Value) {
+        if pressStart == nil {
+            pressStart = .now
+            pressWasRecording = isRecording || startingRecording
+            pressStartedRecording = false
+            // Запись без рук уже идёт — нажатие отправит её (`recordPressEnded`).
+            guard !pressWasRecording else { return }
+            holdTask = Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                pressStartedRecording = true
+                startingRecording = true
+                let started = await startRecording()
+                startingRecording = false
+                // Отпустили, пока включалась камера или спрашивали доступ, —
+                // запись продолжается без рук.
+                if started, pressStart != nil { holding = true }
+            }
+            return
+        }
+        guard holding else { return }
+        if value.translation.height < -70 {
+            holding = false
+            lockTick += 1
+        } else if value.translation.width < -110 {
+            cancelRecording()
+        }
+    }
+
+    private func recordPressEnded() {
+        let task = holdTask
+        holdTask = nil
+        pressStart = nil
+        if holding {
+            finishRecording()
+        } else if startingRecording {
+            // Камера ещё включается — запись пойдёт без рук.
+            return
+        } else if pressWasRecording {
+            if isRecording { finishRecording() }
+        } else if !pressStartedRecording {
+            // Короткое нажатие — переключить голосовое ↔ кружок.
+            task?.cancel()
+            toggleRecordMode()
+        }
+        // Иначе в этом нажатии запись закрепили (вверх) или отменили (влево).
+    }
+
+    private func toggleRecordMode() {
+        if store.isAssistant {
+            recordHint = "Удерживайте, чтобы записать голосовое"
+            return
+        }
+        videoMode.toggle()
+        recordHint = videoMode
+            ? "Удерживайте, чтобы записать кружок. Нажмите — голосовое"
+            : "Удерживайте, чтобы записать голосовое. Нажмите — кружок"
+    }
+
+    @discardableResult
+    private func startRecording() async -> Bool {
         focused = false
+        recordHint = nil
         VoicePlayer.shared.stop()
-        if !(await recorder.start()) {
-            mediaError = "Нет доступа к микрофону — разрешите его в Настройках"
+        RoundVideoPlayer.shared.stop()
+        if usesVideo {
+            if await videoNote.start() { return true }
+            mediaError = "Нет доступа к камере или микрофону — разрешите их в Настройках"
+            return false
+        }
+        if await recorder.start() { return true }
+        mediaError = "Нет доступа к микрофону — разрешите его в Настройках"
+        return false
+    }
+
+    private func cancelRecording() {
+        holding = false
+        if videoNote.isRecording {
+            videoNote.cancel()
+        } else {
+            recorder.cancel()
         }
     }
 
     private func finishRecording() {
+        holding = false
+        if videoNote.isRecording {
+            Task {
+                guard let url = await videoNote.stop() else { return }
+                processing = true
+                defer { processing = false }
+                do {
+                    store.send(attachment: try await MediaEncoder.videoNote(at: url))
+                    sentCount += 1
+                } catch {
+                    mediaError = error.localizedDescription
+                }
+            }
+            return
+        }
         guard let url = recorder.stop() else { return }
         do {
             store.send(attachment: try MediaEncoder.voice(at: url))

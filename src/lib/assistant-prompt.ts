@@ -102,7 +102,9 @@ function attachmentNote(m: Message): string | null {
   const a = m.attachment;
   if (!a) return null;
   if (a.kind === "image") return "[фото]";
-  if (a.kind === "video") return "[видео — содержимое тебе недоступно]";
+  if (a.kind === "video") {
+    return a.round ? "[видеосообщение — содержимое тебе недоступно]" : "[видео — содержимое тебе недоступно]";
+  }
   return m.transcript?.trim()
     ? `[голосовое сообщение, расшифровка]: ${m.transcript.trim()}`
     : "[голосовое сообщение — расшифровать не удалось]";

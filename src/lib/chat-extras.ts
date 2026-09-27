@@ -37,7 +37,7 @@ const MAX_FOLDER_CHATS = 200;
 
 function attachmentLabel(attachment: Attachment | null | undefined): string {
   if (!attachment) return "";
-  if (attachment.kind === "video") return "Видео";
+  if (attachment.kind === "video") return attachment.round ? "Видеосообщение" : "Видео";
   if (attachment.kind === "audio") return "Голосовое сообщение";
   return "Фото";
 }
@@ -157,7 +157,7 @@ export function takeDueScheduled(db: Db, now = Date.now()): NewMessageAnnounceme
       senderId: item.senderId,
       senderUsername: db.users.find((u) => u.id === item.senderId)?.username ?? null,
       text: item.text,
-      attachment: item.attachment ? { kind: item.attachment.kind, name: item.attachment.name } : null,
+      attachment: item.attachment ? { kind: item.attachment.kind, name: item.attachment.name, round: item.attachment.round } : null,
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
       assistantChat: chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) && item.senderId !== SUPPORT_USER_ID,
       recipients: recipientsOf(db, chat, item.senderId),

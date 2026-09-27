@@ -38,13 +38,13 @@ const MAX_AUDIO_BYTES = 1_500_000; // голосовое: opus/aac ~1.5 МБ х�
 // Ограниченный набор реакций: ничего нельзя передать мимо списка.
 const ALLOWED_EMOJI = new Set(["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉"]);
 
-// Проверка вложения: только image/video data-URL в разумном лимите.
+// Проверка вложения: только image/video/audio data-URL в разумном лимите.
 function validateAttachment(
   a: unknown,
 ): { ok: true; value: Attachment } | { ok: false; reason: string } | { ok: true; value: null } {
   if (a === null || a === undefined) return { ok: true, value: null };
   if (typeof a !== "object") return { ok: false, reason: "Некорректное вложение" };
-  const { kind, dataUrl, name, width, height } = a as Record<string, unknown>;
+  const { kind, dataUrl, name, width, height, round } = a as Record<string, unknown>;
   if (kind !== "image" && kind !== "video" && kind !== "audio") {
     return { ok: false, reason: "Только фото, видео или голосовое" };
   }
@@ -71,6 +71,7 @@ function validateAttachment(
       dataUrl,
       name: typeof name === "string" ? name.slice(0, 120) : "файл",
       ...(kind !== "audio" && isDimension(width) && isDimension(height) ? { width, height } : {}),
+      ...(kind === "video" && round === true ? { round: true } : {}),
     },
   };
 }
@@ -148,6 +149,7 @@ export type AttachmentView = {
   url: string;
   width?: number;
   height?: number;
+  round?: boolean; // видеосообщение («кружок»)
 };
 
 function attachmentView(chatId: string, message: Message): AttachmentView | null {
@@ -159,6 +161,7 @@ function attachmentView(chatId: string, message: Message): AttachmentView | null
     ...(message.attachment.width && message.attachment.height
       ? { width: message.attachment.width, height: message.attachment.height }
       : {}),
+    ...(message.attachment.round ? { round: true } : {}),
   };
 }
 
@@ -166,7 +169,7 @@ function attachmentView(chatId: string, message: Message): AttachmentView | null
 // Иконку вида вложения рисует клиент по полю attachment.
 function attachmentLabel(attachment: Attachment | null | undefined): string {
   if (!attachment) return "";
-  if (attachment.kind === "video") return "Видео";
+  if (attachment.kind === "video") return attachment.round ? "Видеосообщение" : "Видео";
   if (attachment.kind === "audio") return "Голосовое сообщение";
   return "Фото";
 }

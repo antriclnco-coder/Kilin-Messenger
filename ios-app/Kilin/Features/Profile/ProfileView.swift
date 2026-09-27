@@ -453,7 +453,7 @@ private struct SharedMediaTile: View {
             }
             .clipped()
             .contentShape(.rect)
-            .accessibilityLabel(message.attachment?.kind.label ?? "Медиа")
+            .accessibilityLabel(message.attachment?.label ?? "Медиа")
             .task(id: message.id) {
                 if message.attachment?.kind == .video {
                     image = await MediaStore.shared.videoPoster(for: message)
