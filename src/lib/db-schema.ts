@@ -1,0 +1,191 @@
+import type Database from "better-sqlite3";
+
+/*
+  Схема базы Kilin. Версия — PRAGMA user_version: каждая миграция в
+  MIGRATIONS выполняется один раз, по порядку, в своей транзакции.
+  Новая колонка или таблица — новая миграция в конец списка; старые не
+  менять: они уже выполнены на рабочем сервере.
+*/
+
+const MIGRATIONS: string[] = [
+  // 1 — первая схема (перенос с db.json).
+  `
+  CREATE TABLE users (
+    id            TEXT PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    salt          TEXT NOT NULL,
+    username      TEXT UNIQUE,
+    first_name    TEXT NOT NULL DEFAULT '',
+    last_name     TEXT NOT NULL DEFAULT '',
+    phone         TEXT,
+    created_at    INTEGER NOT NULL,
+    last_seen_at  INTEGER NOT NULL DEFAULT 0,
+    bio           TEXT NOT NULL DEFAULT '',
+    avatar        TEXT,
+    emoji         TEXT,
+    color         TEXT,
+    gradient      INTEGER
+  );
+  CREATE INDEX users_phone ON users(phone) WHERE phone IS NOT NULL;
+
+  CREATE TABLE sessions (
+    token      TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    device     TEXT,
+    system     TEXT,
+    app        TEXT,
+    ip         TEXT
+  );
+  CREATE INDEX sessions_user ON sessions(user_id);
+
+  CREATE TABLE chats (
+    id                 TEXT PRIMARY KEY,
+    kind               TEXT NOT NULL,
+    title              TEXT,
+    avatar             TEXT,
+    emoji              TEXT,
+    color              TEXT,
+    gradient           INTEGER,
+    created_by         TEXT,
+    created_at         INTEGER NOT NULL DEFAULT 0,
+    pinned_message_ids TEXT NOT NULL DEFAULT '[]'
+  );
+
+  -- Порядок участников (rowid) важен: при выходе последнего админа права
+  -- получает самый давний участник.
+  CREATE TABLE chat_members (
+    chat_id  TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    user_id  TEXT NOT NULL,
+    admin    INTEGER NOT NULL DEFAULT 0,
+    muted    INTEGER NOT NULL DEFAULT 0,
+    started  INTEGER NOT NULL DEFAULT 0,
+    read_seq INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (chat_id, user_id)
+  );
+  CREATE INDEX chat_members_user ON chat_members(user_id);
+
+  -- Файлы вложений. Пересланное сообщение ссылается на тот же файл.
+  CREATE TABLE media (
+    id   TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    data BLOB NOT NULL
+  );
+
+  CREATE TABLE messages (
+    seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+    id             TEXT NOT NULL UNIQUE,
+    chat_id        TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    sender_id      TEXT NOT NULL,
+    text           TEXT NOT NULL DEFAULT '',
+    timestamp      INTEGER NOT NULL,
+    reply_to       TEXT,
+    media_id       TEXT,
+    att_kind       TEXT,
+    att_name       TEXT,
+    att_width      INTEGER,
+    att_height     INTEGER,
+    att_round      INTEGER NOT NULL DEFAULT 0,
+    edited         INTEGER NOT NULL DEFAULT 0,
+    forwarded_from TEXT,
+    client_id      TEXT,
+    transcript     TEXT,
+    album_id       TEXT
+  );
+  CREATE INDEX messages_chat ON messages(chat_id, seq);
+  CREATE INDEX messages_sender ON messages(sender_id);
+  CREATE INDEX messages_client ON messages(chat_id, sender_id, client_id) WHERE client_id IS NOT NULL;
+  CREATE INDEX messages_album ON messages(chat_id, album_id) WHERE album_id IS NOT NULL;
+  CREATE INDEX messages_reply ON messages(reply_to) WHERE reply_to IS NOT NULL;
+  CREATE INDEX messages_media ON messages(media_id) WHERE media_id IS NOT NULL;
+
+  CREATE TABLE reactions (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL,
+    emoji      TEXT NOT NULL,
+    UNIQUE (message_id, user_id, emoji)
+  );
+  CREATE INDEX reactions_user ON reactions(user_id);
+
+  CREATE TABLE scheduled (
+    id         TEXT PRIMARY KEY,
+    chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    sender_id  TEXT NOT NULL,
+    text       TEXT NOT NULL DEFAULT '',
+    reply_to   TEXT,
+    media_id   TEXT,
+    att_kind   TEXT,
+    att_name   TEXT,
+    att_width  INTEGER,
+    att_height INTEGER,
+    att_round  INTEGER NOT NULL DEFAULT 0,
+    send_at    INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    client_id  TEXT
+  );
+  CREATE INDEX scheduled_due ON scheduled(send_at);
+  CREATE INDEX scheduled_chat ON scheduled(chat_id, sender_id);
+  CREATE INDEX scheduled_media ON scheduled(media_id) WHERE media_id IS NOT NULL;
+
+  CREATE TABLE user_prefs (
+    user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    pinned_chats    TEXT NOT NULL DEFAULT '[]',
+    folders         TEXT NOT NULL DEFAULT '[]',
+    assistant_model TEXT
+  );
+
+  CREATE TABLE apns_tokens (
+    token       TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id  TEXT,
+    kind        TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    bundle_id   TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE INDEX apns_tokens_user ON apns_tokens(user_id);
+  CREATE INDEX apns_tokens_session ON apns_tokens(session_id) WHERE session_id IS NOT NULL;
+
+  CREATE TABLE blocks (
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    blocked_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, blocked_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX blocks_blocked ON blocks(blocked_id);
+
+  CREATE TABLE contacts (
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    contact_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, contact_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX contacts_contact ON contacts(contact_id);
+
+  CREATE TABLE reports (
+    id             TEXT PRIMARY KEY,
+    reporter_id    TEXT NOT NULL,
+    chat_id        TEXT,
+    message_id     TEXT,
+    target_user_id TEXT,
+    reason         TEXT NOT NULL,
+    created_at     INTEGER NOT NULL
+  );
+  `,
+];
+
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+export function migrate(db: Database.Database): void {
+  const current = db.pragma("user_version", { simple: true }) as number;
+  if (current > SCHEMA_VERSION) {
+    throw new Error(`База новее кода (схема ${current}, код знает ${SCHEMA_VERSION}) — обновите сервер`);
+  }
+  for (let version = current; version < SCHEMA_VERSION; version++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[version]);
+      db.pragma(`user_version = ${version + 1}`);
+    }).immediate();
+  }
+}

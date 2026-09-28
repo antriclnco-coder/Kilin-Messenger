@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { loadDb, saveDb, transaction, type Db } from "./db";
+import { stmt, write } from "./db";
+import { chatById, isMember, messageIn, normalizeUsername, userById, userByUsername } from "./rows";
 import { SUPPORT_USER_ID } from "./support";
 import { sendToAdmin } from "./telegram";
 
@@ -11,91 +12,80 @@ import { sendToAdmin } from "./telegram";
   и звонить тому, кто его заблокировал. Группы не затрагиваются.
 */
 
+function blocked(userId: string, blockedId: string): boolean {
+  return stmt("SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?").get(userId, blockedId) !== undefined;
+}
+
 // Кто-то из пары заблокировал другого.
-export function isBlockedBetween(db: Db, a: string, b: string): boolean {
-  return (db.blocks ?? []).some(
-    (r) => (r.userId === a && r.blockedId === b) || (r.userId === b && r.blockedId === a),
-  );
+export function isBlockedBetween(a: string, b: string): boolean {
+  return blocked(a, b) || blocked(b, a);
 }
 
 // Причина отказа для личного чата или null, если писать можно.
-export function blockReason(db: Db, senderId: string, recipientId: string): string | null {
-  const blocks = db.blocks ?? [];
-  if (blocks.some((r) => r.userId === senderId && r.blockedId === recipientId)) {
-    return "Вы заблокировали этого пользователя";
-  }
-  if (blocks.some((r) => r.userId === recipientId && r.blockedId === senderId)) {
-    return "Пользователь ограничил вам сообщения";
-  }
+export function blockReason(senderId: string, recipientId: string): string | null {
+  if (blocked(senderId, recipientId)) return "Вы заблокировали этого пользователя";
+  if (blocked(recipientId, senderId)) return "Пользователь ограничил вам сообщения";
   return null;
 }
 
 export async function listBlocked(userId: string): Promise<string[]> {
-  const db = await loadDb();
-  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
-  return (db.blocks ?? [])
-    .filter((r) => r.userId === userId)
-    .map((r) => usernameById.get(r.blockedId))
-    .filter((name): name is string => typeof name === "string");
+  const rows = stmt(`
+    SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id
+    WHERE b.user_id = ? AND u.username IS NOT NULL ORDER BY b.created_at`).all(userId) as { username: string }[];
+  return rows.map((r) => r.username);
 }
 
-export const setBlocked = transaction(async function setBlocked(
+export async function setBlocked(
   userId: string,
   username: string,
-  blocked: boolean,
+  value: boolean,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const normalized = username.trim().toLowerCase().replace(/^@/, "");
-  const db = await loadDb();
-  const target = db.users.find((u) => u.username === normalized);
+  const target = userByUsername(normalizeUsername(username));
   if (!target) return { ok: false, reason: "Пользователь не найден" };
   if (target.id === userId) return { ok: false, reason: "Нельзя заблокировать себя" };
   if (target.id === SUPPORT_USER_ID) return { ok: false, reason: "Kilin заблокировать нельзя" };
 
-  const rest = (db.blocks ?? []).filter((r) => !(r.userId === userId && r.blockedId === target.id));
-  db.blocks = blocked ? [...rest, { userId, blockedId: target.id, createdAt: Date.now() }] : rest;
-  await saveDb(db);
+  write(() => {
+    if (value) {
+      stmt("INSERT OR IGNORE INTO blocks (user_id, blocked_id, created_at) VALUES (?, ?, ?)").run(userId, target.id, Date.now());
+    } else {
+      stmt("DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?").run(userId, target.id);
+    }
+  });
   return { ok: true };
-});
+}
 
 const MAX_REASON = 500;
 
-export const createReport = transaction(async function createReport(
+export async function createReport(
   reporterId: string,
   input: { chatId?: string | null; messageId?: string | null; username?: string | null; reason?: string },
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const reason = (input.reason ?? "").trim().slice(0, MAX_REASON);
   if (!reason) return { ok: false, reason: "Укажите причину жалобы" };
 
-  const db = await loadDb();
-  const reporter = db.users.find((u) => u.id === reporterId);
-  const chat = input.chatId ? db.chats.find((c) => c.id === input.chatId) : undefined;
-  if (input.chatId && (!chat || !chat.members.includes(reporterId))) {
+  const reporter = userById(reporterId);
+  const chat = input.chatId ? chatById(input.chatId) : null;
+  if (input.chatId && (!chat || !isMember(chat.id, reporterId))) {
     return { ok: false, reason: "Чат не найден" };
   }
-  const message =
-    chat && input.messageId
-      ? db.messages.find((m) => m.id === input.messageId && m.chatId === chat.id)
-      : undefined;
-  const normalized = (input.username ?? "").trim().toLowerCase().replace(/^@/, "");
-  const target = normalized
-    ? db.users.find((u) => u.username === normalized)
-    : message
-      ? db.users.find((u) => u.id === message.senderId)
-      : undefined;
+  const message = chat && input.messageId ? messageIn(chat.id, input.messageId) : null;
+  const normalized = normalizeUsername(input.username ?? "");
+  const target = normalized ? userByUsername(normalized) : message ? userById(message.senderId) : null;
 
-  db.reports = [
-    ...(db.reports ?? []),
-    {
-      id: randomBytes(8).toString("hex"),
+  write(() => {
+    stmt(`
+      INSERT INTO reports (id, reporter_id, chat_id, message_id, target_user_id, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      randomBytes(8).toString("hex"),
       reporterId,
-      chatId: chat?.id ?? null,
-      messageId: message?.id ?? null,
-      targetUserId: target?.id ?? null,
+      chat?.id ?? null,
+      message?.id ?? null,
+      target?.id ?? null,
       reason,
-      createdAt: Date.now(),
-    },
-  ];
-  await saveDb(db);
+      Date.now(),
+    );
+  });
 
   // Модерация отвечает в течение суток — админ узнаёт сразу, в телеграме.
   void sendToAdmin(
@@ -111,4 +101,4 @@ export const createReport = transaction(async function createReport(
       .join("\n"),
   );
   return { ok: true };
-});
+}

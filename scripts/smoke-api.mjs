@@ -306,6 +306,94 @@ async function main() {
   const afterEnd = await call("GET", `/api/calls?chatId=${segment(dmId)}`, { token: bob.token });
   check("после «end» звонок завершён у обоих", afterEnd.json?.call?.status === "ended");
 
+  console.log("\nПереписка");
+  const chatPath = `/api/chats/${segment(dmId)}`;
+  const firstId = sent.json?.id;
+  const edit = await call("POST", `${chatPath}/messages/${firstId}/edit`, { token: alice.token, body: { text: "Привет, исправлено" } });
+  check("своё сообщение правится", edit.status === 200, `статус ${edit.status}`);
+  const foreignEdit = await call("POST", `${chatPath}/messages/${firstId}/edit`, { token: bob.token, body: { text: "чужое" } });
+  check("чужое — нет", foreignEdit.status === 400, `статус ${foreignEdit.status}`);
+  await call("POST", `${chatPath}/messages/${firstId}/reactions`, { token: bob.token, body: { emoji: "🔥" } });
+  const reply = await call("POST", `${chatPath}/messages`, { token: bob.token, body: { text: "Ответ", replyTo: firstId } });
+  const clientId = `smoke-${randomBytes(6).toString("hex")}`;
+  const once = await call("POST", `${chatPath}/messages`, { token: bob.token, body: { text: "Один раз", clientId } });
+  const twice = await call("POST", `${chatPath}/messages`, { token: bob.token, body: { text: "Один раз", clientId } });
+  check("повтор с тем же clientId не создаёт дубль", once.json?.id && once.json.id === twice.json?.id);
+  await call("POST", `${chatPath}/messages/${firstId}/pin`, { token: bob.token, body: { pinned: true } });
+  const aliceFeed = (await call("GET", `${chatPath}/messages?read=1`, { token: alice.token })).json;
+  const first = aliceFeed?.messages?.find((m) => m.id === firstId);
+  check("правка и реакция видны", first?.text === "Привет, исправлено" && first.edited && first.reactions?.[0]?.emoji === "🔥");
+  check("ответ-цитата", aliceFeed?.messages?.find((m) => m.id === reply.json?.id)?.reply?.id === firstId);
+  check("закреп", aliceFeed?.pinned?.[0]?.id === firstId);
+  const bobFeed = (await call("GET", `${chatPath}/messages?read=1`, { token: bob.token })).json;
+  check("прочитанное собеседником помечено", bobFeed?.messages?.find((m) => m.id === reply.json?.id)?.read === true);
+  const toggled = await call("POST", `${chatPath}/messages/${firstId}/reactions`, { token: bob.token, body: { emoji: "🔥" } });
+  const noReaction = (await call("GET", `${chatPath}/messages`, { token: bob.token })).json?.messages?.find((m) => m.id === firstId);
+  check("повторная реакция снимается", toggled.status === 200 && noReaction?.reactions?.length === 0);
+  const aliceUnread = (await call("GET", "/api/chats", { token: alice.token })).json?.chats?.find((c) => c.id === dmId);
+  check("после read=1 непрочитанных нет", aliceUnread?.unread === 0, `unread ${aliceUnread?.unread}`);
+
+  const albumId = `album${randomBytes(6).toString("hex")}`;
+  const a1 = await call("POST", `${chatPath}/messages`, { token: alice.token, body: { text: "", albumId, attachment: { kind: "image", dataUrl: PNG_1x1, name: "1.png" } } });
+  await call("POST", `${chatPath}/messages`, { token: alice.token, body: { text: "", albumId, attachment: { kind: "image", dataUrl: PNG_1x1, name: "2.png" } } });
+  const dropAlbum = await call("POST", `${chatPath}/messages/${a1.json?.id}/delete`, { token: alice.token });
+  const afterAlbum = (await call("GET", `${chatPath}/messages`, { token: alice.token })).json?.messages ?? [];
+  check("удаление фото убирает весь альбом", dropAlbum.status === 200 && !afterAlbum.some((m) => m.albumId === albumId));
+  const foreignDelete = await call("POST", `${chatPath}/messages/${reply.json?.id}/delete`, { token: alice.token });
+  check("чужое не удалить", foreignDelete.status === 400, `статус ${foreignDelete.status}`);
+
+  const later = await call("POST", `${chatPath}/messages`, { token: alice.token, body: { text: "Отложенное", sendAt: Date.now() + 3_600_000 } });
+  check("отложенное принимается", later.status === 200 && typeof later.json?.scheduledId === "string", `статус ${later.status}`);
+  const cancel = await call("POST", `${chatPath}/messages`, { token: alice.token, body: { text: "Отменю", sendAt: Date.now() + 3_600_000 } });
+  const cancelled = await call("DELETE", `${chatPath}/scheduled/${cancel.json?.scheduledId}`, { token: alice.token });
+  const listed = (await call("GET", `${chatPath}/messages`, { token: alice.token })).json?.scheduled ?? [];
+  check("отменённое исчезает, другое остаётся", cancelled.status === 200 && listed.length === 1 && listed[0].id === later.json?.scheduledId);
+  const now = await call("POST", `${chatPath}/scheduled/${later.json?.scheduledId}`, { token: alice.token, body: { action: "sendNow" } });
+  const delivered = (await call("GET", `${chatPath}/messages`, { token: bob.token })).json;
+  check("«отправить сейчас» доставляет", now.status === 200 && delivered?.messages?.some((m) => m.text === "Отложенное") && (delivered.scheduled ?? []).length === 0);
+
+  const found = (await call("GET", `${chatPath}/search?q=${encodeURIComponent("ИСПРАВЛЕНО")}`, { token: bob.token })).json?.results ?? [];
+  check("поиск по чату без учёта регистра", found.length === 1 && found[0].id === firstId, JSON.stringify(found));
+  const mute = await call("POST", chatPath, { token: bob.token, body: { action: "mute" } });
+  const pinChat = await call("POST", chatPath, { token: bob.token, body: { action: "pin" } });
+  const folders = await call("PUT", "/api/folders", { token: bob.token, body: { folders: [{ name: "Друзья", chatIds: [dmId, "чужой"] }] } });
+  const bobList = (await call("GET", "/api/chats", { token: bob.token })).json;
+  const bobChat = bobList?.chats?.find((c) => c.id === dmId);
+  check("без звука и закреплён", mute.status === 200 && pinChat.status === 200 && bobChat?.muted === true && bobChat.pinned === true && bobList.chats[0].id === dmId);
+  check("папка — только со своими чатами", folders.status === 200 && JSON.stringify(bobList?.folders?.[0]?.chatIds) === JSON.stringify([dmId]));
+
+  console.log("\nГруппы");
+  const group = await call("POST", "/api/chats", { token: alice.token, body: { title: "Смоук-группа", members: [bob.username] } });
+  const groupPath = `/api/chats/${segment(group.json?.chatId ?? "")}`;
+  const info = (await call("GET", groupPath, { token: alice.token })).json?.chat;
+  check("группа создаётся, создатель — админ", info?.kind === "group" && info.isAdmin && info.membersCount === 2);
+  const missing = await call("POST", groupPath, { token: alice.token, body: { action: "addMembers", usernames: ["нет_такого_человека"] } });
+  check("несуществующего не добавить", missing.status === 400, `статус ${missing.status}`);
+  const notAdmin = await call("POST", groupPath, { token: bob.token, body: { action: "update", title: "Захват" } });
+  check("не админ не меняет название", notAdmin.status === 400 || notAdmin.status === 403, `статус ${notAdmin.status}`);
+  await call("POST", `${groupPath}/messages`, { token: bob.token, body: { text: "Привет группе" } });
+  const aliceGroup = (await call("GET", "/api/chats", { token: alice.token })).json?.chats?.find((c) => c.id === group.json?.chatId);
+  check("в группе непрочитанное у Алисы", aliceGroup?.unread === 1 && aliceGroup.membersCount === 2);
+  const leave = await call("POST", groupPath, { token: alice.token, body: { action: "leave" } });
+  const bobInfo = (await call("GET", groupPath, { token: bob.token })).json?.chat;
+  check("ушёл последний админ — права у оставшегося", leave.status === 200 && bobInfo?.isAdmin === true && bobInfo.membersCount === 1);
+  await call("POST", groupPath, { token: bob.token, body: { action: "leave" } });
+  const gone = await call("GET", groupPath, { token: bob.token });
+  check("опустевшая группа удаляется", gone.status === 404, `статус ${gone.status}`);
+
+  console.log("\nКонтакты и профиль");
+  const contact = await call("POST", "/api/contacts", { token: alice.token, body: { username: bob.username } });
+  const contacts = (await call("GET", "/api/contacts", { token: alice.token })).json?.contacts ?? [];
+  check("контакт добавляется", contact.status === 200 && contacts.some((c) => c.username === bob.username));
+  const profile = await call("POST", "/api/profile", { token: bob.token, body: { firstName: "Боб", bio: "Смоук" } });
+  const badColor = await call("POST", "/api/profile", { token: bob.token, body: { color: "#123456", firstName: "Не должно" } });
+  const bobProfile = (await call("GET", `/api/profile/${bob.username}`, { token: alice.token })).json?.profile;
+  check("профиль меняется целиком или никак", profile.status === 200 && badColor.status === 400 && bobProfile?.firstName === "Боб" && bobProfile.bio === "Смоук");
+  const people = (await call("GET", `/api/users/search?q=${bob.username.slice(0, 5)}`, { token: alice.token })).json?.users ?? [];
+  check("поиск людей по началу логина", people.some((u) => u.username === bob.username));
+  const sessions = (await call("GET", "/api/auth/sessions", { token: alice.token })).json?.sessions ?? [];
+  check("сеансы: текущий первым", sessions.length >= 2 && sessions[0].current === true);
+
   console.log("\nPush-токены");
   const token = randomBytes(32).toString("hex");
   const register = await call("POST", "/api/push/apns", {

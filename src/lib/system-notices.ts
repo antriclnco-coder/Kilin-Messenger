@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
-import { loadDb, saveDb, transaction, type Db } from "./db";
+import { stmt, write } from "./db";
 import { pushToUser } from "./push";
+import { addMember, insertChat, insertMessage } from "./rows";
 import type { SessionInfo } from "./auth";
 
 /*
@@ -33,47 +33,43 @@ export function isSystemChatId(chatId: string): boolean {
   return chatId.startsWith("sys:");
 }
 
-function addNotice(db: Db, userId: string, text: string): string {
-  const id = randomBytes(10).toString("hex");
-  db.messages.push({
-    id,
-    chatId: systemChatId(userId),
-    senderId: SYSTEM_SENDER_ID,
-    text,
-    timestamp: Date.now(),
-    readBy: [],
-    reactions: [],
-  });
-  return id;
+function addNotice(userId: string, text: string): string {
+  return insertMessage({ chatId: systemChatId(userId), senderId: SYSTEM_SENDER_ID, text }).id;
 }
 
-// Заводит чат, если его ещё нет, — с приветствием. Возвращает true, если что-то поменяли.
-export function ensureSystemChat(db: Db, userId: string): boolean {
+// Внутри write(): заводит чат, если его ещё нет, — с приветствием.
+export function ensureSystemChat(userId: string): void {
   const id = systemChatId(userId);
-  if (db.chats.some((c) => c.id === id)) return false;
-  if (!db.users.some((u) => u.id === userId)) return false;
-  db.chats.push({ id, kind: "system", members: [userId], createdAt: Date.now() });
-  addNotice(db, userId, WELCOME_TEXT);
-  return true;
+  if (stmt("SELECT 1 FROM chats WHERE id = ?").get(id)) return;
+  if (!stmt("SELECT 1 FROM users WHERE id = ?").get(userId)) return;
+  insertChat({
+    id,
+    kind: "system",
+    title: null,
+    avatar: null,
+    emoji: null,
+    color: null,
+    gradient: null,
+    createdBy: null,
+    createdAt: Date.now(),
+  });
+  addMember(id, userId);
+  addNotice(userId, WELCOME_TEXT);
 }
 
-const postNotice = transaction(async function postNotice(
-  userId: string,
-  text: string,
-): Promise<string | null> {
-  const db = await loadDb();
-  if (!db.users.some((u) => u.id === userId)) return null;
-  ensureSystemChat(db, userId);
-  const id = addNotice(db, userId, text);
-  await saveDb(db);
-  return id;
-});
+function postNotice(userId: string, text: string): string | null {
+  return write(() => {
+    if (!stmt("SELECT 1 FROM users WHERE id = ?").get(userId)) return null;
+    ensureSystemChat(userId);
+    return addNotice(userId, text);
+  });
+}
 
 // Уведомление в чат и push на устройства пользователя. Ошибки не мешают
 // основному действию (вход, завершение сеанса) — они уже сделаны.
 export async function sendSystemNotice(userId: string, text: string, pushBody: string): Promise<void> {
   try {
-    const messageId = await postNotice(userId, text);
+    const messageId = postNotice(userId, text);
     if (!messageId) return;
     await pushToUser(userId, {
       title: SYSTEM_TITLE,

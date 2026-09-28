@@ -1,9 +1,7 @@
-import { redisCommand, redisEnabled } from "./db";
-
 /*
   Ограничение попыток: не больше `limit` за окно `windowSeconds` на ключ.
-  С Redis счётчик общий для всех инстансов, без него — в памяти процесса
-  (на globalThis: Next может загрузить модуль несколькими копиями).
+  Счётчики — в памяти процесса (служба одна; на globalThis: Next может
+  загрузить модуль несколькими копиями).
 */
 
 type Bucket = { count: number; resetAt: number };
@@ -15,21 +13,6 @@ export async function hitRateLimit(
   limit: number,
   windowSeconds: number,
 ): Promise<{ ok: true } | { ok: false; retryAfter: number }> {
-  if (redisEnabled) {
-    const redisKey = `kilin:rate:${key}`;
-    try {
-      const [, count, ttl] = (await redisCommand([
-        ["SET", redisKey, "0", "EX", String(windowSeconds), "NX"],
-        ["INCR", redisKey],
-        ["TTL", redisKey],
-      ])) as [unknown, number, number];
-      return count > limit ? { ok: false, retryAfter: Math.max(1, ttl) } : { ok: true };
-    } catch {
-      // Redis недоступен — вход не блокируем.
-      return { ok: true };
-    }
-  }
-
   const now = Date.now();
   for (const [k, b] of buckets) if (b.resetAt <= now) buckets.delete(k);
   const bucket = buckets.get(key) ?? { count: 0, resetAt: now + windowSeconds * 1000 };
@@ -40,7 +23,7 @@ export async function hitRateLimit(
     : { ok: true };
 }
 
-// Адрес клиента за прокси (nginx, Vercel) — первый в X-Forwarded-For.
+// Адрес клиента за прокси (nginx) — первый в X-Forwarded-For.
 export function clientIp(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return forwarded || request.headers.get("x-real-ip") || "unknown";

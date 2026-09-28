@@ -18,8 +18,8 @@ import {
   type Sdp,
 } from "@/lib/call-store";
 import { pushToUser } from "@/lib/push";
-import { loadDb } from "@/lib/db";
 import { isBlockedBetween } from "@/lib/moderation";
+import { companionOf, usernameOf } from "@/lib/rows";
 
 const MAX_SDP_LENGTH = 100_000;
 const MAX_CANDIDATE_LENGTH = 2_000;
@@ -49,8 +49,7 @@ function readCandidate(value: unknown): Candidate | null {
 
 // Имя для push: «@логин» звонящего.
 async function callerTitle(userId: string): Promise<string> {
-  const db = await loadDb();
-  const username = db.users.find((u) => u.id === userId)?.username;
+  const username = usernameOf(userId);
   return username ? `@${username}` : "Звонок";
 }
 
@@ -140,10 +139,8 @@ export async function POST(request: Request) {
     case "start": {
       const offer = readSdp(body.sdp, "offer");
       if (!offer) return Response.json({ error: "Нужен offer" }, { status: 400 });
-      const db = await loadDb();
-      const chat = db.chats.find((c) => c.id === chatId);
-      const other = chat?.members.find((id) => id !== user.id);
-      if (other && isBlockedBetween(db, user.id, other)) {
+      const other = companionOf(chatId, user.id);
+      if (other && isBlockedBetween(user.id, other)) {
         return Response.json({ error: "Звонок недоступен" }, { status: 409 });
       }
       const result = await startCall(chatId, user.id, offer);

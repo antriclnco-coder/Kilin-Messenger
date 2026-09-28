@@ -1,7 +1,7 @@
 import { getUserFromRequest } from "@/lib/auth";
 import { LlmError, listModels, llmConfig } from "@/lib/assistant-llm";
 import { prefsOf, upsertPrefs } from "@/lib/chat-extras";
-import { loadDb, saveDb, transaction } from "@/lib/db";
+import { write } from "@/lib/db";
 
 /*
   Скрытое меню iOS (5 нажатий на версию): модель, которой отвечает Kilin.
@@ -23,22 +23,21 @@ export async function GET(request: Request) {
     const message = error instanceof LlmError ? error.message : "Не удалось получить список моделей";
     return Response.json({ error: message }, { status: 502 });
   }
-  const db = await loadDb();
   return Response.json({
     models,
-    current: prefsOf(db, user.id).assistantModel ?? null,
+    current: prefsOf(user.id).assistantModel ?? null,
     default: config.model,
   });
 }
 
-const setModel = transaction(async function setModel(userId: string, model: string | null) {
-  const db = await loadDb();
-  const prefs = { ...prefsOf(db, userId) };
-  if (model) prefs.assistantModel = model;
-  else delete prefs.assistantModel;
-  upsertPrefs(db, prefs);
-  await saveDb(db);
-});
+async function setModel(userId: string, model: string | null) {
+  write(() => {
+    const prefs = { ...prefsOf(userId) };
+    if (model) prefs.assistantModel = model;
+    else delete prefs.assistantModel;
+    upsertPrefs(prefs);
+  });
+}
 
 export async function POST(request: Request) {
   const user = await getUserFromRequest(request);

@@ -3,8 +3,8 @@ import { getMessageMedia } from "@/lib/chat-store";
 
 type Ctx = { params: Promise<{ id: string; messageId: string }> };
 
-// Файл вложения. В базе он лежит data-URL'ом; отдаём байтами, чтобы браузер
-// закэшировал его один раз, а не получал заново с каждым опросом ленты.
+// Файл вложения — байтами из таблицы media: клиент кэширует его один раз,
+// а не получает заново с каждым опросом ленты.
 export async function GET(request: Request, ctx: Ctx) {
   const user = await getUserFromRequest(request);
   if (!user) {
@@ -13,13 +13,12 @@ export async function GET(request: Request, ctx: Ctx) {
 
   const { id, messageId } = await ctx.params;
   const media = await getMessageMedia(id, messageId, user.id);
-  const match = media?.dataUrl.match(/^data:([^;,]+)(;base64)?,([\s\S]*)$/);
-  if (!media || !match) {
+  if (!media) {
     return Response.json({ error: "Файл не найден" }, { status: 404 });
   }
-
-  const [, contentType, base64, payload] = match;
-  const bytes = base64 ? Buffer.from(payload, "base64") : Buffer.from(decodeURIComponent(payload));
+  const contentType = media.mime;
+  // Без копирования: вид на те же байты, что вернула база.
+  const bytes = new Uint8Array(media.data.buffer as ArrayBuffer, media.data.byteOffset, media.data.byteLength);
   const headers = {
     "Content-Type": contentType,
     "Accept-Ranges": "bytes",

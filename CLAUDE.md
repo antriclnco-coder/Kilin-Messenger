@@ -29,7 +29,7 @@ iOS-клиента из `ios-app/` (свои правила — `ios-app/CLAUDE.
 | Где | Что |
 |---|---|
 | `src/app/api/*/route.ts` | тонкие маршруты: разбор тела, вход (`getUserFromRequest`), вызов lib, JSON |
-| `src/lib/db.ts` | файл `.data/db.json`; всё, что меняет базу, — внутри `transaction()` |
+| `src/lib/db.ts`, `db-schema.ts`, `rows.ts` | SQLite `.data/kilin.db` (better-sqlite3): всё, что меняет базу, — внутри `write()` (синхронно, без `await`); схема — миграции в `db-schema.ts` (только дописывать в конец); общие запросы — `rows.ts`; старая `db.json` переносится сама (`db-import.ts`) |
 | `src/lib/chat-store.ts` | чаты, сообщения, вложения (`validateAttachment`), пересылка, чат с Kilin (`ensureAssistantChat`) |
 | `src/lib/assistant*.ts` | ИИ-ассистент Kilin (логин `support`, `SUPPORT_USER_ID`), поток ответа, лимиты |
 | `src/lib/system-notices.ts` | «Системные уведомления» (`sys:<userId>`): вход в аккаунт, завершённые сеансы; только чтение |

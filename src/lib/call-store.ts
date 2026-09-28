@@ -1,15 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { loadDb, redisCommand, redisEnabled } from "@/lib/db";
+import { chatById, companionOf, memberIdsOf } from "@/lib/rows";
 import { SUPPORT_USER_ID } from "@/lib/support";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import path from "node:path";
 
 /*
   Сигналинг звонков (WebRTC). Транспорт — опрос REST-роута /api/calls:
-  Vercel serverless не держит WebSocket, поэтому offer/answer/ICE-кандидаты
-  лежат в Redis с TTL (звонок без движения протухает сам) и забираются
-  клиентами раз в секунду.
+  offer/answer/ICE-кандидаты лежат в памяти процесса с TTL (звонок без
+  движения протухает сам) и забираются клиентами раз в секунду. В базу
+  звонки не пишутся: они живут минуты, а перезапуск службы всё равно
+  обрывает разговор.
 
   Ключи:
     call-chat:<chatId>        — состояние звонка в чате (offer/answer/status)
@@ -25,8 +24,6 @@ import path from "node:path";
   событием «call» — приложение опрашивает сразу, а не через секунду-две.
 */
 
-const DATA_DIR = path.join(process.cwd(), ".data");
-const CALLS_FILE = path.join(DATA_DIR, "calls.json");
 const TTL_SECONDS = 120; // звонок целиком исчезает через 2 минуты тишины
 const RING_MS = 45_000; // сколько звонит без ответа, потом — «нет ответа»
 // Столько без опроса — сторона считается пропавшей. Пока звонит, пропавший
@@ -84,90 +81,45 @@ function notifyCall(...userIds: string[]): void {
   for (const id of new Set(userIds)) callBus.emit(`user:${id}`);
 }
 
-/* ----- Хранилище: Redis на Vercel, файл локально ----- */
+/* ----- Хранилище: ключи с TTL в памяти процесса ----- */
 
 type LocalEntry = { v: unknown; exp: number };
+const kvGlobal = globalThis as typeof globalThis & { __kilinCallKv?: Map<string, LocalEntry> };
+const kv: Map<string, LocalEntry> = (kvGlobal.__kilinCallKv ??= new Map());
 
-// Локальный фолбэк для разработки без Redis. Все операции идут по очереди:
-// параллельные запросы иначе затирают друг другу файл.
-let localQueue: Promise<unknown> = Promise.resolve();
-function withLocal<T>(fn: (store: Record<string, LocalEntry>) => T): Promise<T> {
-  const run = localQueue.then(async () => {
-    let raw = "";
-    let store: Record<string, LocalEntry> = {};
-    try {
-      raw = await readFile(CALLS_FILE, "utf8");
-      store = JSON.parse(raw) as Record<string, LocalEntry>;
-    } catch {
-      // Файла нет — начинаем с пустого.
-    }
-    const now = Date.now();
-    for (const [key, entry] of Object.entries(store)) {
-      if (!entry || typeof entry !== "object" || !("exp" in entry) || entry.exp <= now) delete store[key];
-    }
-    const result = fn(store);
-    // Чтение (приложение ищет входящий звонок раз в 2 с) ничего не меняет —
-    // файл переписываем, только если что-то изменилось.
-    const next = JSON.stringify(store);
-    if (next !== raw) {
-      await mkdir(DATA_DIR, { recursive: true });
-      await writeFile(CALLS_FILE + ".tmp", next);
-      await rename(CALLS_FILE + ".tmp", CALLS_FILE);
-    }
-    return result;
-  });
-  localQueue = run.catch(() => undefined);
-  return run;
+function live(key: string): LocalEntry | null {
+  const entry = kv.get(key);
+  if (!entry) return null;
+  if (entry.exp <= Date.now()) {
+    kv.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function sweep(): void {
+  const now = Date.now();
+  for (const [key, entry] of kv) if (entry.exp <= now) kv.delete(key);
 }
 
 async function kvGet<T>(key: string): Promise<T | null> {
-  if (redisEnabled) {
-    try {
-      const raw = (await redisCommand(["GET", key])) as string | null;
-      return raw ? (JSON.parse(raw) as T) : null;
-    } catch {
-      return null;
-    }
-  }
-  return withLocal((store) => (store[key]?.v as T | undefined) ?? null);
+  return (live(key)?.v as T | undefined) ?? null;
 }
 
 async function kvSet(key: string, value: unknown, ttlSeconds: number): Promise<void> {
-  if (redisEnabled) {
-    await redisCommand(["SET", key, JSON.stringify(value), "EX", String(ttlSeconds)]);
-    return;
-  }
-  await withLocal((store) => {
-    store[key] = { v: value, exp: Date.now() + ttlSeconds * 1000 };
-  });
+  if (kv.size > 1000) sweep();
+  kv.set(key, { v: value, exp: Date.now() + ttlSeconds * 1000 });
 }
 
 async function kvDel(keys: string[]): Promise<void> {
-  if (redisEnabled) {
-    try {
-      await redisCommand(["DEL", ...keys]);
-    } catch {
-      // Уже протухло — не страшно.
-    }
-    return;
-  }
-  await withLocal((store) => {
-    for (const key of keys) delete store[key];
-  });
+  for (const key of keys) kv.delete(key);
 }
 
 async function kvExpire(keys: string[], ttlSeconds: number): Promise<void> {
-  if (redisEnabled) {
-    try {
-      await redisCommand(keys.map((key) => ["EXPIRE", key, String(ttlSeconds)]));
-    } catch {
-      // Не критично: ключи пересоздадутся следующим действием.
-    }
-    return;
+  for (const key of keys) {
+    const entry = live(key);
+    if (entry) entry.exp = Date.now() + ttlSeconds * 1000;
   }
-  await withLocal((store) => {
-    for (const key of keys) if (store[key]) store[key].exp = Date.now() + ttlSeconds * 1000;
-  });
 }
 
 const chatKey = (chatId: string) => `call-chat:${chatId}`;
@@ -181,11 +133,11 @@ const other = (role: CallRole): CallRole => (role === "from" ? "to" : "from");
 // Кому звоним: только в личном чате двух людей — не в группе,
 // не в «Избранном» и не Kilin (отвечать на звонок там некому).
 async function callee(chatId: string, fromUserId: string): Promise<{ ok: true; toUserId: string } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(fromUserId)) return { ok: false, reason: "Чат не найден" };
-  const toUserId = chat.members.find((id) => id !== fromUserId);
-  if (chat.kind !== "dm" || chat.members.length !== 2 || !toUserId || toUserId === SUPPORT_USER_ID) {
+  const chat = chatById(chatId);
+  const members = chat ? memberIdsOf(chatId) : [];
+  if (!chat || !members.includes(fromUserId)) return { ok: false, reason: "Чат не найден" };
+  const toUserId = companionOf(chatId, fromUserId);
+  if (chat.kind !== "dm" || members.length !== 2 || !toUserId || toUserId === SUPPORT_USER_ID) {
     return { ok: false, reason: "Звонить можно только в личном чате" };
   }
   return { ok: true, toUserId };
@@ -278,38 +230,17 @@ export async function heartbeat(call: CallState, role: CallRole): Promise<CallSt
 // Кандидаты складываются для получателя и забираются им целиком.
 export async function pushIce(call: CallState, forRole: CallRole, candidate: unknown): Promise<void> {
   const key = iceKey(call.chatId, forRole);
-  if (redisEnabled) {
-    await redisCommand([
-      ["RPUSH", key, JSON.stringify(candidate)],
-      ["LTRIM", key, String(-MAX_ICE_QUEUE), "-1"],
-      ["EXPIRE", key, String(TTL_SECONDS)],
-    ]);
-  } else {
-    await withLocal((store) => {
-      const list = (store[key]?.v as unknown[] | undefined) ?? [];
-      store[key] = { v: [...list, candidate].slice(-MAX_ICE_QUEUE), exp: Date.now() + TTL_SECONDS * 1000 };
-    });
-  }
+  const list = (await kvGet<unknown[]>(key)) ?? [];
+  await kvSet(key, [...list, candidate].slice(-MAX_ICE_QUEUE), TTL_SECONDS);
   notifyCall(forRole === "from" ? call.fromUserId : call.toUserId);
 }
 
 export async function drainIce(chatId: string, role: CallRole): Promise<unknown[]> {
+  // Забрать и удалить — без await между ними: новый кандидат не потеряется.
   const key = iceKey(chatId, role);
-  if (redisEnabled) {
-    try {
-      // LPOP с количеством забирает и удаляет одной командой: между
-      // «прочитать» и «удалить» новый кандидат не потеряется.
-      const raw = (await redisCommand(["LPOP", key, "100"])) as string[] | null;
-      return (raw ?? []).map((item) => JSON.parse(item));
-    } catch {
-      return [];
-    }
-  }
-  return withLocal((store) => {
-    const list = (store[key]?.v as unknown[] | undefined) ?? [];
-    delete store[key];
-    return list;
-  });
+  const list = (live(key)?.v as unknown[] | undefined) ?? [];
+  kv.delete(key);
+  return list;
 }
 
 export async function startCall(

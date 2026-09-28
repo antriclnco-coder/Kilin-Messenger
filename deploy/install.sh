@@ -44,7 +44,9 @@ export DEBIAN_FRONTEND=noninteractive
 
 say "Пакеты системы"
 apt-get update -q
-apt-get install -y -q git curl ca-certificates gnupg caddy coturn
+# build-essential и python3 — запасной путь сборки драйвера SQLite (better-sqlite3),
+# если готовый бинарник под эту версию Node скачать не выйдет; sqlite3 — смотреть копии базы.
+apt-get install -y -q git curl ca-certificates gnupg caddy coturn build-essential python3 sqlite3
 
 # Нужен системный Node.js в /usr/bin: node из nvm или /root службе,
 # работающей от пользователя kilin, не виден.
@@ -171,7 +173,7 @@ sudo -u "$APP_USER" -H env PATH=/usr/bin:/bin NEXT_TELEMETRY_DISABLED=1 \
   bash -c "cd '$APP_DIR' && npm ci --no-audit --no-fund && npm run build"
 
 if [ -n "${UPSTASH_REDIS_REST_URL:-}" ] && [ -n "${UPSTASH_REDIS_REST_TOKEN:-}" ]; then
-  if [ -f "$APP_DIR/.data/db.json" ]; then
+  if [ -f "$APP_DIR/.data/db.json" ] || [ -f "$APP_DIR/.data/kilin.db" ]; then
     echo "База на сервере уже есть — перенос из Upstash пропущен (чтобы не затереть новые данные)"
   else
     say "Перенос базы из Upstash"

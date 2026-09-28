@@ -1,15 +1,5 @@
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import {
-  loadDb,
-  markSeen,
-  redisCommand,
-  redisEnabled,
-  saveDb,
-  transaction,
-  type Db,
-  type Session,
-  type User,
-} from "./db";
+import { idList, markSeen, stmt, write, type Session, type User } from "./db";
 import {
   isAvatarColor,
   isAvatarDataUrl,
@@ -19,6 +9,7 @@ import {
 } from "./palette";
 import { cleanName, MAX_NAME_LENGTH, normalizePhone } from "./phone";
 import { clientIp } from "./rate-limit";
+import { deleteChat, dropOrphanMedia, mapSession, userByEmail, userById, userByUsername } from "./rows";
 
 const scrypt = (password: string, salt: string, keylen: number) =>
   new Promise<Buffer>((resolve, reject) =>
@@ -30,51 +21,34 @@ const scrypt = (password: string, salt: string, keylen: number) =>
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 дней
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
-const RESERVED_USERNAMES = new Set(["admin", "support", "moderator", "kilin"]);
+const RESERVED_USERNAMES = new Set(["admin", "support", "moderator", "kilin", "system"]);
 
 async function hashPassword(password: string, salt: string): Promise<string> {
   const derived = await scrypt(password, salt, 32);
   return derived.toString("hex");
 }
 
-export const createUser = transaction(async function createUser(
-  email: string,
-  password: string,
-): Promise<User | null> {
-  const db = await loadDb();
+export async function createUser(email: string, password: string): Promise<User | null> {
   const normalized = email.trim().toLowerCase();
-  if (db.users.some((u) => u.email === normalized)) return null;
+  if (userByEmail(normalized)) return null;
 
+  // scrypt — до транзакции: внутри write() не бывает await.
   const salt = randomBytes(16).toString("hex");
-  const user: User = {
-    id: randomBytes(12).toString("hex"),
-    email: normalized,
-    salt,
-    passwordHash: await hashPassword(password, salt),
-    username: null,
-    firstName: "",
-    lastName: "",
-    phone: null,
-    createdAt: Date.now(),
-    lastSeenAt: Date.now(),
-    bio: "",
-    avatar: null,
-    emoji: null,
-    color: null,
-    gradient: null,
-  };
-  db.users.push(user);
-  await saveDb(db);
-  return user;
-});
+  const passwordHash = await hashPassword(password, salt);
+  const id = randomBytes(12).toString("hex");
+  const now = Date.now();
+  const created = write(() => {
+    const result = stmt(`
+      INSERT OR IGNORE INTO users (id, email, password_hash, salt, created_at, last_seen_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(id, normalized, passwordHash, salt, now, now);
+    return result.changes > 0;
+  });
+  // Пока считали scrypt, эту почту успели занять.
+  return created ? userById(id) : null;
+}
 
-export async function verifyUser(
-  email: string,
-  password: string,
-): Promise<User | null> {
-  const db = await loadDb();
-  const normalized = email.trim().toLowerCase();
-  const user = db.users.find((u) => u.email === normalized);
+export async function verifyUser(email: string, password: string): Promise<User | null> {
+  const user = userByEmail(email.trim().toLowerCase());
   if (!user) return null;
 
   const candidate = Buffer.from(await hashPassword(password, user.salt), "hex");
@@ -113,49 +87,47 @@ export function sessionInfoFromRequest(request: Request): SessionInfo {
   };
 }
 
-export const createSession = transaction(async function createSession(
-  userId: string,
-  info: SessionInfo = {},
-): Promise<string> {
-  const db = await loadDb();
-  const token = randomBytes(32).toString("hex");
-  db.sessions.push({ token, userId, createdAt: Date.now(), ...info });
-  // Подчищаем истёкшие сессии, чтобы файл не рос бесконечно.
-  db.sessions = db.sessions.filter(
-    (s) => Date.now() - s.createdAt < SESSION_TTL_MS,
-  );
-  await saveDb(db);
-  return token;
-});
-
-// Токены push, зарегистрированные с этих сеансов, уходят вместе с ними.
-function dropSessions(db: Db, tokens: Set<string>): void {
-  const ids = new Set([...tokens].map(sessionId));
-  db.sessions = db.sessions.filter((s) => !tokens.has(s.token));
-  db.apnsTokens = (db.apnsTokens ?? []).filter((t) => !t.sessionId || !ids.has(t.sessionId));
+// Сеансы и их push-токены: токены, зарегистрированные с этих сеансов, уходят вместе с ними.
+function dropSessions(tokens: string[]): void {
+  if (tokens.length === 0) return;
+  stmt("DELETE FROM apns_tokens WHERE session_id IN (SELECT value FROM json_each(?))").run(idList(tokens.map(sessionId)));
+  stmt("DELETE FROM sessions WHERE token IN (SELECT value FROM json_each(?))").run(idList(tokens));
 }
 
-export const destroySession = transaction(async function destroySession(token: string): Promise<void> {
-  const db = await loadDb();
-  dropSessions(db, new Set([token]));
-  await saveDb(db);
-});
+export async function createSession(userId: string, info: SessionInfo = {}): Promise<string> {
+  const token = randomBytes(32).toString("hex");
+  const now = Date.now();
+  write(() => {
+    stmt("INSERT INTO sessions (token, user_id, created_at, device, system, app, ip) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      token,
+      userId,
+      now,
+      info.device ?? null,
+      info.system ?? null,
+      info.app ?? null,
+      info.ip ?? null,
+    );
+    // Истёкшие сеансы подчищаем вместе с их push-токенами.
+    const expired = (stmt("SELECT token FROM sessions WHERE created_at <= ?").all(now - SESSION_TTL_MS) as { token: string }[]).map(
+      (r) => r.token,
+    );
+    dropSessions(expired);
+  });
+  return token;
+}
+
+export async function destroySession(token: string): Promise<void> {
+  write(() => dropSessions([token]));
+}
 
 // Приложение обновилось или сессия старая, без сведений об устройстве, —
 // дописываем. Пишем только при изменении, то есть редко.
-const updateSessionInfo = transaction(async function updateSessionInfo(
-  token: string,
-  info: SessionInfo,
-): Promise<void> {
-  const db = await loadDb();
-  const session = db.sessions.find((s) => s.token === token);
-  if (!session) return;
-  session.device = info.device ?? session.device;
-  session.system = info.system ?? session.system;
-  session.app = info.app ?? session.app;
-  session.ip = info.ip ?? session.ip;
-  await saveDb(db);
-});
+function updateSessionInfo(token: string, info: SessionInfo): void {
+  stmt(`
+    UPDATE sessions SET device = COALESCE(?, device), system = COALESCE(?, system),
+      app = COALESCE(?, app), ip = COALESCE(?, ip)
+    WHERE token = ?`).run(info.device ?? null, info.system ?? null, info.app ?? null, info.ip ?? null, token);
+}
 
 function infoChanged(session: Session, info: SessionInfo): boolean {
   return (
@@ -165,40 +137,18 @@ function infoChanged(session: Session, info: SessionInfo): boolean {
   );
 }
 
-// Последняя активность сеанса — как «был в сети»: мимо базы (Redis или
-// память процесса), с отметкой не чаще раза в минуту на процесс.
-const REDIS_SESSION_SEEN_KEY = "kilin:session-seen";
+// Последняя активность сеанса — как «был в сети»: в памяти процесса,
+// с отметкой не чаще раза в минуту.
 const ACTIVITY_THROTTLE_MS = 60 * 1000;
 const activityStore = globalThis as typeof globalThis & {
   __kilinSessionSeen?: Map<string, number>;
 };
 const sessionSeen: Map<string, number> = (activityStore.__kilinSessionSeen ??= new Map());
 
-async function markSessionActive(id: string): Promise<void> {
+function markSessionActive(id: string): void {
   const now = Date.now();
   if (now - (sessionSeen.get(id) ?? 0) < ACTIVITY_THROTTLE_MS) return;
   sessionSeen.set(id, now);
-  if (redisEnabled) {
-    await redisCommand(["HSET", REDIS_SESSION_SEEN_KEY, id, String(now)]).catch(() => {});
-  }
-}
-
-async function sessionActivity(): Promise<Map<string, number>> {
-  const result = new Map(sessionSeen);
-  if (!redisEnabled) return result;
-  try {
-    const raw = await redisCommand(["HGETALL", REDIS_SESSION_SEEN_KEY]);
-    if (Array.isArray(raw)) {
-      for (let i = 0; i + 1 < raw.length; i += 2) {
-        const at = Number(raw[i + 1]);
-        const id = String(raw[i]);
-        if (Number.isFinite(at) && at > (result.get(id) ?? 0)) result.set(id, at);
-      }
-    }
-  } catch {
-    // Redis недоступен — хватит отметок этого процесса.
-  }
-  return result;
 }
 
 export type SessionView = {
@@ -214,11 +164,12 @@ export type SessionView = {
 
 // Все действующие сеансы пользователя: текущий первым, остальные — по активности.
 export async function listSessions(userId: string, currentToken: string): Promise<SessionView[]> {
-  const db = await loadDb();
-  const activity = await sessionActivity();
-  const now = Date.now();
-  return db.sessions
-    .filter((s) => s.userId === userId && now - s.createdAt < SESSION_TTL_MS)
+  const rows = stmt("SELECT * FROM sessions WHERE user_id = ? AND created_at > ?").all(
+    userId,
+    Date.now() - SESSION_TTL_MS,
+  ) as Parameters<typeof mapSession>[0][];
+  return rows
+    .map(mapSession)
     .map((s) => {
       const id = sessionId(s.token);
       return {
@@ -228,7 +179,7 @@ export async function listSessions(userId: string, currentToken: string): Promis
         app: s.app ?? null,
         ip: s.ip ?? null,
         createdAt: s.createdAt,
-        lastActiveAt: Math.max(s.createdAt, activity.get(id) ?? 0),
+        lastActiveAt: Math.max(s.createdAt, sessionSeen.get(id) ?? 0),
         current: s.token === currentToken,
       };
     })
@@ -248,41 +199,40 @@ export function sessionLabel(session: Pick<Session, "device" | "system">): strin
   return [session.device, session.system].filter(Boolean).join(", ") || "неизвестное устройство";
 }
 
+function sessionsOf(userId: string): Session[] {
+  return (stmt("SELECT * FROM sessions WHERE user_id = ?").all(userId) as Parameters<typeof mapSession>[0][]).map(mapSession);
+}
+
 // Завершить один сеанс по id (свой текущий — тоже можно, это выход).
 // Возвращает завершённый сеанс или null, если такого нет.
-export const terminateSession = transaction(async function terminateSession(
-  userId: string,
-  id: string,
-): Promise<Session | null> {
-  const db = await loadDb();
-  const target = db.sessions.find((s) => s.userId === userId && sessionId(s.token) === id);
-  if (!target) return null;
-  dropSessions(db, new Set([target.token]));
-  await saveDb(db);
-  return target;
-});
+export async function terminateSession(userId: string, id: string): Promise<Session | null> {
+  return write(() => {
+    const target = sessionsOf(userId).find((s) => sessionId(s.token) === id);
+    if (!target) return null;
+    dropSessions([target.token]);
+    return target;
+  });
+}
 
 // Завершить все сеансы, кроме текущего. Возвращает завершённые.
-export const terminateOtherSessions = transaction(async function terminateOtherSessions(
-  userId: string,
-  currentToken: string,
-): Promise<Session[]> {
-  const db = await loadDb();
-  const others = db.sessions.filter((s) => s.userId === userId && s.token !== currentToken);
-  if (others.length === 0) return [];
-  dropSessions(db, new Set(others.map((s) => s.token)));
-  await saveDb(db);
-  return others;
-});
+export async function terminateOtherSessions(userId: string, currentToken: string): Promise<Session[]> {
+  return write(() => {
+    const others = sessionsOf(userId).filter((s) => s.token !== currentToken);
+    dropSessions(others.map((s) => s.token));
+    return others;
+  });
+}
 
-export async function getUserBySessionToken(
-  token: string | undefined,
-): Promise<User | null> {
+function sessionByToken(token: string): Session | null {
+  const row = stmt("SELECT * FROM sessions WHERE token = ?").get(token) as Parameters<typeof mapSession>[0] | undefined;
+  return row ? mapSession(row) : null;
+}
+
+export async function getUserBySessionToken(token: string | undefined): Promise<User | null> {
   if (!token) return null;
-  const db = await loadDb();
-  const session = db.sessions.find((s) => s.token === token);
+  const session = sessionByToken(token);
   if (!session || Date.now() - session.createdAt >= SESSION_TTL_MS) return null;
-  return db.users.find((u) => u.id === session.userId) ?? null;
+  return userById(session.userId);
 }
 
 function bearerToken(request: Request): string | null {
@@ -293,21 +243,22 @@ function bearerToken(request: Request): string | null {
 
 // Пользователь и сеанс из запроса: заголовок Authorization: Bearer <токен>.
 // Заодно отмечает активность сеанса и обновляет сведения об устройстве.
-export async function authenticate(
-  request: Request,
-): Promise<{ user: User; session: Session } | null> {
+export async function authenticate(request: Request): Promise<{ user: User; session: Session } | null> {
   const token = bearerToken(request);
   if (!token) return null;
-  const db = await loadDb();
-  const session = db.sessions.find((s) => s.token === token);
+  const session = sessionByToken(token);
   if (!session || Date.now() - session.createdAt >= SESSION_TTL_MS) return null;
-  const user = db.users.find((u) => u.id === session.userId);
+  const user = userById(session.userId);
   if (!user) return null;
 
-  await markSessionActive(sessionId(token));
+  markSessionActive(sessionId(token));
   const info = sessionInfoFromRequest(request);
   if (infoChanged(session, info)) {
-    void updateSessionInfo(token, info).catch(() => {});
+    try {
+      updateSessionInfo(token, info);
+    } catch {
+      // Сведения об устройстве не важнее самого запроса.
+    }
   }
   return { user, session };
 }
@@ -316,14 +267,17 @@ export async function getUserFromRequest(request: Request): Promise<User | null>
   return (await authenticate(request))?.user ?? null;
 }
 
-// «Был в сети» пишется мимо базы: это самая частая отметка (каждый опрос),
-// и перезапись всего JSON ради неё затирала бы параллельные изменения.
+// «Был в сети»: в памяти, в базу — не чаще раза в минуту (db.ts).
 export async function touchLastSeen(userId: string): Promise<void> {
-  await markSeen(userId);
+  markSeen(userId);
 }
 
-// Обновление профиля. Не переданные поля остаются прежними.
-export const updateProfile = transaction(async function updateProfile(
+type Verdict = { ok: true } | { ok: false; reason: string };
+type ProfilePatch = Partial<Pick<User, "firstName" | "lastName" | "phone" | "bio" | "avatar" | "emoji" | "color" | "gradient">>;
+
+// Обновление профиля. Не переданные поля остаются прежними. Сначала всё
+// проверяется, потом пишется одним запросом — частичных изменений не бывает.
+export async function updateProfile(
   userId: string,
   patch: {
     firstName?: string;
@@ -336,49 +290,67 @@ export const updateProfile = transaction(async function updateProfile(
     gradient?: number | null;
   },
 ): Promise<{ ok: true; user: User } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const user = db.users.find((u) => u.id === userId);
+  const user = userById(userId);
   if (!user) return { ok: false, reason: "Сессия недействительна" };
+  const changes: ProfilePatch = {};
 
-  const names = applyNames(user, patch);
+  const names = checkNames(patch, changes);
   if (!names.ok) return names;
-  const phone = applyPhone(db, user, patch.phone);
+  const phone = checkPhone(userId, patch.phone, changes);
   if (!phone.ok) return phone;
 
   if (patch.bio !== undefined) {
     if (patch.bio.length > MAX_BIO_LENGTH) {
       return { ok: false, reason: `Описание — не длиннее ${MAX_BIO_LENGTH} символов` };
     }
-    user.bio = patch.bio.trim();
+    changes.bio = patch.bio.trim();
   }
   if (patch.avatar !== undefined) {
     if (patch.avatar !== null && !isAvatarDataUrl(patch.avatar)) {
       return { ok: false, reason: "Файл аватарки слишком большой или не картинка" };
     }
-    user.avatar = patch.avatar;
+    changes.avatar = patch.avatar;
   }
   if (patch.emoji !== undefined) {
     if (patch.emoji !== null && !isAvatarEmoji(patch.emoji)) {
       return { ok: false, reason: "Такой смайлик нельзя поставить" };
     }
-    user.emoji = patch.emoji;
+    changes.emoji = patch.emoji;
   }
   if (patch.color !== undefined) {
     if (patch.color !== null && !isAvatarColor(patch.color)) {
       return { ok: false, reason: "Неизвестный цвет" };
     }
-    user.color = patch.color;
+    changes.color = patch.color;
   }
   if (patch.gradient !== undefined) {
     if (patch.gradient !== null && !isAvatarGradientIndex(patch.gradient)) {
       return { ok: false, reason: "Неизвестный градиент" };
     }
-    user.gradient = patch.gradient;
+    changes.gradient = patch.gradient;
   }
 
-  await saveDb(db);
-  return { ok: true, user };
-});
+  write(() => applyProfile(userId, changes));
+  return { ok: true, user: userById(userId) ?? { ...user, ...changes } };
+}
+
+const PROFILE_COLUMNS: Record<keyof ProfilePatch, string> = {
+  firstName: "first_name",
+  lastName: "last_name",
+  phone: "phone",
+  bio: "bio",
+  avatar: "avatar",
+  emoji: "emoji",
+  color: "color",
+  gradient: "gradient",
+};
+
+function applyProfile(userId: string, changes: ProfilePatch & { username?: string }): void {
+  const keys = Object.keys(changes) as (keyof ProfilePatch | "username")[];
+  if (keys.length === 0) return;
+  const columns = keys.map((key) => `${key === "username" ? "username" : PROFILE_COLUMNS[key]} = ?`).join(", ");
+  stmt(`UPDATE users SET ${columns} WHERE id = ?`).run(...keys.map((key) => changes[key] ?? null), userId);
+}
 
 // Пользователю пора пройти шаг «Как вас зовут»: нет логина или имени.
 // Старые аккаунты без имени проходят его один раз после входа.
@@ -386,56 +358,52 @@ export function needsSetup(user: User): boolean {
   return user.username === null || !user.firstName;
 }
 
-type Verdict = { ok: true } | { ok: false; reason: string };
-
-function applyNames(user: User, patch: { firstName?: string; lastName?: string }): Verdict {
+function checkNames(patch: { firstName?: string; lastName?: string }, changes: ProfilePatch): Verdict {
   if (patch.firstName !== undefined) {
     const first = cleanName(String(patch.firstName));
     if (!first) return { ok: false, reason: "Введите имя" };
     if (first.length > MAX_NAME_LENGTH) {
       return { ok: false, reason: `Имя — не длиннее ${MAX_NAME_LENGTH} символов` };
     }
-    user.firstName = first;
+    changes.firstName = first;
   }
   if (patch.lastName !== undefined) {
     const last = cleanName(String(patch.lastName ?? ""));
     if (last.length > MAX_NAME_LENGTH) {
       return { ok: false, reason: `Фамилия — не длиннее ${MAX_NAME_LENGTH} символов` };
     }
-    user.lastName = last;
+    changes.lastName = last;
   }
   return { ok: true };
 }
 
 // Номер: null или "" — убрать, иначе России, Украины или Беларуси
 // и не занятый другим аккаунтом.
-function applyPhone(db: Db, user: User, phone: string | null | undefined): Verdict {
+function checkPhone(userId: string, phone: string | null | undefined, changes: ProfilePatch): Verdict {
   if (phone === undefined) return { ok: true };
   if (phone === null || String(phone).trim() === "") {
-    user.phone = null;
+    changes.phone = null;
     return { ok: true };
   }
   const normalized = normalizePhone(String(phone));
   if (!normalized) {
     return { ok: false, reason: "Номер не подходит: нужен российский, украинский или белорусский" };
   }
-  if (db.users.some((u) => u.phone === normalized && u.id !== user.id)) {
+  if (stmt("SELECT 1 FROM users WHERE phone = ? AND id <> ?").get(normalized, userId)) {
     return { ok: false, reason: "Этот номер уже привязан к другому аккаунту" };
   }
-  user.phone = normalized;
+  changes.phone = normalized;
   return { ok: true };
 }
 
 export async function getUserByUsername(username: string): Promise<User | null> {
-  const normalized = username.trim().toLowerCase();
-  const db = await loadDb();
-  return db.users.find((u) => u.username === normalized) ?? null;
+  return userByUsername(username.trim().toLowerCase());
 }
 
 // Шаг регистрации «Как вас зовут»: логин, имя (обязательно), фамилия
 // и номер (по желанию). Имя можно не передавать — так делают старые
 // клиенты, которые знают только логин.
-export const setUserIdentity = transaction(async function setUserIdentity(
+export async function setUserIdentity(
   userId: string,
   identity: { username: string; firstName?: string; lastName?: string; phone?: string | null },
 ): Promise<{ ok: true; user: User } | { ok: false; reason: string }> {
@@ -448,73 +416,73 @@ export const setUserIdentity = transaction(async function setUserIdentity(
     return { ok: false, reason: "Это имя занято" };
   }
 
-  const db = await loadDb();
-  if (db.users.some((u) => u.username === normalized && u.id !== userId)) {
-    return { ok: false, reason: "Это имя уже занято" };
-  }
+  const taken = stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, userId);
+  if (taken) return { ok: false, reason: "Это имя уже занято" };
 
-  const user = db.users.find((u) => u.id === userId);
-  if (!user) return { ok: false, reason: "Сессия недействительна" };
+  if (!userById(userId)) return { ok: false, reason: "Сессия недействительна" };
 
-  const names = applyNames(user, identity);
+  const changes: ProfilePatch & { username?: string } = {};
+  const names = checkNames(identity, changes);
   if (!names.ok) return names;
-  const phone = applyPhone(db, user, identity.phone);
+  const phone = checkPhone(userId, identity.phone, changes);
   if (!phone.ok) return phone;
+  changes.username = normalized;
 
-  user.username = normalized;
-  await saveDb(db);
-  return { ok: true, user };
-});
+  write(() => applyProfile(userId, changes));
+  const user = userById(userId);
+  return user ? { ok: true, user } : { ok: false, reason: "Сессия недействительна" };
+}
 
 // Удаление аккаунта (App Store 5.1.1(v)): пароль подтверждает, что это
-// владелец. Уходит всё личное: сессии, подписки, личные чаты и сообщения;
+// владелец. Уходит всё личное: сессии, токены, личные чаты и сообщения;
 // из групп пользователь выходит, права админа передаются дальше.
-export const deleteAccount = transaction(async function deleteAccount(
+export async function deleteAccount(
   userId: string,
   password: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const user = db.users.find((u) => u.id === userId);
+  const user = userById(userId);
   if (!user) return { ok: false, reason: "Сессия недействительна" };
   if (!(await verifyUser(user.email, password))) {
     return { ok: false, reason: "Неверный пароль" };
   }
 
-  const removedChats = new Set<string>();
-  for (const chat of db.chats) {
-    if (!chat.members.includes(userId)) continue;
-    if (chat.kind !== "group") {
-      removedChats.add(chat.id); // личные и «Избранное»
-      continue;
+  write(() => {
+    const chats = stmt(
+      "SELECT c.id, c.kind FROM chats c JOIN chat_members m ON m.chat_id = c.id WHERE m.user_id = ?",
+    ).all(userId) as { id: string; kind: string }[];
+    for (const chat of chats) {
+      if (chat.kind !== "group") {
+        deleteChat(chat.id); // личные, «Избранное», «Системные уведомления»
+        continue;
+      }
+      stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chat.id, userId);
+      const left = stmt("SELECT COUNT(*) AS n, SUM(admin) AS admins FROM chat_members WHERE chat_id = ?").get(chat.id) as {
+        n: number;
+        admins: number | null;
+      };
+      if (left.n === 0) deleteChat(chat.id);
+      else if (!left.admins) {
+        stmt(
+          "UPDATE chat_members SET admin = 1 WHERE rowid = (SELECT rowid FROM chat_members WHERE chat_id = ? ORDER BY rowid LIMIT 1)",
+        ).run(chat.id);
+      }
     }
-    chat.members = chat.members.filter((id) => id !== userId);
-    chat.adminIds = (chat.adminIds ?? []).filter((id) => id !== userId);
-    chat.mutedBy = (chat.mutedBy ?? []).filter((id) => id !== userId);
-    if (chat.members.length === 0) removedChats.add(chat.id);
-    else if (chat.adminIds.length === 0) chat.adminIds = [chat.members[0]];
-  }
-
-  db.chats = db.chats.filter((c) => !removedChats.has(c.id));
-  db.messages = db.messages
-    .filter((m) => !removedChats.has(m.chatId) && m.senderId !== userId)
-    .map((m) => ({
-      ...m,
-      readBy: m.readBy.filter((id) => id !== userId),
-      reactions: m.reactions.filter((r) => r.userId !== userId),
-    }));
-  db.users = db.users.filter((u) => u.id !== userId);
-  db.sessions = db.sessions.filter((s) => s.userId !== userId);
-  db.pushSubscriptions = (db.pushSubscriptions ?? []).filter((r) => r.userId !== userId);
-  db.apnsTokens = (db.apnsTokens ?? []).filter((t) => t.userId !== userId);
-  db.blocks = (db.blocks ?? []).filter((r) => r.userId !== userId && r.blockedId !== userId);
-  db.scheduled = (db.scheduled ?? []).filter(
-    (m) => m.senderId !== userId && !removedChats.has(m.chatId),
-  );
-  db.userPrefs = (db.userPrefs ?? []).filter((p) => p.userId !== userId);
-  db.contacts = (db.contacts ?? []).filter((c) => c.userId !== userId && c.contactId !== userId);
-  await saveDb(db);
+    // Его сообщения в группах, реакции и отложенные.
+    const media = (
+      stmt("SELECT media_id FROM messages WHERE sender_id = ? AND media_id IS NOT NULL").all(userId) as { media_id: string }[]
+    ).map((r) => r.media_id);
+    stmt(`
+      UPDATE messages SET reply_to = NULL
+      WHERE reply_to IN (SELECT id FROM messages WHERE sender_id = ?)`).run(userId);
+    stmt("DELETE FROM messages WHERE sender_id = ?").run(userId);
+    stmt("DELETE FROM reactions WHERE user_id = ?").run(userId);
+    stmt("DELETE FROM scheduled WHERE sender_id = ?").run(userId);
+    // Сеансы, токены, настройки, блокировки и контакты уходят каскадом.
+    stmt("DELETE FROM users WHERE id = ?").run(userId);
+    dropOrphanMedia(media);
+  });
   return { ok: true };
-});
+}
 
 // Свободен ли логин. Свой собственный — свободен: старый аккаунт
 // проходит шаг «Как вас зовут» с уже выбранным логином.
@@ -523,8 +491,7 @@ export async function isUsernameAvailable(username: string, selfId?: string): Pr
   if (!USERNAME_PATTERN.test(normalized) || RESERVED_USERNAMES.has(normalized)) {
     return false;
   }
-  const db = await loadDb();
-  return !db.users.some((u) => u.username === normalized && u.id !== selfId);
+  return !stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, selfId ?? "");
 }
 
 export { SESSION_TTL_MS, USERNAME_PATTERN };

@@ -1,25 +1,34 @@
 import { randomBytes } from "node:crypto";
 import { announceMessage, type NewMessageAnnouncement } from "./announce";
 import {
-  loadDb,
-  saveDb,
-  transaction,
+  stmt,
+  write,
   type Attachment,
   type Chat,
   type ChatFolder,
-  type Db,
-  type Message,
   type ScheduledMessage,
   type UserPrefs,
 } from "./db";
 import { blockReason } from "./moderation";
+import {
+  companionOf,
+  dropOrphanMedia,
+  insertMessage,
+  mapScheduled,
+  memberChat,
+  membersOf,
+  messageIn,
+  messagesByIds,
+  usernameOf,
+  usersByIds,
+} from "./rows";
 import { SUPPORT_USER_ID } from "./support";
 import { scheduleAssistantReply } from "./assistant";
 
 /*
   Дополнительные возможности чатов: отложенные сообщения, закреплённые
   сообщения, поиск по чату, расшифровки голосовых, закреплённые чаты и папки.
-  Общий для веба и iOS серверный контракт — docs/ios-claude-code-prompt.md.
+  Контракт с приложением — docs/api.md.
 */
 
 export const MAX_SCHEDULE_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
@@ -35,7 +44,7 @@ const MAX_FOLDERS = 10;
 const MAX_FOLDER_NAME = 24;
 const MAX_FOLDER_CHATS = 200;
 
-function attachmentLabel(attachment: Attachment | null | undefined): string {
+export function attachmentLabel(attachment: Pick<Attachment, "kind" | "round"> | null | undefined): string {
   if (!attachment) return "";
   if (attachment.kind === "video") return attachment.round ? "Видеосообщение" : "Видео";
   if (attachment.kind === "audio") return "Голосовое сообщение";
@@ -46,20 +55,15 @@ function snippet(text: string, length = SNIPPET_LENGTH): string {
   return text.length > length ? text.slice(0, length) + "…" : text;
 }
 
-function memberChat(db: Db, chatId: string, userId: string): Chat | null {
-  const chat = db.chats.find((c) => c.id === chatId);
-  return chat && chat.members.includes(userId) ? chat : null;
-}
-
 // Получатели нового сообщения: все участники, кроме автора.
-export function recipientsOf(db: Db, chat: Chat, senderId: string): NewMessageAnnouncement["recipients"] {
-  return chat.members
-    .filter((memberId) => memberId !== senderId)
-    .map((memberId) => ({
-      id: memberId,
-      username: db.users.find((u) => u.id === memberId)?.username ?? null,
-      muted: (chat.mutedBy ?? []).includes(memberId),
-    }));
+export function recipientsOf(chatId: string, senderId: string): NewMessageAnnouncement["recipients"] {
+  const members = membersOf(chatId).filter((m) => m.userId !== senderId);
+  const users = usersByIds(members.map((m) => m.userId));
+  return members.map((m) => ({
+    id: m.userId,
+    username: users.get(m.userId)?.username ?? null,
+    muted: m.muted,
+  }));
 }
 
 /* ---------- Отложенные сообщения ---------- */
@@ -82,22 +86,39 @@ export function scheduledView(m: ScheduledMessage): ScheduledView {
   };
 }
 
+export function scheduledOf(chatId: string, senderId: string): ScheduledMessage[] {
+  return (
+    stmt("SELECT * FROM scheduled WHERE chat_id = ? AND sender_id = ? ORDER BY send_at").all(chatId, senderId) as Parameters<
+      typeof mapScheduled
+    >[0][]
+  ).map(mapScheduled);
+}
+
+function scheduledById(id: string): ScheduledMessage | null {
+  const row = stmt("SELECT * FROM scheduled WHERE id = ?").get(id) as Parameters<typeof mapScheduled>[0] | undefined;
+  return row ? mapScheduled(row) : null;
+}
+
+// Внутри write(): отложенное сообщение ждёт своего часа в таблице scheduled.
 export function scheduleMessage(
-  db: Db,
   chat: Chat,
   senderId: string,
   fields: { text: string; replyTo?: string; attachment: Attachment | null; sendAt: number; clientId?: string },
 ): { ok: true; scheduled: ScheduledMessage } | { ok: false; reason: string } {
-  const scheduled = db.scheduled ?? (db.scheduled = []);
   if (fields.clientId) {
-    const existing = scheduled.find((m) => m.senderId === senderId && m.clientId === fields.clientId);
+    const row = stmt("SELECT id FROM scheduled WHERE sender_id = ? AND client_id = ?").get(senderId, fields.clientId) as
+      | { id: string }
+      | undefined;
+    const existing = row ? scheduledById(row.id) : null;
     if (existing) return { ok: true, scheduled: existing };
   }
   if (fields.sendAt - Date.now() > MAX_SCHEDULE_AHEAD_MS) {
     return { ok: false, reason: "Отложить можно не больше чем на год" };
   }
-  const mine = scheduled.filter((m) => m.chatId === chat.id && m.senderId === senderId);
-  if (mine.length >= MAX_SCHEDULED_PER_CHAT) {
+  const mine = (stmt("SELECT COUNT(*) AS n FROM scheduled WHERE chat_id = ? AND sender_id = ?").get(chat.id, senderId) as {
+    n: number;
+  }).n;
+  if (mine >= MAX_SCHEDULED_PER_CHAT) {
     return { ok: false, reason: `В чате уже ${MAX_SCHEDULED_PER_CHAT} отложенных сообщений` };
   }
   const record: ScheduledMessage = {
@@ -105,64 +126,82 @@ export function scheduleMessage(
     chatId: chat.id,
     senderId,
     text: fields.text,
-    replyTo: fields.replyTo,
+    replyTo: fields.replyTo ?? null,
     attachment: fields.attachment,
     sendAt: fields.sendAt,
     createdAt: Date.now(),
-    clientId: fields.clientId,
+    clientId: fields.clientId ?? null,
   };
-  scheduled.push(record);
+  const a = record.attachment;
+  stmt(`
+    INSERT INTO scheduled (id, chat_id, sender_id, text, reply_to, media_id, att_kind, att_name, att_width, att_height,
+      att_round, send_at, created_at, client_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    record.id,
+    record.chatId,
+    senderId,
+    record.text,
+    record.replyTo,
+    a?.mediaId ?? null,
+    a?.kind ?? null,
+    a?.name ?? null,
+    a?.width ?? null,
+    a?.height ?? null,
+    a?.round ? 1 : 0,
+    record.sendAt,
+    record.createdAt,
+    record.clientId,
+  );
   return { ok: true, scheduled: record };
 }
 
-// Переносит наступившие отложенные сообщения в чаты. Возвращает, о чём
-// надо уведомить получателей, — после того как база записана.
-export function takeDueScheduled(db: Db, now = Date.now()): NewMessageAnnouncement[] {
-  const scheduled = db.scheduled ?? [];
-  const due = scheduled.filter((m) => m.sendAt <= now).sort((a, b) => a.sendAt - b.sendAt);
+// Внутри write(): переносит наступившие отложенные сообщения в чаты.
+// Возвращает, о чём надо уведомить получателей, — после записи.
+export function takeDueScheduled(now = Date.now()): NewMessageAnnouncement[] {
+  const due = (
+    stmt("SELECT * FROM scheduled WHERE send_at <= ? ORDER BY send_at").all(now) as Parameters<typeof mapScheduled>[0][]
+  ).map(mapScheduled);
   if (due.length === 0) return [];
-  const dueIds = new Set(due.map((m) => m.id));
-  db.scheduled = scheduled.filter((m) => !dueIds.has(m.id));
 
   const announcements: NewMessageAnnouncement[] = [];
+  const orphans: string[] = [];
   for (const item of due) {
-    const chat = db.chats.find((c) => c.id === item.chatId);
+    stmt("DELETE FROM scheduled WHERE id = ?").run(item.id);
+    const chat = memberChat(item.chatId, item.senderId);
     // Автор успел выйти из группы или его заблокировали — сообщение не уходит.
-    if (!chat || !chat.members.includes(item.senderId)) continue;
-    if (chat.kind === "dm") {
-      const other = chat.members.find((id) => id !== item.senderId);
-      if (other && blockReason(db, item.senderId, other)) continue;
+    let blocked = false;
+    if (chat?.kind === "dm") {
+      const other = companionOf(chat.id, item.senderId);
+      blocked = Boolean(other && blockReason(item.senderId, other));
     }
-    const replyTo =
-      item.replyTo && db.messages.some((m) => m.id === item.replyTo && m.chatId === chat.id)
-        ? item.replyTo
-        : undefined;
-    const message: Message = {
-      id: randomBytes(10).toString("hex"),
+    if (!chat || blocked) {
+      if (item.attachment) orphans.push(item.attachment.mediaId);
+      continue;
+    }
+    const replyTo = item.replyTo && messageIn(chat.id, item.replyTo) ? item.replyTo : null;
+    const message = insertMessage({
       chatId: chat.id,
       senderId: item.senderId,
       text: item.text,
       timestamp: now,
-      readBy: [],
-      reactions: [],
       replyTo,
-      attachment: item.attachment ?? null,
-      forwardedFrom: null,
+      attachment: item.attachment,
       clientId: item.clientId,
-    };
-    db.messages.push(message);
+    });
     announcements.push({
       chatId: chat.id,
       messageId: message.id,
       senderId: item.senderId,
-      senderUsername: db.users.find((u) => u.id === item.senderId)?.username ?? null,
+      senderUsername: usernameOf(item.senderId),
       text: item.text,
       attachment: item.attachment ? { kind: item.attachment.kind, name: item.attachment.name, round: item.attachment.round } : null,
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
-      assistantChat: chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) && item.senderId !== SUPPORT_USER_ID,
-      recipients: recipientsOf(db, chat, item.senderId),
+      assistantChat:
+        chat.kind === "dm" && item.senderId !== SUPPORT_USER_ID && companionOf(chat.id, item.senderId) === SUPPORT_USER_ID,
+      recipients: recipientsOf(chat.id, item.senderId),
     });
   }
+  dropOrphanMedia(orphans);
   return announcements;
 }
 
@@ -174,51 +213,59 @@ export function announceAll(list: NewMessageAnnouncement[]): void {
   }
 }
 
-// Фоновая доставка (instrumentation.ts): база пишется, только если что-то наступило.
-export const deliverDueScheduled = transaction(async function deliverDueScheduled(): Promise<number> {
-  const db = await loadDb();
+function hasDue(now: number): boolean {
+  return stmt("SELECT 1 FROM scheduled WHERE send_at <= ? LIMIT 1").get(now) !== undefined;
+}
+
+// Доставка наступивших: фоновый таймер (instrumentation.ts) и обращения к
+// списку чатов и ленте. База пишется, только если что-то наступило.
+export function deliverDue(): NewMessageAnnouncement[] {
   const now = Date.now();
-  if (!(db.scheduled ?? []).some((m) => m.sendAt <= now)) return 0;
-  const delivered = takeDueScheduled(db, now);
-  await saveDb(db);
+  if (!hasDue(now)) return [];
+  return write(() => takeDueScheduled(now));
+}
+
+export async function deliverDueScheduled(): Promise<number> {
+  const delivered = deliverDue();
   announceAll(delivered);
   return delivered.length;
-});
+}
 
-export const cancelScheduled = transaction(async function cancelScheduled(
+export async function cancelScheduled(
   chatId: string,
   scheduledId: string,
   userId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const index = (db.scheduled ?? []).findIndex(
-    (m) => m.id === scheduledId && m.chatId === chatId && m.senderId === userId,
-  );
-  if (index < 0) return { ok: false, reason: "Отложенное сообщение не найдено" };
-  db.scheduled!.splice(index, 1);
-  await saveDb(db);
-  return { ok: true };
-});
+  return write(() => {
+    const item = scheduledById(scheduledId);
+    if (!item || item.chatId !== chatId || item.senderId !== userId) {
+      return { ok: false as const, reason: "Отложенное сообщение не найдено" };
+    }
+    stmt("DELETE FROM scheduled WHERE id = ?").run(scheduledId);
+    if (item.attachment) dropOrphanMedia([item.attachment.mediaId]);
+    return { ok: true as const };
+  });
+}
 
 // «Отправить сейчас»: срок переносится на текущий момент и доставка идёт как обычно.
-export const sendScheduledNow = transaction(async function sendScheduledNow(
+export async function sendScheduledNow(
   chatId: string,
   scheduledId: string,
   userId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const item = (db.scheduled ?? []).find(
-    (m) => m.id === scheduledId && m.chatId === chatId && m.senderId === userId,
-  );
-  if (!item) return { ok: false, reason: "Отложенное сообщение не найдено" };
-  item.sendAt = Date.now();
-  const delivered = takeDueScheduled(db, item.sendAt);
-  await saveDb(db);
-  announceAll(delivered);
+  const result = write(() => {
+    const item = scheduledById(scheduledId);
+    if (!item || item.chatId !== chatId || item.senderId !== userId) return null;
+    const now = Date.now();
+    stmt("UPDATE scheduled SET send_at = ? WHERE id = ?").run(now, scheduledId);
+    return takeDueScheduled(now);
+  });
+  if (!result) return { ok: false, reason: "Отложенное сообщение не найдено" };
+  announceAll(result);
   return { ok: true };
-});
+}
 
-export const rescheduleMessage = transaction(async function rescheduleMessage(
+export async function rescheduleMessage(
   chatId: string,
   scheduledId: string,
   userId: string,
@@ -230,15 +277,17 @@ export const rescheduleMessage = transaction(async function rescheduleMessage(
   if (sendAt - Date.now() > MAX_SCHEDULE_AHEAD_MS) {
     return { ok: false, reason: "Отложить можно не больше чем на год" };
   }
-  const db = await loadDb();
-  const item = (db.scheduled ?? []).find(
-    (m) => m.id === scheduledId && m.chatId === chatId && m.senderId === userId,
+  const changed = write(
+    () =>
+      stmt("UPDATE scheduled SET send_at = ? WHERE id = ? AND chat_id = ? AND sender_id = ?").run(
+        Math.round(sendAt),
+        scheduledId,
+        chatId,
+        userId,
+      ).changes,
   );
-  if (!item) return { ok: false, reason: "Отложенное сообщение не найдено" };
-  item.sendAt = sendAt;
-  await saveDb(db);
-  return { ok: true };
-});
+  return changed > 0 ? { ok: true } : { ok: false, reason: "Отложенное сообщение не найдено" };
+}
 
 /* ---------- Закреплённые сообщения ---------- */
 
@@ -250,47 +299,48 @@ export type PinnedView = {
   timestamp: number;
 };
 
-export function pinnedViews(db: Db, chat: Chat): PinnedView[] {
-  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
-  return [...(chat.pinnedMessageIds ?? [])]
+export function pinnedViews(chat: Chat, senderName: (id: string) => string): PinnedView[] {
+  const messages = messagesByIds(chat.pinnedMessageIds);
+  return [...chat.pinnedMessageIds]
     .reverse() // последнее закреплённое — первым
-    .map((id) => db.messages.find((m) => m.id === id && m.chatId === chat.id))
-    .filter((m): m is Message => !!m)
+    .map((id) => messages.get(id))
+    .filter((m) => m !== undefined && m.chatId === chat.id)
     .map((m) => ({
-      id: m.id,
-      text: snippet(m.text || attachmentLabel(m.attachment), 200),
-      sender: usernameById.get(m.senderId) ?? "Пользователь",
-      attachment: m.attachment?.kind ?? null,
-      timestamp: m.timestamp,
+      id: m!.id,
+      text: snippet(m!.text || attachmentLabel(m!.attachment), 200),
+      sender: senderName(m!.senderId),
+      attachment: m!.attachment?.kind ?? null,
+      timestamp: m!.timestamp,
     }));
 }
 
 // Закрепить может любой участник личного чата; в группе — только админ.
-export const setMessagePinned = transaction(async function setMessagePinned(
+export async function setMessagePinned(
   chatId: string,
   messageId: string,
   userId: string,
   pinned: boolean,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const chat = memberChat(db, chatId, userId);
-  if (!chat) return { ok: false, reason: "Чат не найден" };
-  if (chat.kind === "group" && !(chat.adminIds ?? []).includes(userId)) {
-    return { ok: false, reason: "Закреплять в группе может только админ" };
-  }
-  if (!db.messages.some((m) => m.id === messageId && m.chatId === chatId)) {
-    return { ok: false, reason: "Сообщение не найдено" };
-  }
-  const list = (chat.pinnedMessageIds ?? []).filter((id) => id !== messageId);
-  if (pinned) {
-    list.push(messageId);
-    // Самые старые закрепы уходят, если набралось слишком много.
-    while (list.length > MAX_PINNED_MESSAGES) list.shift();
-  }
-  chat.pinnedMessageIds = list;
-  await saveDb(db);
-  return { ok: true };
-});
+  return write(() => {
+    const chat = memberChat(chatId, userId);
+    if (!chat) return { ok: false as const, reason: "Чат не найден" };
+    if (chat.kind === "group") {
+      const admin = stmt("SELECT admin FROM chat_members WHERE chat_id = ? AND user_id = ?").get(chatId, userId) as {
+        admin: number;
+      };
+      if (admin.admin !== 1) return { ok: false as const, reason: "Закреплять в группе может только админ" };
+    }
+    if (!messageIn(chatId, messageId)) return { ok: false as const, reason: "Сообщение не найдено" };
+    const list = chat.pinnedMessageIds.filter((id) => id !== messageId);
+    if (pinned) {
+      list.push(messageId);
+      // Самые старые закрепы уходят, если набралось слишком много.
+      while (list.length > MAX_PINNED_MESSAGES) list.shift();
+    }
+    stmt("UPDATE chats SET pinned_message_ids = ? WHERE id = ?").run(JSON.stringify(list), chatId);
+    return { ok: true as const };
+  });
+}
 
 /* ---------- Поиск по чату ---------- */
 
@@ -306,41 +356,59 @@ export type SearchHit = {
   fromEnd: number;
 };
 
+type SearchRow = {
+  id: string;
+  sender_id: string;
+  text: string;
+  timestamp: number;
+  att_kind: string | null;
+  att_name: string | null;
+  att_round: number;
+  transcript: string | null;
+};
+
+// Поиск без учёта регистра и для кириллицы (lower() в SQLite — только ASCII),
+// поэтому сравнение — в JS, по одному столбцу текста, без файлов.
 export async function searchChat(chatId: string, userId: string, query: string): Promise<SearchHit[] | null> {
   const q = query.trim().toLowerCase();
-  const db = await loadDb();
-  const chat = memberChat(db, chatId, userId);
-  if (!chat) return null;
+  if (!memberChat(chatId, userId)) return null;
   if (q.length === 0) return [];
-  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
-  const messages = db.messages.filter((m) => m.chatId === chatId).sort((a, b) => a.timestamp - b.timestamp);
-  const hits: SearchHit[] = [];
-  for (let i = messages.length - 1; i >= 0 && hits.length < SEARCH_LIMIT; i--) {
-    const m = messages[i];
-    const haystack = [m.text, m.attachment?.name ?? "", m.transcript ?? ""].join("\n").toLowerCase();
-    if (!haystack.includes(q)) continue;
-    const text = m.text || m.transcript || attachmentLabel(m.attachment);
+  const found: { row: SearchRow; fromEnd: number }[] = [];
+  let fromEnd = 0;
+  for (const row of stmt(`
+    SELECT id, sender_id, text, timestamp, att_kind, att_name, att_round, transcript
+    FROM messages WHERE chat_id = ? ORDER BY seq DESC`).iterate(chatId) as IterableIterator<SearchRow>) {
+    const haystack = [row.text, row.att_name ?? "", row.transcript ?? ""].join("\n").toLowerCase();
+    if (haystack.includes(q)) {
+      found.push({ row, fromEnd });
+      if (found.length >= SEARCH_LIMIT) break;
+    }
+    fromEnd++;
+  }
+  const users = usersByIds(found.map((f) => f.row.sender_id));
+  return found.map(({ row, fromEnd: after }) => {
+    const attachment = row.att_kind ? { kind: row.att_kind as Attachment["kind"], round: row.att_round === 1 } : null;
+    const text = row.text || row.transcript || attachmentLabel(attachment);
     // Кусок вокруг совпадения, чтобы найденное было видно в длинном тексте.
     const at = text.toLowerCase().indexOf(q);
     const start = at > 60 ? at - 40 : 0;
-    hits.push({
-      id: m.id,
+    return {
+      id: row.id,
       text: (start > 0 ? "…" : "") + snippet(text.slice(start)),
-      sender: usernameById.get(m.senderId) ?? "Пользователь",
-      isOwn: m.senderId === userId,
-      timestamp: m.timestamp,
-      attachment: m.attachment?.kind ?? null,
-      fromEnd: messages.length - 1 - i,
-    });
-  }
-  return hits;
+      sender: users.get(row.sender_id)?.username ?? "Пользователь",
+      isOwn: row.sender_id === userId,
+      timestamp: row.timestamp,
+      attachment: attachment?.kind ?? null,
+      fromEnd: after,
+    };
+  });
 }
 
 /* ---------- Расшифровка голосовых ---------- */
 
-// Расшифровку делает устройство (iOS, распознавание речи на iPhone) и
-// сохраняет здесь — её видят все участники чата, и в вебе тоже.
-export const setTranscript = transaction(async function setTranscript(
+// Расшифровку делает устройство (распознавание речи на iPhone) и сохраняет
+// здесь — её видят все участники чата.
+export async function setTranscript(
   chatId: string,
   messageId: string,
   userId: string,
@@ -348,72 +416,96 @@ export const setTranscript = transaction(async function setTranscript(
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const trimmed = text.trim().slice(0, MAX_TRANSCRIPT_LENGTH);
   if (!trimmed) return { ok: false, reason: "Пустая расшифровка" };
-  const db = await loadDb();
-  const chat = memberChat(db, chatId, userId);
-  if (!chat) return { ok: false, reason: "Чат не найден" };
-  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
-  if (!message) return { ok: false, reason: "Сообщение не найдено" };
-  if (message.attachment?.kind !== "audio") return { ok: false, reason: "Это не голосовое" };
-  // Чужую готовую расшифровку перезаписывает только автор голосового.
-  if (message.transcript && message.senderId !== userId) return { ok: true };
-  message.transcript = trimmed;
-  await saveDb(db);
-  return { ok: true };
-});
+  return write(() => {
+    if (!memberChat(chatId, userId)) return { ok: false as const, reason: "Чат не найден" };
+    const message = messageIn(chatId, messageId);
+    if (!message) return { ok: false as const, reason: "Сообщение не найдено" };
+    if (message.attachment?.kind !== "audio") return { ok: false as const, reason: "Это не голосовое" };
+    // Чужую готовую расшифровку перезаписывает только автор голосового.
+    if (message.transcript && message.senderId !== userId) return { ok: true as const };
+    stmt("UPDATE messages SET transcript = ? WHERE id = ?").run(trimmed, messageId);
+    return { ok: true as const };
+  });
+}
 
 /* ---------- Закреплённые чаты и папки ---------- */
 
 export type FolderView = ChatFolder;
 
-export function prefsOf(db: Db, userId: string): UserPrefs {
-  return (db.userPrefs ?? []).find((p) => p.userId === userId) ?? { userId, pinnedChats: [], folders: [] };
+type PrefsRow = { user_id: string; pinned_chats: string; folders: string; assistant_model: string | null };
+
+function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    const value = JSON.parse(raw) as T;
+    return Array.isArray(fallback) && !Array.isArray(value) ? fallback : value;
+  } catch {
+    return fallback;
+  }
 }
 
-export function upsertPrefs(db: Db, prefs: UserPrefs): void {
-  const list = db.userPrefs ?? (db.userPrefs = []);
-  const index = list.findIndex((p) => p.userId === prefs.userId);
-  if (index >= 0) list[index] = prefs;
-  else list.push(prefs);
+export function prefsOf(userId: string): UserPrefs {
+  const row = stmt("SELECT * FROM user_prefs WHERE user_id = ?").get(userId) as PrefsRow | undefined;
+  if (!row) return { userId, pinnedChats: [], folders: [] };
+  return {
+    userId,
+    pinnedChats: parseJson<string[]>(row.pinned_chats, []),
+    folders: parseJson<ChatFolder[]>(row.folders, []),
+    ...(row.assistant_model ? { assistantModel: row.assistant_model } : {}),
+  };
+}
+
+export function upsertPrefs(prefs: UserPrefs): void {
+  stmt(`
+    INSERT INTO user_prefs (user_id, pinned_chats, folders, assistant_model) VALUES (?, ?, ?, ?)
+    ON CONFLICT (user_id) DO UPDATE SET pinned_chats = excluded.pinned_chats, folders = excluded.folders,
+      assistant_model = excluded.assistant_model`).run(
+    prefs.userId,
+    JSON.stringify(prefs.pinnedChats),
+    JSON.stringify(prefs.folders),
+    prefs.assistantModel ?? null,
+  );
+}
+
+function myChatIds(userId: string): Set<string> {
+  return new Set((stmt("SELECT chat_id FROM chat_members WHERE user_id = ?").all(userId) as { chat_id: string }[]).map((r) => r.chat_id));
 }
 
 // Папки для клиента: только чаты, в которых пользователь ещё состоит.
-export function foldersFor(db: Db, userId: string): FolderView[] {
-  const mine = new Set(db.chats.filter((c) => c.members.includes(userId)).map((c) => c.id));
-  return prefsOf(db, userId).folders.map((f) => ({ ...f, chatIds: f.chatIds.filter((id) => mine.has(id)) }));
+export function foldersFor(userId: string, mine = myChatIds(userId)): FolderView[] {
+  return prefsOf(userId).folders.map((f) => ({ ...f, chatIds: f.chatIds.filter((id) => mine.has(id)) }));
 }
 
-export const setChatPinned = transaction(async function setChatPinned(
+export async function setChatPinned(
   chatId: string,
   userId: string,
   pinned: boolean,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  if (!memberChat(db, chatId, userId)) return { ok: false, reason: "Чат не найден" };
-  const prefs = prefsOf(db, userId);
-  const mine = new Set(db.chats.filter((c) => c.members.includes(userId)).map((c) => c.id));
-  const list = prefs.pinnedChats.filter((id) => id !== chatId && mine.has(id));
-  if (pinned) {
-    if (list.length >= MAX_PINNED_CHATS) {
-      return { ok: false, reason: `Закрепить можно не больше ${MAX_PINNED_CHATS} чатов` };
+  return write(() => {
+    if (!memberChat(chatId, userId)) return { ok: false as const, reason: "Чат не найден" };
+    const prefs = prefsOf(userId);
+    const mine = myChatIds(userId);
+    const list = prefs.pinnedChats.filter((id) => id !== chatId && mine.has(id));
+    if (pinned) {
+      if (list.length >= MAX_PINNED_CHATS) {
+        return { ok: false as const, reason: `Закрепить можно не больше ${MAX_PINNED_CHATS} чатов` };
+      }
+      list.unshift(chatId);
     }
-    list.unshift(chatId);
-  }
-  upsertPrefs(db, { ...prefs, pinnedChats: list });
-  await saveDb(db);
-  return { ok: true };
-});
+    upsertPrefs({ ...prefs, pinnedChats: list });
+    return { ok: true as const };
+  });
+}
 
 const EMOJI_PATTERN = /^\p{Extended_Pictographic}(‍?\p{Extended_Pictographic}|️|\p{Emoji_Modifier})*$/u;
 
-export const setFolders = transaction(async function setFolders(
+export async function setFolders(
   userId: string,
   raw: unknown,
 ): Promise<{ ok: true; folders: FolderView[] } | { ok: false; reason: string }> {
   if (!Array.isArray(raw)) return { ok: false, reason: "Некорректный список папок" };
   if (raw.length > MAX_FOLDERS) return { ok: false, reason: `Не больше ${MAX_FOLDERS} папок` };
 
-  const db = await loadDb();
-  const mine = new Set(db.chats.filter((c) => c.members.includes(userId)).map((c) => c.id));
+  const mine = myChatIds(userId);
   const folders: ChatFolder[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
@@ -436,11 +528,11 @@ export const setFolders = transaction(async function setFolders(
     folders.push({ id: folderId, name: title, emoji: icon, chatIds: ids.slice(0, MAX_FOLDER_CHATS) });
   }
 
-  upsertPrefs(db, { ...prefsOf(db, userId), folders });
-  await saveDb(db);
+  write(() => upsertPrefs({ ...prefsOf(userId), folders }));
   return { ok: true, folders };
-});
+}
 
 export async function getFolders(userId: string): Promise<FolderView[]> {
-  return foldersFor(await loadDb(), userId);
+  return foldersFor(userId);
 }
+
