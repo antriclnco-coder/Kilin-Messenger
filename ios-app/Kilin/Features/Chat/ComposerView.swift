@@ -337,6 +337,7 @@ struct ComposerView: View {
 
         // UITextView, а не TextField: «Формат» в меню выделения (ComposerTextView).
         ComposerTextView(text: $store.draft, isFocused: $focused, placeholder: placeholder, tint: accent)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .topLeading) {
                 if store.draft.isEmpty {
                     Text(placeholder)
@@ -349,6 +350,9 @@ struct ComposerView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
             .frame(minHeight: 44)
+            // Касание в любом месте капсулы (и в отступах вокруг текста) — курсор в поле.
+            .contentShape(.rect(cornerRadius: 22))
+            .onTapGesture { if !focused { focused = true } }
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
             .glassEffectID("field", in: glass)
     }
