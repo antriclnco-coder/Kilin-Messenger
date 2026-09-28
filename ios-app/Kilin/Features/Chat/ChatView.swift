@@ -249,6 +249,10 @@ struct ChatView: View {
                                 .padding(.bottom, 8)
                                 .transition(strangerTransition)
                         }
+                        // Подсказки новичкам — когда в чате уже есть сообщения.
+                        if !showsStrangerNotice, !store.messages.isEmpty {
+                            ChatTipsBanner()
+                        }
                         ComposerView(store: store, isGroup: isGroup)
                     }
                 }
@@ -480,7 +484,7 @@ struct ChatView: View {
                 }
                 .foregroundStyle(.green)
             } else {
-                Text(Formatters.presence(online: false, lastSeenAt: chat.lastSeenAt))
+                Text(Formatters.presence(online: false, lastSeenAt: chat.lastSeenAt, hidden: chat.lastSeenHidden))
             }
         }
     }

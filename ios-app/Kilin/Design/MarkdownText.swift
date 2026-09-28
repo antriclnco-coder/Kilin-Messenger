@@ -4,19 +4,34 @@ import UIKit
 /// Текст сообщения в Markdown (GFM + переносы строк, как на сервере):
 /// заголовки, списки и чек-листы, цитаты, блоки кода с кнопкой «Копировать»,
 /// таблицы (прокручиваются вбок), разделители; внутри — жирный, курсив,
-/// зачёркнутый, `код`, ссылки. Разбор блоков — `MarkdownParser`.
+/// зачёркнутый, `код`, ссылки, ||спойлер|| (скрыт, пока не нажмёшь).
+/// Разбор блоков — `MarkdownParser`.
 struct MarkdownText: View {
     var text: String
     var foreground: Color
     /// Цвет ссылок; совпадает с цветом текста — ссылки подчёркиваются.
     var linkTint: Color = .accentColor
 
+    /// Спойлеры сообщения открыты (нажали на любой из них).
+    @State private var spoilersRevealed = false
+
     var body: some View {
         MarkdownBlocksView(
             blocks: MarkdownParser.parse(text),
-            style: MarkdownStyle(foreground: foreground, linkTint: linkTint, underlineLinks: linkTint == foreground),
+            style: MarkdownStyle(
+                foreground: foreground,
+                linkTint: linkTint,
+                underlineLinks: linkTint == foreground,
+                revealSpoilers: spoilersRevealed
+            ),
             depth: 0
         )
+        // Спойлер — ссылка со своей схемой: нажатие открывает его, а не браузер.
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == MarkdownInline.spoilerScheme else { return .systemAction }
+            withAnimation(.easeOut(duration: 0.2)) { spoilersRevealed = true }
+            return .handled
+        })
         // Без `.textSelection`: в пузыре долгое нажатие открывает меню
         // сообщения, а выделение текста перехватывало его через раз.
         // Скопировать текст — пункт «Копировать» в меню.
@@ -29,6 +44,7 @@ struct MarkdownText: View {
     static func attributed(_ text: String, underlineLinks: Bool = false, codeBackground: Color? = nil) -> AttributedString {
         MarkdownInline.attributed(text, underlineLinks: underlineLinks, codeBackground: codeBackground)
     }
+
 
     static func plain(_ text: String) -> String {
         MarkdownInline.plain(text)
@@ -57,7 +73,17 @@ enum MarkdownInline {
         return cache
     }()
 
-    static func attributed(_ text: String, underlineLinks: Bool = false, codeBackground: Color? = nil) -> AttributedString {
+    /// Схема ссылок, которыми помечены спойлеры `||текст||`.
+    static let spoilerScheme = "kilin-spoiler"
+    /// Чем закрыт спойлер, пока его не открыли.
+    static let spoilerMask: Character = "░"
+
+    static func attributed(
+        _ text: String,
+        underlineLinks: Bool = false,
+        codeBackground: Color? = nil,
+        revealSpoilers: Bool = false
+    ) -> AttributedString {
         var result: AttributedString
         if let hit = cache.object(forKey: text as NSString) {
             result = hit.value
@@ -65,7 +91,7 @@ enum MarkdownInline {
             result = parsed(text)
             cache.setObject(Box(result), forKey: text as NSString)
         }
-        return decorated(result, underlineLinks: underlineLinks, codeBackground: codeBackground)
+        return decorated(result, underlineLinks: underlineLinks, codeBackground: codeBackground, revealSpoilers: revealSpoilers)
     }
 
     private static func parsed(_ text: String) -> AttributedString {
@@ -90,14 +116,53 @@ enum MarkdownInline {
                 }
             }
         }
+        markSpoilers(&result)
         return result
     }
 
-    private static func decorated(_ source: AttributedString, underlineLinks: Bool, codeBackground: Color?) -> AttributedString {
+    private static let spoilerPattern = try? NSRegularExpression(pattern: #"\|\|(?=\S)([^\n]+?)\|\|"#)
+
+    /// `||текст||` → текст со ссылкой `kilin-spoiler://<n>`, без черточек.
+    /// Внутри `кода` черточки остаются как есть.
+    private static func markSpoilers(_ result: inout AttributedString) {
+        let plain = String(result.characters)
+        guard plain.contains("||"), let pattern = spoilerPattern else { return }
+        let matches = pattern.matches(in: plain, range: NSRange(plain.startIndex..., in: plain))
+        // С конца: правка хвоста не сдвигает начала ещё не обработанных.
+        for (number, match) in matches.enumerated().reversed() {
+            guard let whole = Range(match.range, in: plain),
+                  let inner = Range(match.range(at: 1), in: plain),
+                  let url = URL(string: "\(spoilerScheme)://\(number)")
+            else { continue }
+            let start = plain.distance(from: plain.startIndex, to: whole.lowerBound)
+            let innerLength = plain.distance(from: inner.lowerBound, to: inner.upperBound)
+            let chars = result.characters
+            let open = chars.index(result.startIndex, offsetBy: start)
+            let innerStart = chars.index(open, offsetBy: 2)
+            let innerEnd = chars.index(innerStart, offsetBy: innerLength)
+            let close = chars.index(innerEnd, offsetBy: 2)
+            if result[innerStart..<innerEnd].runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) {
+                continue
+            }
+            result[innerStart..<innerEnd].link = url
+            result.removeSubrange(innerEnd..<close)
+            result.removeSubrange(open..<result.characters.index(open, offsetBy: 2))
+        }
+    }
+
+    private static func decorated(
+        _ source: AttributedString,
+        underlineLinks: Bool,
+        codeBackground: Color?,
+        revealSpoilers: Bool
+    ) -> AttributedString {
         var result = source
+        hideSpoilers(&result, reveal: revealSpoilers)
         // Сначала диапазоны, потом правка: не меняем строку, пока идём по ней.
         if underlineLinks {
-            let linkRanges = result.runs.filter { $0.link != nil }.map(\.range)
+            let linkRanges = result.runs
+                .filter { $0.link != nil && $0.link?.scheme != spoilerScheme }
+                .map(\.range)
             for range in linkRanges {
                 result[range].underlineStyle = Text.LineStyle.single
             }
@@ -111,6 +176,32 @@ enum MarkdownInline {
             }
         }
         return result
+    }
+
+    /// Закрытый спойлер — полоса `░` той же длины (до 40), нажатие откроет;
+    /// открытый — обычный текст на лёгкой подложке, уже не ссылка.
+    private static func hideSpoilers(_ result: inout AttributedString, reveal: Bool) {
+        let chars = result.characters
+        let spans: [(start: Int, length: Int, url: URL)] = result.runs.compactMap { run in
+            guard let url = run.link, url.scheme == spoilerScheme else { return nil }
+            return (
+                chars.distance(from: result.startIndex, to: run.range.lowerBound),
+                chars.distance(from: run.range.lowerBound, to: run.range.upperBound),
+                url
+            )
+        }
+        for span in spans.reversed() {
+            let lower = result.characters.index(result.startIndex, offsetBy: span.start)
+            let upper = result.characters.index(lower, offsetBy: span.length)
+            if reveal {
+                result[lower..<upper].link = nil
+                result[lower..<upper].backgroundColor = Color.gray.opacity(0.18)
+            } else {
+                var mask = AttributedString(String(repeating: spoilerMask, count: min(span.length, 40)))
+                mask.link = span.url
+                result.replaceSubrange(lower..<upper, with: mask)
+            }
+        }
     }
 
     /// Текст без разметки в одну строку — для превью в списке чатов и цитат.
@@ -150,9 +241,15 @@ struct MarkdownStyle {
     var foreground: Color
     var linkTint: Color
     var underlineLinks: Bool
+    var revealSpoilers = false
 
     func inline(_ text: String) -> AttributedString {
-        MarkdownInline.attributed(text, underlineLinks: underlineLinks, codeBackground: foreground.opacity(0.12))
+        MarkdownInline.attributed(
+            text,
+            underlineLinks: underlineLinks,
+            codeBackground: foreground.opacity(0.12),
+            revealSpoilers: revealSpoilers
+        )
     }
 }
 

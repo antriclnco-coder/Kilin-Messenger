@@ -101,7 +101,7 @@ struct ProfileView: View {
             }
 
             if let profile, !isAssistant {
-                Text(Formatters.presence(online: profile.online, lastSeenAt: profile.lastSeenAt))
+                Text(Formatters.presence(online: profile.online, lastSeenAt: profile.lastSeenAt, hidden: profile.lastSeenHidden))
                     .font(.subheadline)
                     .foregroundStyle(profile.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             } else if isAssistant {

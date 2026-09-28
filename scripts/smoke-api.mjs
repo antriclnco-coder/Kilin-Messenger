@@ -419,6 +419,35 @@ async function main() {
   check("заблокированный не добавит в группу", blockedAdd.status === 400, `статус ${blockedAdd.status}`);
   await call("DELETE", "/api/block", { token: dana.token, body: { username: alice.username } });
 
+  console.log("\nПриватность: «был(а) в сети», звонки, самоудаление");
+  const badSeen = await call("POST", "/api/profile", { token: dana.token, body: { privacy: { lastSeen: "друзья" } } });
+  const badTtl = await call("POST", "/api/profile", { token: dana.token, body: { privacy: { accountTtlMonths: 2 } } });
+  check("неверные настройки приватности — 400", badSeen.status === 400 && badTtl.status === 400);
+  const setPrivacy = await call("POST", "/api/profile", {
+    token: dana.token,
+    body: { privacy: { lastSeen: "nobody", calls: "nobody", accountTtlMonths: 6 } },
+  });
+  const danaOwn = (await call("GET", "/api/profile", { token: dana.token })).json?.profile;
+  check(
+    "настройки приватности сохраняются",
+    setPrivacy.status === 200 && danaOwn?.privacy?.lastSeen === "nobody" && danaOwn.privacy.calls === "nobody" && danaOwn.privacy.accountTtlMonths === 6,
+    JSON.stringify(danaOwn?.privacy),
+  );
+  const danaSeen = (await call("GET", `/api/profile/${segment(dana.username)}`, { token: alice.token })).json?.profile;
+  check("скрытое время: чужой видит «недавно»", danaSeen?.lastSeenHidden === true && danaSeen.lastSeenAt === null && danaSeen.online === false);
+  const danaSelf = (await call("GET", `/api/profile/${segment(dana.username)}`, { token: dana.token })).json?.profile;
+  check("своё время видно себе", danaSelf?.lastSeenHidden === false && typeof danaSelf.lastSeenAt === "number");
+  const danaDm = (await call("POST", "/api/chats", { token: alice.token, body: { username: dana.username } })).json?.chatId ?? "";
+  const noCall = await call("POST", "/api/calls", { token: alice.token, body: { action: "start", chatId: danaDm, sdp: offer } });
+  check("«звонить: никто» — звонок не проходит", noCall.status === 409, `статус ${noCall.status}`);
+  await call("POST", "/api/profile", { token: dana.token, body: { privacy: { lastSeen: "contacts", calls: "contacts" } } });
+  await call("POST", "/api/contacts", { token: dana.token, body: { username: alice.username } });
+  const seenAsContact = (await call("GET", `/api/profile/${segment(dana.username)}`, { token: alice.token })).json?.profile;
+  check("«только контакты»: контакт видит время", seenAsContact?.lastSeenHidden === false && typeof seenAsContact.lastSeenAt === "number");
+  const contactCall = await call("POST", "/api/calls", { token: alice.token, body: { action: "start", chatId: danaDm, sdp: offer } });
+  check("«только контакты»: контакт дозвонится", contactCall.status === 200, `статус ${contactCall.status}`);
+  await call("POST", "/api/calls", { token: alice.token, body: { action: "cancel", chatId: danaDm } });
+
   const linkByMember = await call("POST", g2Path, { token: bob.token, body: { action: "inviteLink" } });
   const link = await call("POST", g2Path, { token: alice.token, body: { action: "inviteLink" } });
   const code = link.json?.code ?? "";

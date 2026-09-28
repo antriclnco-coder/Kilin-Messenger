@@ -71,9 +71,10 @@ enum Formatters {
         "в Kilin с " + dayMonthYear.string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 
-    /// «в сети» / «был(а) 5 мин назад».
-    static func presence(online: Bool, lastSeenAt: Double?) -> String {
+    /// «в сети» / «был(а) 5 мин назад»; скрыл время — «был(а) недавно».
+    static func presence(online: Bool, lastSeenAt: Double?, hidden: Bool = false) -> String {
         if online { return "в сети" }
+        if hidden { return "был(а) недавно" }
         guard let lastSeenAt, lastSeenAt > 0 else { return "не в сети" }
         let date = Date(timeIntervalSince1970: lastSeenAt / 1000)
         let minutes = Int(Date.now.timeIntervalSince(date) / 60)

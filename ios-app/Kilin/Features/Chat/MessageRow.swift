@@ -108,6 +108,7 @@ struct MessageRow: View, Equatable {
                     .onTapGesture(count: 2) {
                         guard !message.isPending else { return }
                         heartBurst += 1
+                        ChatTips.doubleTapUsed()
                         actions.react("❤️", message)
                     }
                     .sensoryFeedback(.impact(weight: .light), trigger: heartBurst)
@@ -596,14 +597,20 @@ struct MessageRow: View, Equatable {
             }
             Divider()
             if !isNotice {
-                Button("Ответить", systemImage: "arrowshape.turn.up.left") { actions.reply(message) }
+                Button("Ответить", systemImage: "arrowshape.turn.up.left") {
+                    ChatTips.messageMenuUsed()
+                    actions.reply(message)
+                }
             }
             if !message.text.isEmpty {
                 Button("Копировать", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = message.text
                 }
             }
-            Button("Переслать", systemImage: "arrowshape.turn.up.right") { actions.forward(message) }
+            Button("Переслать", systemImage: "arrowshape.turn.up.right") {
+                ChatTips.messageMenuUsed()
+                actions.forward(message)
+            }
             Button(isPinned ? "Открепить" : "Закрепить", systemImage: isPinned ? "pin.slash" : "pin") {
                 actions.pin(message, !isPinned)
             }
@@ -638,6 +645,7 @@ struct MessageRow: View, Equatable {
     /// Сразу пузырь менял размер прямо под улетающим превью: оно промахивалось
     /// мимо пузыря и с рывком «доезжало» до него.
     private func reactAfterMenu(_ emoji: String) {
+        ChatTips.messageMenuUsed()
         let message = message, react = actions.react
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(Self.menuDismissDelay))
@@ -660,7 +668,10 @@ struct MessageRow: View, Equatable {
     }
 
     private func swipeEnded(_ translation: CGFloat) {
-        if replyTriggered { actions.reply(message) }
+        if replyTriggered {
+            ChatTips.swipeReplyUsed()
+            actions.reply(message)
+        }
         replyTriggered = false
         withAnimation(.snappy) { dragOffset = 0 }
     }

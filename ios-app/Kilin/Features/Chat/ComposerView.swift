@@ -207,6 +207,13 @@ struct ComposerView: View {
         .task(id: isGroup) {
             if isGroup { await store.loadMembersIfNeeded() }
         }
+        // «Формат» в меню выделения: поле становится первым ответчиком
+        // чуть позже, чем меняется фокус, — подключаем с паузой.
+        .task(id: focused) {
+            guard focused else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            ComposerFormatMenu.attachToFocusedField()
+        }
         .onChange(of: store.editing?.id) { _, id in
             if id != nil, !showAttachments { focused = true }
         }

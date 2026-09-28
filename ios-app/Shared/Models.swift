@@ -91,6 +91,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var fullName: String?
     var online: Bool
     var lastSeenAt: Double?
+    /// Собеседник скрыл время захода — «был(а) недавно». Старый сервер не присылает.
+    var lastSeenHidden: Bool
     var avatar: String?
     var emoji: String?
     var color: String?
@@ -117,6 +119,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         fullName = try c.decodeIfPresent(String.self, forKey: .fullName)
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
         lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
+        lastSeenHidden = try c.decodeIfPresent(Bool.self, forKey: .lastSeenHidden) ?? false
         avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
         emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
         color = try c.decodeIfPresent(String.self, forKey: .color)
@@ -359,6 +362,29 @@ enum GroupInvitePolicy: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Для кого действует настройка приватности — те же варианты, что у групп.
+typealias PrivacyAudience = GroupInvitePolicy
+
+/// Приватность (`privacy` в профиле): кто видит время захода, кто может
+/// звонить, через сколько месяцев без входа удалить аккаунт (0 — никогда).
+struct PrivacySettings: Codable, Hashable {
+    var lastSeen: PrivacyAudience = .everyone
+    var calls: PrivacyAudience = .everyone
+    var accountTtlMonths: Int = 0
+
+    /// Варианты срока самоудаления, как принимает сервер.
+    static let ttlOptions = [1, 3, 6, 12, 0]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastSeen = (try? c.decodeIfPresent(PrivacyAudience.self, forKey: .lastSeen)) ?? .everyone
+        calls = (try? c.decodeIfPresent(PrivacyAudience.self, forKey: .calls)) ?? .everyone
+        accountTtlMonths = (try? c.decodeIfPresent(Int.self, forKey: .accountTtlMonths)) ?? 0
+    }
+}
+
 struct MyProfile: Codable, Hashable {
     var username: String?
     var firstName: String
@@ -374,6 +400,8 @@ struct MyProfile: Codable, Hashable {
     var gradient: Int?
     /// Кто может добавлять в группы. Старый сервер не присылает — «все».
     var groupInvites: GroupInvitePolicy
+    /// Приватность. Старый сервер не присылает — `nil`, раздел не показываем.
+    var privacy: PrivacySettings?
 
     var style: AvatarStyle {
         get { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
@@ -399,6 +427,7 @@ struct MyProfile: Codable, Hashable {
         color = try c.decodeIfPresent(String.self, forKey: .color)
         gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
         groupInvites = (try? c.decodeIfPresent(GroupInvitePolicy.self, forKey: .groupInvites)) ?? .everyone
+        privacy = try? c.decodeIfPresent(PrivacySettings.self, forKey: .privacy)
     }
 
     var fullName: String? { PersonName.full(firstName, lastName) }
@@ -419,6 +448,8 @@ struct PublicProfile: Codable, Hashable {
     var memberSince: Double?
     var online: Bool
     var lastSeenAt: Double?
+    /// Человек скрыл время захода — «был(а) недавно».
+    var lastSeenHidden: Bool
     /// Вы добавили этого человека в контакты.
     var isContact: Bool
 
@@ -435,6 +466,7 @@ struct PublicProfile: Codable, Hashable {
         memberSince = try c.decodeIfPresent(Double.self, forKey: .memberSince)
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
         lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
+        lastSeenHidden = try c.decodeIfPresent(Bool.self, forKey: .lastSeenHidden) ?? false
         isContact = try c.decodeIfPresent(Bool.self, forKey: .isContact) ?? false
     }
 
@@ -454,6 +486,8 @@ struct Contact: Codable, Identifiable, Hashable {
     var gradient: Int?
     var online: Bool
     var lastSeenAt: Double?
+    /// Скрыл время захода. Опционально: старый сервер не присылает.
+    var lastSeenHidden: Bool?
 
     var id: String { username }
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }

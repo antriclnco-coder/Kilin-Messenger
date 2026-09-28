@@ -19,6 +19,7 @@ import {
 } from "@/lib/call-store";
 import { pushToUser } from "@/lib/push";
 import { isBlockedBetween } from "@/lib/moderation";
+import { canCall } from "@/lib/privacy";
 import { companionOf, usernameOf } from "@/lib/rows";
 
 const MAX_SDP_LENGTH = 100_000;
@@ -142,6 +143,9 @@ export async function POST(request: Request) {
       const other = companionOf(chatId, user.id);
       if (other && isBlockedBetween(user.id, other)) {
         return Response.json({ error: "Звонок недоступен" }, { status: 409 });
+      }
+      if (other && !canCall(user.id, other)) {
+        return Response.json({ error: "Этот человек ограничил, кто может ему звонить" }, { status: 409 });
       }
       const result = await startCall(chatId, user.id, offer);
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });

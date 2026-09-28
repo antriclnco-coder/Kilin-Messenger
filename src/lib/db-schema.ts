@@ -186,6 +186,15 @@ const MIGRATIONS: string[] = [
     created_at INTEGER NOT NULL
   );
   `,
+
+  // 3 — приватность: кто видит «был(а) в сети» и кто может звонить
+  // (everyone | contacts | nobody), самоудаление после N месяцев без
+  // входа (0 — никогда).
+  `
+  ALTER TABLE users ADD COLUMN last_seen_privacy TEXT NOT NULL DEFAULT 'everyone';
+  ALTER TABLE users ADD COLUMN calls_privacy TEXT NOT NULL DEFAULT 'everyone';
+  ALTER TABLE users ADD COLUMN account_ttl_months INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

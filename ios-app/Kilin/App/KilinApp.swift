@@ -7,6 +7,10 @@ struct KilinApp: App {
 
     private let app = AppModel.shared
 
+    init() {
+        ChatTips.configure()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

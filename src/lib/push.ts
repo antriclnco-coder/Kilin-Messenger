@@ -109,7 +109,13 @@ async function pushToApns(userId: string, payload: PushPayload): Promise<void> {
   if (dead.length > 0) removeApnsTokens(dead);
 }
 
+// Спойлер ||текст|| в уведомлении не раскрываем (в приложении он
+// открывается нажатием) — как в превью списка чатов.
+export function hideSpoilers(text: string): string {
+  return text.replace(/\|\|(?=\S)([^\n]+?)\|\|/g, (_, inner: string) => "░".repeat(Math.min([...inner].length, 40)));
+}
+
 // Отправка на все iOS-устройства пользователя; протухшие токены удаляем.
 export async function pushToUser(userId: string, payload: PushPayload): Promise<void> {
-  await pushToApns(userId, payload).catch(() => undefined);
+  await pushToApns(userId, { ...payload, body: hideSpoilers(payload.body) }).catch(() => undefined);
 }

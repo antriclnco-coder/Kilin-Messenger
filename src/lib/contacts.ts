@@ -1,5 +1,5 @@
 import { stmt, write, type User } from "./db";
-import { isOnline } from "./chat-store";
+import { presenceFor } from "./privacy";
 import { fullName, normalizePhone } from "./phone";
 import { normalizeUsername, userByPhone, userByUsername, usersByIds } from "./rows";
 import { SUPPORT_USER_ID } from "./support";
@@ -24,6 +24,7 @@ export type ContactView = {
   gradient: number | null;
   online: boolean;
   lastSeenAt: number | null;
+  lastSeenHidden: boolean; // человек скрыл время — «был(а) недавно»
 };
 
 const MAX_CONTACTS = 1000;
@@ -54,8 +55,7 @@ function contactView(viewerId: string, user: User & { username: string }): Conta
     emoji: user.emoji,
     color: user.color,
     gradient: user.gradient,
-    online: user.id === SUPPORT_USER_ID || isOnline(user.lastSeenAt),
-    lastSeenAt: user.lastSeenAt || null,
+    ...presenceFor(viewerId, user),
   };
 }
 
@@ -135,6 +135,7 @@ export type PublicProfile = {
   memberSince: number;
   online: boolean;
   lastSeenAt: number | null;
+  lastSeenHidden: boolean; // человек скрыл время — «был(а) недавно»
   isContact: boolean; // я добавил этого человека в контакты
 };
 
@@ -160,8 +161,7 @@ export async function publicProfile(
       color: user.color,
       gradient: user.gradient,
       memberSince: user.createdAt,
-      online: user.id === SUPPORT_USER_ID || isOnline(user.lastSeenAt),
-      lastSeenAt: user.lastSeenAt || null,
+      ...presenceFor(viewerId, user),
       isContact: isContact(viewerId, user.id),
     },
   };

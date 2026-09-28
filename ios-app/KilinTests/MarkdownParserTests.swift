@@ -84,4 +84,23 @@ struct MarkdownParserTests {
         let plain = MarkdownInline.plain("## Итог\n**Жирный** и `код`\n- пункт")
         #expect(plain == "Итог Жирный и код • пункт")
     }
+
+    @Test func spoilerIsHiddenUntilRevealed() {
+        #expect(MarkdownInline.plain("Ответ: ||42|| и всё") == "Ответ: ░░ и всё")
+        let revealed = MarkdownInline.attributed("Ответ: ||42||", revealSpoilers: true)
+        #expect(String(revealed.characters) == "Ответ: 42")
+        #expect(revealed.runs.allSatisfy { $0.link == nil })
+    }
+
+    @Test func spoilerMarksStayInCodeAndEmptyPairs() {
+        #expect(MarkdownInline.plain("`a||b||c`") == "a||b||c")
+        #expect(MarkdownInline.plain("или || или") == "или || или")
+    }
+
+    @Test func formatMenuWrapsAndUnwraps() {
+        #expect(ComposerFormatMenu.wrapped("слово", marker: "**") == "**слово**")
+        #expect(ComposerFormatMenu.wrapped(" слово ", marker: "||") == " ||слово|| ")
+        #expect(ComposerFormatMenu.wrapped("**слово**", marker: "**") == "слово")
+        #expect(ComposerFormatMenu.wrapped("   ", marker: "_") == "   ")
+    }
 }

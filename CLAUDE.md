@@ -35,10 +35,11 @@ iOS-клиента из `ios-app/` (свои правила — `ios-app/CLAUDE.
 | `src/lib/web-tools.ts` | «браузер» Kilin без ключей: поиск (DuckDuckGo → Bing → Mojeek → Википедия) и чтение страниц; внутренние адреса закрыты (свой DNS-lookup), `KILIN_AI_WEB=0` — выключить |
 | `src/lib/group-extras.ts` | группы: кто может добавлять (`groupInvites`, блокировка), ссылки-приглашения (`/join/<код>`), «кто прочитал», упоминания `@логин`, поиск по всем чатам |
 | `src/lib/system-notices.ts` | «Системные уведомления» (`sys:<userId>`): вход в аккаунт, завершённые сеансы; только чтение |
+| `src/lib/privacy.ts` | приватность: кто видит «в сети» (`presenceFor` — через него отдавать `online`/`lastSeenAt` чужих), кто может звонить (`canCall`), самоудаление неактивных (`inactiveAccounts`, раз в час из `instrumentation.ts`) |
 | `src/lib/moderation.ts` | блокировки (`blockReason`) и жалобы — проверять для всего, что доставляется в личку |
 | `src/lib/call-store.ts`, `turn.ts` | звонки (только личный чат двух людей) и TURN |
 | `src/lib/push.ts`, `apns.ts` | токены устройств и отправка APNs |
-| `src/instrumentation.ts` | фоновая доставка отложенных |
+| `src/instrumentation.ts` | фоновая доставка отложенных, самоудаление неактивных аккаунтов |
 | `scripts/smoke-api.mjs` | живой смоук-тест API (только localhost) |
 
 Контракт API для приложения — `docs/api.md`: меняется маршрут → меняется

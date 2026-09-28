@@ -135,23 +135,9 @@ struct SettingsView: View {
             .foregroundStyle(.primary)
 
             NavigationLink {
-                BlockedUsersView()
+                PrivacyView()
             } label: {
-                LabeledContent {
-                    if !app.blocked.isEmpty { Text("\(app.blocked.count)") }
-                } label: {
-                    SettingsLabel(title: "Заблокированные", icon: "lock")
-                }
-            }
-
-            NavigationLink {
-                GroupInvitesView()
-            } label: {
-                LabeledContent {
-                    Text((app.me?.groupInvites ?? .everyone).title)
-                } label: {
-                    SettingsLabel(title: "Приглашения в группы", icon: "profile")
-                }
+                SettingsLabel(title: "Конфиденциальность", icon: "lock")
             }
 
             NavigationLink {
@@ -345,6 +331,210 @@ struct GroupInvitesView: View {
                 try await app.api.setGroupInvites(policy)
             } catch {
                 app.me?.groupInvites = previous
+                app.notice = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Выбор «Все / Мои контакты / Никто» для одной настройки приватности.
+/// Сохраняет сразу; при ошибке возвращает прежнее значение.
+struct AudiencePickerView: View {
+    let title: String
+    let header: String
+    let footer: String
+    let current: PrivacyAudience
+    let save: (PrivacyAudience) async throws -> Void
+    let apply: (PrivacyAudience) -> Void
+
+    @Environment(AppModel.self) private var app
+    @State private var saving = false
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(PrivacyAudience.allCases) { audience in
+                    Button {
+                        select(audience)
+                    } label: {
+                        HStack {
+                            Text(audience.title).foregroundStyle(.primary)
+                            Spacer()
+                            if audience == current {
+                                Image(systemName: "checkmark")
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .disabled(saving)
+                    .accessibilityAddTraits(audience == current ? .isSelected : [])
+                }
+            } header: {
+                Text(header)
+            } footer: {
+                Text(footer)
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.selection, trigger: current)
+    }
+
+    private func select(_ audience: PrivacyAudience) {
+        guard audience != current, !saving else { return }
+        let previous = current
+        apply(audience)
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await save(audience)
+            } catch {
+                apply(previous)
+                app.notice = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Конфиденциальность: время захода, звонки, приглашения в группы,
+/// заблокированные и самоудаление аккаунта.
+struct PrivacyView: View {
+    @Environment(AppModel.self) private var app
+
+    private var privacy: PrivacySettings { app.me?.privacy ?? PrivacySettings() }
+    /// Старый сервер настроек не знает — показываем только то, что он умеет.
+    private var supported: Bool { app.me?.privacy != nil }
+
+    var body: some View {
+        List {
+            Section {
+                if supported {
+                    NavigationLink {
+                        AudiencePickerView(
+                            title: "Время захода",
+                            header: "Кто видит, когда я был(а) в сети",
+                            footer: "Остальные увидят «был(а) недавно» вместо точного времени и не увидят «в сети».",
+                            current: privacy.lastSeen,
+                            save: { try await app.api.setPrivacy(lastSeen: $0) },
+                            apply: { app.me?.privacy?.lastSeen = $0 }
+                        )
+                    } label: {
+                        LabeledContent("Время захода", value: privacy.lastSeen.title)
+                    }
+                    NavigationLink {
+                        AudiencePickerView(
+                            title: "Звонки",
+                            header: "Кто может мне звонить",
+                            footer: "Остальные при звонке увидят, что вы ограничили звонки. Писать вам они по-прежнему смогут.",
+                            current: privacy.calls,
+                            save: { try await app.api.setPrivacy(calls: $0) },
+                            apply: { app.me?.privacy?.calls = $0 }
+                        )
+                    } label: {
+                        LabeledContent("Звонки", value: privacy.calls.title)
+                    }
+                }
+                NavigationLink {
+                    GroupInvitesView()
+                } label: {
+                    LabeledContent("Приглашения в группы", value: (app.me?.groupInvites ?? .everyone).title)
+                }
+            } header: {
+                Text("Кто может")
+            } footer: {
+                Text("«Мои контакты» — люди, которых вы сами добавили в контакты.")
+            }
+
+            Section {
+                NavigationLink {
+                    BlockedUsersView()
+                } label: {
+                    LabeledContent("Заблокированные") {
+                        if !app.blocked.isEmpty { Text("\(app.blocked.count)") }
+                    }
+                }
+            }
+
+            if supported {
+                Section {
+                    NavigationLink {
+                        AccountTTLView()
+                    } label: {
+                        LabeledContent("Если меня нет", value: AccountTTLView.title(privacy.accountTtlMonths))
+                    }
+                } header: {
+                    Text("Удаление аккаунта")
+                } footer: {
+                    Text("Если вы не заходите в Kilin дольше этого срока, аккаунт со всеми личными чатами удалится сам.")
+                }
+            }
+        }
+        .navigationTitle("Конфиденциальность")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Самоудаление аккаунта после N месяцев без входа.
+struct AccountTTLView: View {
+    @Environment(AppModel.self) private var app
+    @State private var saving = false
+
+    private var current: Int { app.me?.privacy?.accountTtlMonths ?? 0 }
+
+    static func title(_ months: Int) -> String {
+        switch months {
+        case 0: "Никогда"
+        case 12: "Через год"
+        default: "Через \(months) \(Formatters.plural(months, "месяц", "месяца", "месяцев"))"
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(PrivacySettings.ttlOptions, id: \.self) { months in
+                    Button {
+                        select(months)
+                    } label: {
+                        HStack {
+                            Text(Self.title(months)).foregroundStyle(.primary)
+                            Spacer()
+                            if months == current {
+                                Image(systemName: "checkmark")
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .disabled(saving)
+                    .accessibilityAddTraits(months == current ? .isSelected : [])
+                }
+            } header: {
+                Text("Удалить аккаунт, если меня нет")
+            } footer: {
+                Text("Срок считается от последнего входа в приложение. Группы останутся у других участников, ваши сообщения в них удалятся.")
+            }
+        }
+        .navigationTitle("Удаление аккаунта")
+        .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.selection, trigger: current)
+    }
+
+    private func select(_ months: Int) {
+        guard months != current, !saving else { return }
+        let previous = current
+        app.me?.privacy?.accountTtlMonths = months
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await app.api.setPrivacy(accountTtlMonths: months)
+            } catch {
+                app.me?.privacy?.accountTtlMonths = previous
                 app.notice = error.localizedDescription
             }
         }

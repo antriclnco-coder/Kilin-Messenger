@@ -445,7 +445,13 @@ export async function deleteAccount(
   if (!(await verifyUser(user.email, password))) {
     return { ok: false, reason: "Неверный пароль" };
   }
+  removeAccount(userId);
+  return { ok: true };
+}
 
+// Удаление аккаунта без проверки пароля: для deleteAccount и для
+// самоудаления неактивных (privacy.ts, фоновая задача в instrumentation.ts).
+export function removeAccount(userId: string): void {
   write(() => {
     const chats = stmt(
       "SELECT c.id, c.kind FROM chats c JOIN chat_members m ON m.chat_id = c.id WHERE m.user_id = ?",
@@ -481,7 +487,6 @@ export async function deleteAccount(
     stmt("DELETE FROM users WHERE id = ?").run(userId);
     dropOrphanMedia(media);
   });
-  return { ok: true };
 }
 
 // Свободен ли логин. Свой собственный — свободен: старый аккаунт

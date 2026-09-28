@@ -38,15 +38,31 @@
 | `DELETE /api/auth/sessions/:id` | — | `{ok}`; свой — всегда (это выход), чужой — 403, если текущему меньше суток; 404. Push-токены сеанса удаляются |
 | `GET /api/auth/username/available?u=` | — | `{available, reason: string \| null}` |
 | `POST /api/auth/username` | `{username, firstName, lastName?, phone?}`: логин `^[a-z0-9_]{3,20}$` (заняты admin, support, moderator, kilin), имя ≤ 40, номер RU/UA/BY, уникален | `{ok, username}` |
-| `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient, groupInvites}}` |
-| `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤ 280), avatar, emoji, color, gradient, groupInvites}`; `null` — сбросить | `{ok}` |
+| `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient, groupInvites, privacy: {lastSeen, calls, accountTtlMonths}}}` |
+| `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤ 280), avatar, emoji, color, gradient, groupInvites, privacy}`; `null` — сбросить; в `privacy` — любые из `{lastSeen, calls, accountTtlMonths}`, неизвестное значение — 400 | `{ok}` |
 | `DELETE /api/profile` | `{password}` | `{ok}` — аккаунт удалён (App Store 5.1.1(v)); 5 попыток за 15 мин |
-| `GET /api/profile/:username` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, isContact}}`; `phone` — только если владелец добавил вас в контакты |
+| `GET /api/profile/:username` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, lastSeenHidden, isContact}}`; `phone` — только если владелец добавил вас в контакты |
 | `GET /api/users/search?q=` | ≥ 2 символа; логин, имя, фамилия | `{users: [{username, fullName, avatar, emoji, color, gradient, online}]}` (до 8; 120 запросов в минуту) |
 
 `groupInvites` — кто может добавлять в группы: `everyone` (по умолчанию),
 `contacts` (только те, кого человек сам добавил в контакты), `nobody`.
 Пригласить по ссылке можно всегда.
+
+`privacy` — приватность (`src/lib/privacy.ts`), «контакты» понимаются так же:
+- `lastSeen` — кто видит «в сети» и время захода: `everyone` (по
+  умолчанию) / `contacts` / `nobody`. Кому не разрешено, получает
+  `online: false, lastSeenAt: null, lastSeenHidden: true` (приложение пишет
+  «был(а) недавно») — в списке чатов, контактах, профиле, поиске людей и
+  участниках группы. Себе и про Kilin видно всегда.
+- `calls` — кто может звонить: `everyone` / `contacts` / `nobody`.
+  Нельзя — `POST /api/calls {action: "start"}` отвечает 409 с текстом.
+- `accountTtlMonths` — удалить аккаунт после стольких месяцев (по 30 дней)
+  без входа: `0` (никогда, по умолчанию), `1`, `3`, `6`, `12`. Сервер
+  проверяет раз в час (`src/instrumentation.ts`); удаление — как
+  `DELETE /api/profile`, только без пароля.
+
+Старые сборки приложения `privacy` и `lastSeenHidden` не читают: они видят
+«не в сети» без времени.
 
 Аватар — data-URL картинки (`data:image/...`, строка ≤ 300 000, SVG не
 принимается). Цвет — из `AVATAR_COLORS`, градиент — индекс 0–5, эмодзи —
@@ -56,7 +72,7 @@
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `GET /api/contacts` | — | `{contacts: [{username, firstName, lastName, fullName, phone, avatar, emoji, color, gradient, online, lastSeenAt}]}` |
+| `GET /api/contacts` | — | `{contacts: [{username, firstName, lastName, fullName, phone, avatar, emoji, color, gradient, online, lastSeenAt, lastSeenHidden}]}` |
 | `POST /api/contacts` | `{username}` или `{phone}` (по номеру — 30 в час) | `{ok, contact}`; 404 — не нашли |
 | `DELETE /api/contacts` | `{username}` | `{ok}` |
 | `GET /api/block` | — | `{usernames: []}` |
@@ -76,7 +92,7 @@ ChatSummary {
   id, kind: "dm" | "group" | "saved" | "system",
   name,                 // логин собеседника или название группы; у Kilin — "support"
   fullName,             // «Имя Фамилия» собеседника или null
-  online, lastSeenAt,
+  online, lastSeenAt, lastSeenHidden,   // lastSeenHidden — собеседник скрыл время
   avatar, emoji, color, gradient,
   membersCount, muted, typing: [username],
   typingActivity: [{username, kind: "text"|"voice"|"video"}],  // печатает / голосовое / кружок
@@ -144,6 +160,8 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 → `{ok, id}` или для отложенного `{ok, scheduledId, sendAt}`.
 
 - Текст ≤ 1000 символов, в чат с Kilin — ≤ 4000.
+- Текст — Markdown (жирный, курсив, `код`, ~~зачёркнутый~~) плюс спойлер
+  `||текст||`: приложение скрывает его до нажатия, в push он заменяется на `░`.
 - Вложение — data-URL в JSON; лимиты по длине строки: фото ≤ 1 500 000,
   видео ≤ 6 000 000, аудио ≤ 1 500 000. SVG не принимается. iOS шлёт
   `image/jpeg`, `video/mp4`, `audio/mp4`.
@@ -211,7 +229,7 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
   `ended` с `unanswered: true` (у принимающего — push «Пропущенный звонок»).
   `restartSeq` растёт, когда принимающий просит перезапустить соединение.
 - `POST /api/calls` `{action, chatId, ...}`:
-  - `start {sdp: {type: "offer", sdp}}` → `{ok, call: {id, chatId}}` (409 — занято / нельзя звонить);
+  - `start {sdp: {type: "offer", sdp}}` → `{ok, call: {id, chatId}}` (409 — занято / нельзя звонить: блокировка или `privacy.calls` собеседника);
   - `answer {sdp: {type: "answer", sdp}, rev}` — ответ на offer с номером `rev`;
   - `reoffer {sdp}` → `{ok, rev}` — звонящий перезапускает ICE (сменилась сеть);
   - `restart` — принимающий просит звонящего о `reoffer` (409 — не в разговоре);
