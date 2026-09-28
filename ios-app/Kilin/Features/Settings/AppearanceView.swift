@@ -5,6 +5,7 @@ struct AppearanceView: View {
     @Environment(ThemeStore.self) private var themes
     @State private var editing: ChatTheme?
     @State private var deleting: ChatTheme?
+    @AppStorage(ChatRow.compactKey) private var compactChatList = false
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
@@ -25,6 +26,12 @@ struct AppearanceView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            }
+
+            Section {
+                Toggle("Компактный список чатов", isOn: $compactChatList)
+            } footer: {
+                Text("Аватарки меньше, превью сообщения — в одну строку: на экран помещается больше чатов.")
             }
 
             AppIconSection()

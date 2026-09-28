@@ -10,6 +10,8 @@ struct AvatarView: View {
     /// ИИ-ассистент Kilin: свой рисованный аватар вместо фото и эмодзи.
     var assistant: Bool = false
 
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Group {
@@ -36,7 +38,7 @@ struct AvatarView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let dataURL = style.avatar, let image = DataURL.image(dataURL) {
+        if let dataURL = style.avatar, let image = DataURL.image(dataURL, maxPixelSize: size * displayScale) {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()

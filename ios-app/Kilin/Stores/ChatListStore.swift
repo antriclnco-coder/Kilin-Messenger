@@ -5,18 +5,41 @@ import WidgetKit
 /// Список чатов и папки. Пока приложение на экране, список обновляется по
 /// сигналу потока событий (RealtimeClient), а опрос подстраховывает: раз в
 /// 30 секунд при живом потоке, раз в 3 — без него. В фоне — только push.
+///
+/// Производное (`listed`, счётчики, черновики) считается один раз при
+/// изменении и присваивается, только если стало другим: экраны читают
+/// готовое, а таб-бар не перерисовывается от каждого обновления списка.
 @MainActor
 @Observable
 final class ChatListStore {
-    private(set) var chats: [ChatSummary] = []
-    private(set) var folders: [ChatFolder] = []
+    private(set) var chats: [ChatSummary] = [] {
+        didSet { rebuildDerived() }
+    }
+    private(set) var folders: [ChatFolder] = [] {
+        didSet { rebuildCounts() }
+    }
     private(set) var loaded = false
     var error: String?
+
+    /// Чаты для списка: «Избранное» открывается из профиля, в списке его нет —
+    /// на его месте «Системные уведомления».
+    private(set) var listed: [ChatSummary] = []
+    /// Непрочитанные сообщения без чатов «без звука» — значок на вкладке и иконке.
+    private(set) var totalUnread = 0
+    /// Чатов с непрочитанным (без выключенного звука) — всего и по папкам.
+    private(set) var unreadChats = 0
+    private(set) var folderUnread: [String: Int] = [:]
+    /// Непустые черновики по id чата.
+    private(set) var drafts: [String: String] = [:]
 
     private let api: APIClient
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var listenTask: Task<Void, Never>?
+    @ObservationIgnored private var draftTask: Task<Void, Never>?
     @ObservationIgnored private var coalescedRefresh: Task<Void, Never>?
+    @ObservationIgnored private var lastBadge: Int?
+    @ObservationIgnored private var lastWidgetChats: [WidgetSnapshot.Chat]?
+    @ObservationIgnored private var lastWidgetUnread: Int?
 
     init(api: APIClient) {
         self.api = api
@@ -25,20 +48,18 @@ final class ChatListStore {
             loaded = true
         }
         folders = LocalCache.load([ChatFolder].self, from: "folders") ?? []
-    }
-
-    var totalUnread: Int {
-        chats.filter { !$0.muted }.reduce(0) { $0 + $1.unread }
+        drafts = LocalCache.drafts()
+        // В инициализаторе `didSet` не срабатывает — считаем сами.
+        rebuildDerived()
+        draftTask = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .kilinDraftChanged) {
+                self?.reloadDrafts()
+            }
+        }
     }
 
     func chat(_ id: String) -> ChatSummary? {
         chats.first { $0.id == id }
-    }
-
-    /// Чаты для списка: «Избранное» открывается из профиля, в списке его нет —
-    /// на его месте «Системные уведомления».
-    var listed: [ChatSummary] {
-        chats.filter { !$0.isSaved }
     }
 
     /// «Избранное» (сервер заводит его каждому и отдаёт в общем списке).
@@ -51,7 +72,13 @@ final class ChatListStore {
             let response = try await api.chats()
             let fresh = response.chats
             if fresh != chats {
-                withAnimation(.snappy) { chats = fresh }
+                // Анимация — только когда чаты поменялись местами: иначе
+                // каждый опрос анимировал бы весь список ради одной строки.
+                if fresh.map(\.id) != chats.map(\.id) {
+                    withAnimation(.snappy) { chats = fresh }
+                } else {
+                    chats = fresh
+                }
                 LocalCache.save(fresh, as: "chats")
                 updateWidget()
             }
@@ -62,7 +89,10 @@ final class ChatListStore {
             // Присвоения только при изменении: каждое будит перерисовку экранов.
             if !loaded { loaded = true }
             if error != nil { error = nil }
-            UNUserNotificationCenter.current().setBadgeCount(totalUnread, withCompletionHandler: nil)
+            if lastBadge != totalUnread {
+                lastBadge = totalUnread
+                UNUserNotificationCenter.current().setBadgeCount(totalUnread, withCompletionHandler: nil)
+            }
         } catch is CancellationError {
         } catch {
             if !loaded { self.error = error.localizedDescription }
@@ -109,7 +139,11 @@ final class ChatListStore {
         stop()
         chats = []
         folders = []
+        drafts = [:]
         loaded = false
+        lastBadge = nil
+        lastWidgetChats = nil
+        lastWidgetUnread = nil
         WidgetSnapshot.clear()
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -166,6 +200,33 @@ final class ChatListStore {
         }
     }
 
+    // MARK: Производное
+
+    private func rebuildDerived() {
+        let nextListed = chats.filter { !$0.isSaved }
+        if nextListed != listed { listed = nextListed }
+        let nextTotal = chats.reduce(0) { $0 + ($1.muted ? 0 : $1.unread) }
+        if nextTotal != totalUnread { totalUnread = nextTotal }
+        rebuildCounts()
+    }
+
+    /// Счётчики на капсулах фильтров: раньше каждая капсула перебирала все
+    /// чаты на каждой перерисовке.
+    private func rebuildCounts() {
+        let unreadIds = Set(chats.lazy.filter { $0.unread > 0 && !$0.muted }.map(\.id))
+        if unreadIds.count != unreadChats { unreadChats = unreadIds.count }
+        var next: [String: Int] = [:]
+        for folder in folders {
+            next[folder.id] = unreadIds.intersection(folder.chatIds).count
+        }
+        if next != folderUnread { folderUnread = next }
+    }
+
+    private func reloadDrafts() {
+        let next = LocalCache.drafts()
+        if next != drafts { drafts = next }
+    }
+
     // MARK: Виджет
 
     private func updateWidget() {
@@ -183,9 +244,14 @@ final class ChatListStore {
                 lastAt: chat.lastMessage?.timestamp
             )
         }
+        // Бюджет обновлений виджета ограничен: без изменений в нём — не трогаем.
+        let snapshotChats = Array(top)
+        guard snapshotChats != lastWidgetChats || totalUnread != lastWidgetUnread else { return }
+        lastWidgetChats = snapshotChats
+        lastWidgetUnread = totalUnread
         WidgetSnapshot(
             totalUnread: totalUnread,
-            chats: Array(top),
+            chats: snapshotChats,
             updatedAt: Date().timeIntervalSince1970 * 1000
         ).save()
         WidgetCenter.shared.reloadAllTimelines()
