@@ -1,5 +1,10 @@
 import Foundation
 
+extension Notification.Name {
+    /// Черновик чата сохранён или стёрт — список чатов обновляет превью.
+    static let kilinDraftChanged = Notification.Name("app.kilin.draft.change")
+}
+
 /// Кэш на диске для мгновенного открытия: список чатов, последние сообщения,
 /// черновики. Лежит в контейнере группы приложений, чтобы им пользовалось
 /// и расширение уведомлений.
@@ -47,15 +52,23 @@ enum LocalCache {
     // Черновики по чатам.
     private static let draftsKey = "kilin.drafts"
 
+    /// Все непустые черновики: список чатов показывает их вместо превью.
+    static func drafts() -> [String: String] {
+        (AppConfig.sharedDefaults.dictionary(forKey: draftsKey) as? [String: String]) ?? [:]
+    }
+
     static func draft(for chatId: String) -> String {
-        (AppConfig.sharedDefaults.dictionary(forKey: draftsKey) as? [String: String])?[chatId] ?? ""
+        drafts()[chatId] ?? ""
     }
 
     static func setDraft(_ text: String, for chatId: String) {
-        var drafts = (AppConfig.sharedDefaults.dictionary(forKey: draftsKey) as? [String: String]) ?? [:]
+        var drafts = drafts()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        drafts[chatId] = trimmed.isEmpty ? nil : text
+        let next = trimmed.isEmpty ? nil : text
+        guard drafts[chatId] != next else { return }
+        drafts[chatId] = next
         AppConfig.sharedDefaults.set(drafts, forKey: draftsKey)
+        NotificationCenter.default.post(name: .kilinDraftChanged, object: nil)
     }
 
     // Чаты, где памятку о незнакомце закрыли кнопкой «Понятно» (как в веб-версии).
