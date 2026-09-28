@@ -36,6 +36,7 @@ import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
 import { canAddToGroup, inviteCodeOf, unreadMentions } from "./group-extras";
 import { fullName } from "./phone";
+import { presenceFor } from "./privacy";
 import {
   addMember,
   chatById,
@@ -81,7 +82,6 @@ import {
 } from "./chat-extras";
 
 export const MAX_MESSAGE_LENGTH = 1000;
-const ONLINE_WINDOW_MS = 60_000; // «в сети», если активен за последнюю минуту
 const REPLY_SNIPPET_LENGTH = 120;
 const MAX_IMAGE_BYTES = 1_500_000; // лимит data-URL фото после сжатия
 const MAX_VIDEO_BYTES = 6_000_000; // лимит data-URL видео
@@ -160,9 +160,7 @@ export function isAllowedEmoji(emoji: string): boolean {
   return ALLOWED_EMOJI.has(emoji);
 }
 
-export function isOnline(lastSeenAt: number): boolean {
-  return Date.now() - lastSeenAt < ONLINE_WINDOW_MS;
-}
+export { isOnline } from "./privacy";
 
 export type ReactionSummary = { emoji: string; count: number; mine: boolean };
 
@@ -173,6 +171,7 @@ export type ChatSummary = {
   fullName: string | null; // «Имя Фамилия» собеседника в личном чате
   online: boolean;
   lastSeenAt: number | null;
+  lastSeenHidden: boolean; // собеседник скрыл время — «был(а) недавно»
   avatar: string | null; // аватарка чата (data-URL): фото собеседника или группы
   emoji: string | null;
   color: string | null;
@@ -429,7 +428,6 @@ export async function listChats(
     const myUsername = userById(userId)?.username ?? null;
     const ownSavedId = savedChatId(userId);
     const ownSystemId = systemChatId(userId);
-    const now = Date.now();
     const summaries: ChatSummary[] = [];
 
     const lastView = (last: Message | null, isOwn: boolean, readByOthers: boolean): ChatSummary["lastMessage"] =>
@@ -458,6 +456,7 @@ export async function listChats(
           fullName: null,
           online: false,
           lastSeenAt: null,
+          lastSeenHidden: false,
           avatar: null,
           emoji: SAVED_EMOJI,
           color: null,
@@ -484,6 +483,7 @@ export async function listChats(
           fullName: null,
           online: false,
           lastSeenAt: null,
+          lastSeenHidden: false,
           avatar: null,
           emoji: SYSTEM_EMOJI,
           color: null,
@@ -531,9 +531,8 @@ export async function listChats(
         kind: isGroup ? "group" : "dm",
         name: isGroup ? (row.title ?? "Группа") : (companion?.username ?? "Пользователь"),
         fullName: companion ? fullName(companion.firstName, companion.lastName) || null : null,
-        // Kilin всегда «в сети».
-        online: companion ? companion.id === SUPPORT_USER_ID || now - companion.lastSeenAt < ONLINE_WINDOW_MS : false,
-        lastSeenAt: companion?.lastSeenAt || null,
+        // Kilin всегда «в сети»; время скрыто — по настройке собеседника.
+        ...(companion ? presenceFor(userId, companion) : { online: false, lastSeenAt: null, lastSeenHidden: false }),
         avatar: isGroup ? row.avatar : (companion?.avatar ?? null),
         emoji: isGroup ? row.emoji : (companion?.emoji ?? null),
         color: isGroup ? row.color : (companion?.color ?? null),
@@ -1011,7 +1010,7 @@ export async function searchUsers(userId: string, query: string): Promise<UserSe
       emoji: u.emoji,
       color: u.color,
       gradient: u.gradient,
-      online: u.id === SUPPORT_USER_ID || isOnline(u.lastSeenAt),
+      online: presenceFor(userId, u).online,
     }));
 }
 
@@ -1121,7 +1120,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
             color: u?.color ?? null,
             gradient: u?.gradient ?? null,
             admin: m.admin,
-            online: m.userId === SUPPORT_USER_ID || isOnline(u?.lastSeenAt ?? 0),
+            online: u ? presenceFor(userId, u).online : false,
           };
         }),
       };
@@ -1187,7 +1186,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
               color: companion.color,
               gradient: companion.gradient,
               admin: false,
-              online: companion.id === SUPPORT_USER_ID || isOnline(companion.lastSeenAt),
+              online: presenceFor(userId, companion).online,
             },
           ]
         : [],

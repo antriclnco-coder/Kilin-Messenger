@@ -262,6 +262,15 @@ extension APIClient {
         try await send("POST", "/api/profile", body: ["groupInvites": policy.rawValue])
     }
 
+    /// Приватность: отправляются только переданные поля.
+    func setPrivacy(lastSeen: PrivacyAudience? = nil, calls: PrivacyAudience? = nil, accountTtlMonths: Int? = nil) async throws {
+        var privacy: [String: Any] = [:]
+        if let lastSeen { privacy["lastSeen"] = lastSeen.rawValue }
+        if let calls { privacy["calls"] = calls.rawValue }
+        if let accountTtlMonths { privacy["accountTtlMonths"] = accountTtlMonths }
+        try await send("POST", "/api/profile", body: ["privacy": privacy])
+    }
+
     func profile(username: String) async throws -> PublicProfileResponse {
         try await send("GET", "/api/profile/\(Self.segment(username))", as: PublicProfileResponse.self)
     }

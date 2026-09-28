@@ -1,6 +1,7 @@
 import { deleteAccount, getUserFromRequest, needsSetup, updateProfile } from "@/lib/auth";
 import { hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 import { groupInvitePolicyOf, isGroupInvitePolicy, setGroupInvitePolicy } from "@/lib/group-extras";
+import { privacyOf, readPrivacyPatch, setPrivacy } from "@/lib/privacy";
 
 export async function GET(request: Request) {
   const user = await getUserFromRequest(request);
@@ -22,6 +23,9 @@ export async function GET(request: Request) {
       gradient: user.gradient,
       // Кто может добавлять в группы: everyone | contacts | nobody.
       groupInvites: groupInvitePolicyOf(user.id),
+      // Приватность: lastSeen и calls — everyone | contacts | nobody;
+      // accountTtlMonths — 0 (не удалять), 1, 3, 6 или 12.
+      privacy: privacyOf(user.id),
     },
   });
 }
@@ -42,6 +46,7 @@ export async function POST(request: Request) {
     color?: string | null;
     gradient?: number | null;
     groupInvites?: string;
+    privacy?: unknown;
   };
   try {
     body = await request.json();
@@ -55,12 +60,19 @@ export async function POST(request: Request) {
     return Response.json({ error: "Неизвестная настройка приглашений в группы" }, { status: 400 });
   }
 
-  const { groupInvites, ...patch } = body;
+  const privacy = body.privacy === undefined ? null : readPrivacyPatch(body.privacy);
+  if (privacy && !privacy.ok) {
+    return Response.json({ error: privacy.reason }, { status: 400 });
+  }
+
+  const { groupInvites, privacy: _privacy, ...patch } = body;
+  void _privacy;
   const result = await updateProfile(user.id, patch);
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
   if (isGroupInvitePolicy(groupInvites)) setGroupInvitePolicy(user.id, groupInvites);
+  if (privacy?.ok) setPrivacy(user.id, privacy.patch);
 
   return Response.json({ ok: true });
 }
