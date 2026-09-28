@@ -35,6 +35,17 @@ final class ChatListStore {
         chats.first { $0.id == id }
     }
 
+    /// Чаты для списка: «Избранное» открывается из профиля, в списке его нет —
+    /// на его месте «Системные уведомления».
+    var listed: [ChatSummary] {
+        chats.filter { !$0.isSaved }
+    }
+
+    /// «Избранное» (сервер заводит его каждому и отдаёт в общем списке).
+    var savedChat: ChatSummary? {
+        chats.first { $0.isSaved }
+    }
+
     func refresh() async {
         do {
             let response = try await api.chats()
@@ -158,7 +169,7 @@ final class ChatListStore {
     // MARK: Виджет
 
     private func updateWidget() {
-        let top = chats.prefix(6).map { chat in
+        let top = listed.prefix(6).map { chat in
             WidgetSnapshot.Chat(
                 id: chat.id,
                 name: chat.displayName,

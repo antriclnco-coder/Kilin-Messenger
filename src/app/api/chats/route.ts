@@ -9,7 +9,9 @@ export async function GET(request: Request) {
   await touchLastSeen(user.id);
 
   // Папки — в том же ответе: список и его разбивка всегда согласованы.
-  const { chats, folders } = await listChats(user.id);
+  // system=1 — клиент знает «Системные уведомления» (старые сборки — нет).
+  const includeSystem = new URL(request.url).searchParams.get("system") === "1";
+  const { chats, folders } = await listChats(user.id, { includeSystem });
   return Response.json({ chats, folders });
 }
 

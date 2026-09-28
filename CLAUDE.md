@@ -32,6 +32,7 @@ iOS-клиента из `ios-app/` (свои правила — `ios-app/CLAUDE.
 | `src/lib/db.ts` | файл `.data/db.json`; всё, что меняет базу, — внутри `transaction()` |
 | `src/lib/chat-store.ts` | чаты, сообщения, вложения (`validateAttachment`), пересылка, чат с Kilin (`ensureAssistantChat`) |
 | `src/lib/assistant*.ts` | ИИ-ассистент Kilin (логин `support`, `SUPPORT_USER_ID`), поток ответа, лимиты |
+| `src/lib/system-notices.ts` | «Системные уведомления» (`sys:<userId>`): вход в аккаунт, завершённые сеансы; только чтение |
 | `src/lib/moderation.ts` | блокировки (`blockReason`) и жалобы — проверять для всего, что доставляется в личку |
 | `src/lib/call-store.ts`, `turn.ts` | звонки (только личный чат двух людей) и TURN |
 | `src/lib/push.ts`, `apns.ts` | токены устройств и отправка APNs |

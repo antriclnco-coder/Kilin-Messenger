@@ -74,7 +74,7 @@ struct ChatListView: View {
     }
 
     private var chats: [ChatSummary] {
-        let all = app.chatList.chats
+        let all = app.chatList.listed
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
         // Во время поиска фильтр не действует: ищем по всем чатам.
         guard query.isEmpty else {
@@ -527,7 +527,7 @@ struct ChatRow: View {
                         Text(chat.displayName)
                             .font(.body.weight(.semibold))
                             .lineLimit(1)
-                        if chat.isAssistant { VerifiedBadge() }
+                        if chat.isAssistant || chat.isSystem { VerifiedBadge() }
                         if chat.stranger { StrangerTag() }
                         if chat.muted {
                             Image(systemName: "bell.slash.fill")

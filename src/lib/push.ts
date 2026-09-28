@@ -50,6 +50,8 @@ type PushPayload = {
   callId?: string;
   sender?: string; // username отправителя — для аватарки в уведомлении iOS
   group?: string | null; // название группы — для communication notifications
+  // "NOTICE" — «Системные уведомления»: без действия «Ответить».
+  category?: "NOTICE";
 };
 
 // Сколько непрочитанных у пользователя во всех чатах — для бейджа иконки.
@@ -79,7 +81,7 @@ async function pushToApns(db: Db, userId: string, payload: PushPayload): Promise
           badge: unreadTotal(db, userId),
           "mutable-content": 1,
           "thread-id": payload.chatId,
-          category: payload.kind === "call" ? "CALL" : "MESSAGE",
+          category: payload.kind === "call" ? "CALL" : (payload.category ?? "MESSAGE"),
         },
         chatId: payload.chatId,
         messageId: payload.messageId,

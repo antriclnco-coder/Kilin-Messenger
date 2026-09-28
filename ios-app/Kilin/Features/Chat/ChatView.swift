@@ -38,6 +38,8 @@ struct ChatView: View {
 
     private var chat: ChatSummary? { app.chatList.chat(store.chatId) }
     private var isGroup: Bool { chat?.kind == .group }
+    /// «Системные уведомления»: только чтение.
+    private var isSystem: Bool { chat?.isSystem == true || store.chatId.hasPrefix("sys:") }
     private var isBlocked: Bool {
         guard let chat, chat.isPersonal else { return false }
         return app.blocked.contains(chat.name)
@@ -84,6 +86,7 @@ struct ChatView: View {
                                     album: row.album,
                                     isAssistantReply: isAssistantReply(row.message),
                                     canRegenerate: canRegenerate(row.message),
+                                    isNotice: isSystem,
                                     actions: actions
                                 )
                                 .equatable()
@@ -231,6 +234,11 @@ struct ChatView: View {
                         }
                     } else if store.error == "Чат не найден" {
                         EmptyView()
+                    } else if isSystem {
+                        SystemNoticeFooter(muted: chat?.muted ?? false) {
+                            guard let chat else { return }
+                            Task { await app.chatList.setMuted(chat.id, !chat.muted) }
+                        }
                     } else {
                         // Памятка — над полем ввода, как в веб-версии: в начале
                         // длинной ленты её было не видно.
@@ -379,7 +387,7 @@ struct ChatView: View {
             Button(action: openInfo) {
                 ChatTitlePill(
                     title: chat?.displayName ?? (store.isAssistant ? KilinAssistant.displayName : "Чат"),
-                    verified: chat?.isAssistant == true || store.isAssistant
+                    verified: chat?.isAssistant == true || store.isAssistant || isSystem
                 ) {
                     subtitle
                 }
@@ -410,7 +418,9 @@ struct ChatView: View {
                     Button(chat.pinned ? "Открепить чат" : "Закрепить чат", systemImage: chat.pinned ? "pin.slash" : "pin") {
                         Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
                     }
-                    Button(chat.kind == .group ? "О группе" : "Профиль", systemImage: "info.circle") { openInfo() }
+                    if chat.kind == .group || chat.kind == .dm {
+                        Button(chat.kind == .group ? "О группе" : "Профиль", systemImage: "info.circle") { openInfo() }
+                    }
                     if chat.isAssistant {
                         Button("Очистить переписку", systemImage: "trash", role: .destructive) { confirmClear = true }
                     }
@@ -446,6 +456,8 @@ struct ChatView: View {
                 Text(Formatters.members(chat.membersCount))
             } else if chat.isSaved {
                 Text("заметки для себя")
+            } else if chat.isSystem {
+                Text("служебные уведомления")
             } else if chat.online {
                 HStack(spacing: 4) {
                     Circle().fill(.green).frame(width: 6, height: 6)
@@ -506,6 +518,12 @@ struct ChatView: View {
                 store.draft = suggestion
                 store.sendText()
             }
+        } else if isSystem {
+            ContentUnavailableView(
+                "Уведомлений нет",
+                systemImage: "bell",
+                description: Text("Здесь появятся входы в аккаунт и другие события безопасности.")
+            )
         } else if let chat, chat.isSaved {
             ContentUnavailableView(
                 "Избранное",
@@ -734,6 +752,31 @@ private struct BlockedComposer: View {
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+}
+
+/// «Системные уведомления»: вместо поля ввода — одна кнопка звука,
+/// как у служебного чата в Telegram. Писать туда нельзя.
+private struct SystemNoticeFooter: View {
+    var muted: Bool
+    var toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Label(
+                muted ? "Включить уведомления" : "Выключить уведомления",
+                systemImage: muted ? "bell" : "bell.slash"
+            )
+            .font(.body.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.tint)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .sensoryFeedback(.selection, trigger: muted)
     }
 }
 

@@ -5,6 +5,8 @@ import {
   verifyUser,
 } from "@/lib/auth";
 import { clientIp, hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
+import { noticeSignIn } from "@/lib/system-notices";
+import { after } from "next/server";
 
 export async function POST(request: Request) {
   let body: { email?: string; password?: string };
@@ -37,7 +39,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const token = await createSession(user.id, sessionInfoFromRequest(request));
+  const info = sessionInfoFromRequest(request);
+  const token = await createSession(user.id, info);
+  // «Новый вход» — в «Системные уведомления» и push на остальные устройства.
+  after(() => noticeSignIn(user.id, info));
   // `session` — токен для заголовка Authorization: Bearer.
   return Response.json({
     ok: true,

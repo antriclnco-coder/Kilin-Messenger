@@ -243,32 +243,36 @@ export function isFreshSession(session: Session): boolean {
   return Date.now() - session.createdAt < FRESH_SESSION_MS;
 }
 
+// Как назвать сеанс в «Системных уведомлениях».
+export function sessionLabel(session: Pick<Session, "device" | "system">): string {
+  return [session.device, session.system].filter(Boolean).join(", ") || "неизвестное устройство";
+}
+
 // Завершить один сеанс по id (свой текущий — тоже можно, это выход).
+// Возвращает завершённый сеанс или null, если такого нет.
 export const terminateSession = transaction(async function terminateSession(
   userId: string,
   id: string,
-): Promise<boolean> {
+): Promise<Session | null> {
   const db = await loadDb();
   const target = db.sessions.find((s) => s.userId === userId && sessionId(s.token) === id);
-  if (!target) return false;
+  if (!target) return null;
   dropSessions(db, new Set([target.token]));
   await saveDb(db);
-  return true;
+  return target;
 });
 
-// Завершить все сеансы, кроме текущего. Возвращает, сколько завершено.
+// Завершить все сеансы, кроме текущего. Возвращает завершённые.
 export const terminateOtherSessions = transaction(async function terminateOtherSessions(
   userId: string,
   currentToken: string,
-): Promise<number> {
+): Promise<Session[]> {
   const db = await loadDb();
-  const others = db.sessions
-    .filter((s) => s.userId === userId && s.token !== currentToken)
-    .map((s) => s.token);
-  if (others.length === 0) return 0;
-  dropSessions(db, new Set(others));
+  const others = db.sessions.filter((s) => s.userId === userId && s.token !== currentToken);
+  if (others.length === 0) return [];
+  dropSessions(db, new Set(others.map((s) => s.token)));
   await saveDb(db);
-  return others.length;
+  return others;
 });
 
 export async function getUserBySessionToken(
