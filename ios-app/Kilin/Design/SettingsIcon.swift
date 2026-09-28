@@ -1,13 +1,12 @@
 import SwiftUI
 
 /// Значок строки настроек: контурная иконка из `Assets.xcassets`
-/// (`settings-*`, шаблонная — красится в цвет) на мягкой плашке.
-/// Цвет — акцент текущей темы, у опасных действий — красный.
+/// (`settings-*`, шаблонная — красится в белый) на цветной плашке, как
+/// в системных настройках. Цвет зависит от значка, у опасных действий — красный.
 struct SettingsIcon: View {
     var name: String
     var destructive = false
 
-    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 30
 
     var body: some View {
@@ -15,15 +14,27 @@ struct SettingsIcon: View {
             .renderingMode(.template)
             .resizable()
             .scaledToFit()
-            .frame(width: size * 0.64, height: size * 0.64)
-            .foregroundStyle(color)
+            .frame(width: size * 0.62, height: size * 0.62)
+            .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(color.opacity(colorScheme == .dark ? 0.22 : 0.14), in: .rect(cornerRadius: size * 0.28))
+            .background(color.gradient, in: .rect(cornerRadius: size * 0.26))
             .accessibilityHidden(true)
     }
 
-    private var color: AnyShapeStyle {
-        destructive ? AnyShapeStyle(Color.red) : AnyShapeStyle(.tint)
+    private var color: Color {
+        if destructive { return .red }
+        switch name {
+        case "sparkles": return .purple
+        case "bookmark": return .orange
+        case "profile": return .blue
+        case "bell": return .red
+        case "lock": return .green
+        case "devices": return .gray
+        case "appearance": return .pink
+        case "kilin": return .teal
+        case "info": return .indigo
+        default: return .blue
+        }
     }
 }
 
