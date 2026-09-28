@@ -34,22 +34,39 @@ struct PlusView: View {
 
     private var header: some View {
         Section {
-            VStack(spacing: 8) {
-                KilinAvatarFace(size: 72)
+            VStack(spacing: 10) {
+                KilinAvatarFace(size: 76)
+                    .padding(10)
+                    .background(
+                        Circle().fill(
+                            RadialGradient(
+                                colors: [Color.accentColor.opacity(0.28), Color.accentColor.opacity(0)],
+                                center: .center, startRadius: 4, endRadius: 64
+                            )
+                        )
+                    )
+                Text("Kilin Plus")
+                    .font(.title.weight(.bold))
                 Text(overview.plus.tagline)
-                    .font(.headline)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 if overview.hasPlus {
                     Label("Подключён", systemImage: "checkmark.seal.fill")
-                        .font(.subheadline)
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tint)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.14), in: .capsule)
                 } else if !overview.purchase.available {
                     Text("Скоро")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.14), in: .capsule)
                 }
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
             .listRowBackground(Color.clear)
             .accessibilityElement(children: .combine)
         }
@@ -57,7 +74,7 @@ struct PlusView: View {
 
     private var featuresSection: some View {
         Section("Что входит") {
-            ForEach(overview.plus.features) { feature in
+            ForEach(Array(overview.plus.features.enumerated()), id: \.element.id) { index, feature in
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(feature.title)
@@ -66,7 +83,7 @@ struct PlusView: View {
                             .foregroundStyle(.secondary)
                     }
                 } icon: {
-                    PlanIcon(systemName: feature.icon)
+                    PlanIcon(systemName: feature.icon, color: Self.palette[index % Self.palette.count])
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -74,25 +91,28 @@ struct PlusView: View {
     }
 
     private var compareSection: some View {
-        Section {
+        Section("Сравнение") {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Text(overview.free.name)
+                    .frame(width: Self.column)
+                Text("Plus")
+                    .foregroundStyle(.tint)
+                    .frame(width: Self.column)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
             ForEach(overview.compare) { row in
-                LabeledContent {
-                    HStack(spacing: 0) {
-                        cell(row.free)
-                        cell(row.plus, highlighted: true)
-                    }
-                } label: {
+                HStack(spacing: 0) {
                     Text(row.title)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    cell(row.free)
+                    cell(row.plus, highlighted: true)
+                        .background(Color.accentColor.opacity(0.10), in: .rect(cornerRadius: 8))
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(row.title): бесплатный — \(spoken(row.free)), Plus — \(spoken(row.plus))")
-            }
-        } header: {
-            HStack(spacing: 0) {
-                Text("Сравнение")
-                Spacer()
-                Text(overview.free.name).frame(width: Self.column)
-                Text("Plus").frame(width: Self.column)
             }
         }
     }
@@ -132,6 +152,7 @@ struct PlusView: View {
     // MARK: Ячейки сравнения
 
     private static let column: CGFloat = 84
+    private static let palette: [Color] = [.blue, .purple, .orange, .green, .pink, .teal]
 
     @ViewBuilder
     private func cell(_ value: String, highlighted: Bool = false) -> some View {
@@ -153,7 +174,7 @@ struct PlusView: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .frame(width: Self.column)
+        .frame(width: Self.column, height: 30)
     }
 
     private func spoken(_ value: String) -> String {
@@ -193,20 +214,20 @@ struct PlusView: View {
     }
 }
 
-/// Значок возможности: контурный SF Symbol на мягкой плашке в цвет темы —
-/// такой же, как у строк настроек (`SettingsIcon`).
+/// Значок возможности: белый SF Symbol на цветной плашке — как значки
+/// в системных настройках.
 private struct PlanIcon: View {
     var systemName: String
+    var color: Color
 
-    @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 30
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(.tint)
+            .font(.system(size: size * 0.52, weight: .semibold))
+            .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14), in: .rect(cornerRadius: size * 0.28))
+            .background(color.gradient, in: .rect(cornerRadius: size * 0.26))
             .accessibilityHidden(true)
     }
 }
