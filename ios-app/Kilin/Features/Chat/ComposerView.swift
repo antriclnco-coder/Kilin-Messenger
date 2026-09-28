@@ -54,7 +54,8 @@ struct ComposerView: View {
     @State private var showScheduled = false
     /// Клавиатура была открыта до листа «+» — вернуть её, если лист закрыли без выбора.
     @State private var refocusAfterSheet = false
-    @FocusState private var focused: Bool
+    /// Фокус поля ввода (`ComposerTextView` сам сообщает, когда его тронули).
+    @State private var focused = false
     @Namespace private var glass
 
     private var hasText: Bool {
@@ -207,13 +208,6 @@ struct ComposerView: View {
         .task(id: isGroup) {
             if isGroup { await store.loadMembersIfNeeded() }
         }
-        // «Формат» в меню выделения: поле становится первым ответчиком
-        // чуть позже, чем меняется фокус, — подключаем с паузой.
-        .task(id: focused) {
-            guard focused else { return }
-            try? await Task.sleep(for: .milliseconds(150))
-            ComposerFormatMenu.attachToFocusedField()
-        }
         .onChange(of: store.editing?.id) { _, id in
             if id != nil, !showAttachments { focused = true }
         }
@@ -341,15 +335,26 @@ struct ComposerView: View {
         .disabled(processing || store.editing != nil)
         .accessibilityLabel("Прикрепить")
 
-        TextField(store.editing != nil ? "Новый текст" : (store.isAssistant ? "Спросите Kilin" : "Сообщение"), text: $store.draft, axis: .vertical)
-            .lineLimit(1...6)
-            .focused($focused)
+        // UITextView, а не TextField: «Формат» в меню выделения (ComposerTextView).
+        ComposerTextView(text: $store.draft, isFocused: $focused, placeholder: placeholder, tint: accent)
+            .overlay(alignment: .topLeading) {
+                if store.draft.isEmpty {
+                    Text(placeholder)
+                        .foregroundStyle(Color(uiColor: .placeholderText))
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
             .frame(minHeight: 44)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
             .glassEffectID("field", in: glass)
-            .onSubmit { send() }
+    }
+
+    private var placeholder: String {
+        store.editing != nil ? "Новый текст" : (store.isAssistant ? "Спросите Kilin" : "Сообщение")
     }
 
     // MARK: Кнопка справа
