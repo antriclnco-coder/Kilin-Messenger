@@ -12,6 +12,11 @@ enum ChatRoute: Hashable {
     case chat(String)
     case profile(String)
     case groupInfo(String)
+
+    var isChat: Bool {
+        if case .chat = self { return true }
+        return false
+    }
 }
 
 /// Состояние приложения: сессия, текущий пользователь, навигация, сервисы.

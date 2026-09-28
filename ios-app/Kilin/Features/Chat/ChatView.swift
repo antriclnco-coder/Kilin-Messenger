@@ -5,7 +5,6 @@ struct ChatView: View {
     @Environment(ThemeStore.self) private var themes
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isChatSplitDetail) private var isSplitDetail
 
     @State private var store: ChatStore
     @State private var atBottom = true
@@ -257,9 +256,9 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.impact(weight: .light), trigger: strangerDismissed) { _, new in new }
         .toolbar { toolbarContent }
-        // В чате на iPhone таб-бар не нужен: он наезжал на панель ввода и ленту.
-        // В правой колонке iPad и Mac он сверху и нужен для перехода по вкладкам.
-        .toolbar(isSplitDetail ? .automatic : .hidden, for: .tabBar)
+        // Таб-бар в чате на iPhone прячет стек, в котором открыт чат
+        // (`hidesTabBar` в RootView): отсюда он возвращался только после
+        // анимации «назад» и появлялся рывком.
         .onAppear {
             store.prepare()
             app.push.activeChatId = store.chatId
