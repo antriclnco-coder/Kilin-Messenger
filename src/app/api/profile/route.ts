@@ -1,5 +1,6 @@
 import { deleteAccount, getUserFromRequest, needsSetup, updateProfile } from "@/lib/auth";
 import { hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
+import { groupInvitePolicyOf, isGroupInvitePolicy, setGroupInvitePolicy } from "@/lib/group-extras";
 
 export async function GET(request: Request) {
   const user = await getUserFromRequest(request);
@@ -19,6 +20,8 @@ export async function GET(request: Request) {
       emoji: user.emoji,
       color: user.color,
       gradient: user.gradient,
+      // Кто может добавлять в группы: everyone | contacts | nobody.
+      groupInvites: groupInvitePolicyOf(user.id),
     },
   });
 }
@@ -38,17 +41,26 @@ export async function POST(request: Request) {
     emoji?: string | null;
     color?: string | null;
     gradient?: number | null;
+    groupInvites?: string;
   };
   try {
     body = await request.json();
   } catch {
     return Response.json({ error: "Некорректный запрос" }, { status: 400 });
   }
+  if (!body || typeof body !== "object") {
+    return Response.json({ error: "Некорректный запрос" }, { status: 400 });
+  }
+  if (body.groupInvites !== undefined && !isGroupInvitePolicy(body.groupInvites)) {
+    return Response.json({ error: "Неизвестная настройка приглашений в группы" }, { status: 400 });
+  }
 
-  const result = await updateProfile(user.id, body);
+  const { groupInvites, ...patch } = body;
+  const result = await updateProfile(user.id, patch);
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
+  if (isGroupInvitePolicy(groupInvites)) setGroupInvitePolicy(user.id, groupInvites);
 
   return Response.json({ ok: true });
 }

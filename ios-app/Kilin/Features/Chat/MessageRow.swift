@@ -16,6 +16,8 @@ struct MessageActions {
     var transcribe: (Message) -> Void
     /// Kilin: ответить заново вместо этого ответа.
     var regenerate: (Message) -> Void
+    /// Группа: кто прочитал своё сообщение.
+    var readers: (Message) -> Void = { _ in }
 }
 
 /// Сообщение в ленте: пузырь (контент, без стекла), реакции, свайп «ответить».
@@ -607,6 +609,9 @@ struct MessageRow: View, Equatable {
             }
             if message.attachment?.kind == .audio, message.transcript == nil {
                 Button("Расшифровать", systemImage: "text.quote") { actions.transcribe(message) }
+            }
+            if own && isGroup {
+                Button("Кто прочитал", systemImage: "eye") { actions.readers(message) }
             }
             if own {
                 if !message.text.isEmpty || (message.attachment != nil && !isRoundVideo) {

@@ -53,6 +53,9 @@ struct ChatListView: View {
     @State private var selection: Set<String> = []
     /// Лёгкая вибрация на закрепление, звук и «прочитано».
     @State private var feedback = 0
+    /// Поиск по сообщениям всех чатов (сервер), пока в строке поиска есть текст.
+    @State private var messageHits: [GlobalSearchHit] = []
+    @State private var searchingMessages = false
 
     private var chatFilter: ChatFilter { ChatFilter(storageKey: storedFilter) }
 
@@ -145,6 +148,24 @@ struct ChatListView: View {
                 if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: feedback)
+            // Сообщения ищем на сервере — с паузой в наборе, чтобы не слать запрос на каждую букву.
+            .task(id: filter) { await searchMessages() }
+    }
+
+    private func searchMessages() async {
+        let query = filter.trimmingCharacters(in: .whitespaces)
+        guard query.count >= 2 else {
+            messageHits = []
+            searchingMessages = false
+            return
+        }
+        searchingMessages = true
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled else { return }
+        let hits = (try? await app.api.searchAll(query)) ?? []
+        guard !Task.isCancelled else { return }
+        messageHits = hits
+        searchingMessages = false
     }
 
     // MARK: Панель
@@ -273,7 +294,10 @@ struct ChatListView: View {
                         )
                     }
                 }
-                .overlay { emptyState(isEmpty: chats.isEmpty) }
+                .overlay {
+                    // При поиске «ничего не нашлось» — только если нет и сообщений.
+                    emptyState(isEmpty: chats.isEmpty && (!isSearching || (messageHits.isEmpty && !searchingMessages)))
+                }
         }
     }
 
@@ -353,6 +377,25 @@ struct ChatListView: View {
                     }
                 }
                 .contextMenu { contextMenu(for: chat) }
+            }
+            if isSearching, !messageHits.isEmpty || searchingMessages {
+                Section {
+                    ForEach(messageHits) { hit in
+                        Button { app.openMessage(hit) } label: {
+                            GlobalSearchRow(hit: hit, query: filter.trimmingCharacters(in: .whitespaces))
+                        }
+                        .buttonStyle(ChatRowButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 0, leading: ChatRow.inset, bottom: 0, trailing: ChatRow.inset))
+                        .listRowSeparator(.hidden)
+                    }
+                    if searchingMessages && messageHits.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    Text("Сообщения")
+                }
             }
         }
         .listStyle(.plain)
@@ -441,5 +484,53 @@ struct ChatListView: View {
                         .opacity(0)
                 }
         }
+    }
+}
+
+/// Найденное сообщение в поиске по всем чатам: чат, время, автор и кусок
+/// текста с выделенным совпадением.
+private struct GlobalSearchRow: View {
+    var hit: GlobalSearchHit
+    var query: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Label {
+                    Text(hit.chatName).lineLimit(1)
+                } icon: {
+                    Image(systemName: hit.chatKind == .group ? "person.2" : "bubble.left")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Text(Formatters.listStamp(hit.date))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Text(snippet)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var author: String? {
+        if hit.isOwn { return "Вы" }
+        return hit.chatKind == .group ? hit.sender : nil
+    }
+
+    /// Совпадение — жирным и цветом акцента.
+    private var snippet: AttributedString {
+        var text = AttributedString((author.map { "\($0): " } ?? "") + hit.text)
+        if !query.isEmpty, let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) {
+            text[range].font = .subheadline.weight(.semibold)
+            text[range].foregroundColor = .primary
+        }
+        return text
     }
 }

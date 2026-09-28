@@ -14,6 +14,8 @@ struct ChatView: View {
     @State private var forwarding: Message?
     @State private var reporting: Message?
     @State private var deleting: Message?
+    /// «Кто прочитал» своё сообщение в группе.
+    @State private var readersOf: Message?
     @State private var strangerDismissed: Bool
     @State private var searching = false
     /// Сообщение, к которому надо прокрутить ленту, и подсветка после перехода.
@@ -266,6 +268,16 @@ struct ChatView: View {
             store.isVisible = scenePhase == .active
             store.start()
         }
+        // Открыли из поиска по всем чатам — сразу к найденному сообщению.
+        .task {
+            guard let target = app.pendingJump, target.chatId == store.chatId else { return }
+            app.pendingJump = nil
+            guard await store.ensureLoaded(fromEnd: target.fromEnd) else {
+                store.error = "Не удалось загрузить это сообщение"
+                return
+            }
+            jumpTarget = target.messageId
+        }
         .onDisappear {
             store.isVisible = false
             store.stop()
@@ -293,6 +305,10 @@ struct ChatView: View {
         .sheet(item: $forwarding) { message in
             ForwardView(message: message, store: store)
                 .environment(app)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $readersOf) { message in
+            ReadersSheet(message: message, store: store)
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $reporting) { message in
@@ -444,12 +460,12 @@ struct ChatView: View {
         if let assistant = store.assistant {
             // Kilin: статус по ходу ответа, а не «в сети».
             switch assistant.phase {
-            case .thinking: TypingLabel(text: "думает…")
+            case .thinking: TypingLabel(text: assistant.activity.map { "\($0)…" } ?? "думает…")
             case .waiting, .writing: TypingLabel(text: "печатает…")
             case .idle, .failed: Text("ИИ-ассистент")
             }
         } else if let chat {
-            if let typing = Formatters.typing(store.typing, isGroup: chat.kind == .group) {
+            if let typing = Formatters.typing(store.typing, activity: store.typingActivity, isGroup: chat.kind == .group) {
                 TypingLabel(text: typing)
             } else if chat.kind == .group {
                 Text(Formatters.members(chat.membersCount))
@@ -562,7 +578,8 @@ struct ChatView: View {
             openProfile: { username in app.chatPath.append(.profile(username)) },
             pin: { message, value in Task { await store.setPinned(message, value) } },
             transcribe: { message in Task { await store.transcribe(message) } },
-            regenerate: { _ in Task { await store.regenerateAssistant() } }
+            regenerate: { _ in Task { await store.regenerateAssistant() } },
+            readers: { readersOf = $0 }
         )
     }
 
@@ -843,6 +860,75 @@ private struct VideoNoteRecordingOverlay: View {
         .onAppear {
             // Выкатывается от кнопки записи в центр.
             withAnimation(.spring(duration: 0.4, bounce: 0.2)) { shown = true }
+        }
+    }
+}
+
+/// «Кто прочитал» своё сообщение в группе: список участников, дочитавших до него.
+private struct ReadersSheet: View {
+    var message: Message
+    var store: ChatStore
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var response: ReadersResponse?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let response {
+                    if response.readers.isEmpty {
+                        ContentUnavailableView(
+                            "Ещё никто не прочитал",
+                            systemImage: "eye.slash",
+                            description: Text("Здесь появятся участники, которые откроют сообщение.")
+                        )
+                        .listRowBackground(Color.clear)
+                    } else {
+                        Section {
+                            ForEach(response.readers) { reader in
+                                HStack(spacing: 12) {
+                                    AvatarView(name: reader.displayName, style: reader.style, size: 36)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(reader.displayName)
+                                        Text("@\(reader.username)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        } footer: {
+                            if let total = response.total, total > 0 {
+                                Text("Прочитали \(response.readers.count) из \(total)")
+                            }
+                        }
+                    }
+                } else if let error {
+                    ContentUnavailableView("Не удалось загрузить", systemImage: "exclamationmark.triangle", description: Text(error))
+                        .listRowBackground(Color.clear)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .navigationTitle("Кто прочитал")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                }
+            }
+            .task { await load() }
+            .refreshable { await load() }
+        }
+    }
+
+    private func load() async {
+        do {
+            response = try await store.readers(of: message)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

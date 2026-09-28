@@ -51,6 +51,11 @@ struct RootView: View {
             CallScreen()
                 .environment(app)
         }
+        .sheet(item: $app.invite) { invite in
+            InviteSheet(invite: invite)
+                .environment(app)
+                .presentationDetents([.medium])
+        }
         .overlay(alignment: .top) {
             if let notice = app.notice {
                 NoticeBanner(text: notice) { app.notice = nil }
@@ -388,5 +393,50 @@ private struct StackTabBarVisibility: ViewModifier {
                 guard value != isHidden else { return }
                 withAnimation(.smooth(duration: 0.3)) { isHidden = value }
             }
+    }
+}
+
+/// Приглашение в группу по ссылке: аватар, название, число участников и «Вступить».
+private struct InviteSheet: View {
+    var invite: InvitePreview
+    @Environment(AppModel.self) private var app
+    @State private var joining = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            AvatarView(name: invite.title, style: invite.style, size: 88)
+            VStack(spacing: 4) {
+                Text(invite.title)
+                    .font(.title2.weight(.bold))
+                    .multilineTextAlignment(.center)
+                Text("Группа · \(Formatters.members(invite.membersCount))")
+                    .foregroundStyle(.secondary)
+            }
+            Text("Вас пригласили в группу по ссылке.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                joining = true
+                Task {
+                    await app.joinInvite(invite)
+                    joining = false
+                }
+            } label: {
+                Group {
+                    if joining {
+                        ProgressView()
+                    } else {
+                        Text("Вступить в группу").fontWeight(.semibold)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(joining)
+            Button("Не сейчас") { app.invite = nil }
+                .disabled(joining)
+        }
+        .padding(24)
+        .frame(maxHeight: .infinity)
     }
 }

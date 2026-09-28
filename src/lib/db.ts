@@ -166,8 +166,12 @@ type ChangeBus = { emitter: EventEmitter; counter: number };
 type Ephemeral = {
   seen: Map<string, number>;
   seenSaved: Map<string, number>;
-  typing: Map<string, Map<string, number>>; // chatId → userId → до какого момента
+  typing: Map<string, Map<string, TypingMark>>; // chatId → userId → что делает и до какого момента
 };
+
+// Что делает участник: пишет текст, записывает голосовое или кружок.
+export type TypingKind = "text" | "voice" | "video";
+type TypingMark = { until: number; kind: TypingKind };
 
 // На globalThis: Next может загрузить модуль несколькими копиями (по одной
 // на бандл роута), а соединение с базой и шина событий должны быть одни.
@@ -298,7 +302,7 @@ export function lastSeenOf(userId: string, stored: number): number {
   return Math.max(stored, ephemeral.seen.get(userId) ?? 0);
 }
 
-export function markTyping(chatId: string, userId: string, until: number): void {
+export function markTyping(chatId: string, userId: string, until: number, kind: TypingKind = "text"): void {
   const now = Date.now();
   let chat = ephemeral.typing.get(chatId);
   if (!chat) {
@@ -306,10 +310,10 @@ export function markTyping(chatId: string, userId: string, until: number): void 
     ephemeral.typing.set(chatId, chat);
   }
   if (until <= now) chat.delete(userId);
-  else chat.set(userId, until);
+  else chat.set(userId, { until, kind });
   // Заодно подчищаем истёкшие метки во всех чатах.
   for (const [id, users] of ephemeral.typing) {
-    for (const [user, at] of users) if (at <= now) users.delete(user);
+    for (const [user, mark] of users) if (mark.until <= now) users.delete(user);
     if (users.size === 0) ephemeral.typing.delete(id);
   }
   signalChange();
@@ -317,10 +321,15 @@ export function markTyping(chatId: string, userId: string, until: number): void 
 
 // Кто сейчас печатает в чате (userId), без истёкших меток.
 export function typingIn(chatId: string): string[] {
+  return typingActivityIn(chatId).map((t) => t.userId);
+}
+
+// То же с видом действия: текст, голосовое, кружок.
+export function typingActivityIn(chatId: string): { userId: string; kind: TypingKind }[] {
   const now = Date.now();
   const chat = ephemeral.typing.get(chatId);
   if (!chat) return [];
-  return [...chat].filter(([, until]) => until > now).map(([userId]) => userId);
+  return [...chat].filter(([, mark]) => mark.until > now).map(([userId, mark]) => ({ userId, kind: mark.kind }));
 }
 
 export function clearTyping(chatId: string, userId: string): void {

@@ -20,6 +20,8 @@ final class AssistantStream {
     }
 
     private(set) var phase: Phase = .idle
+    /// Что Kilin делает, пока текста нет: «Ищу: …», «Читаю сайт…» (поиск в интернете).
+    private(set) var activity: String?
     /// Текст ответа, пока он печатается и пока готовое сообщение не пришло в ленту.
     private(set) var text = ""
     /// Ответ сохранён на сервере под этим id — ждём его в ленте.
@@ -74,6 +76,7 @@ final class AssistantStream {
         generationId = nil
         savedMessageId = nil
         text = ""
+        activity = nil
         phase = .idle
     }
 
@@ -137,6 +140,7 @@ final class AssistantStream {
         var text: String?
         var messageId: String?
         var message: String?
+        var activity: String?
     }
 
     private func apply(_ event: String, _ payload: Payload) {
@@ -153,14 +157,17 @@ final class AssistantStream {
             if savedMessageId != nil, payload.text?.isEmpty != false { savedMessageId = nil }
             if text != (payload.text ?? "") { text = payload.text ?? "" }
             if self.phase != phase { self.phase = phase }
+            if activity != payload.activity { activity = payload.activity }
         case "delta":
             guard let chunk = payload.text, payload.id == generationId else { return }
             if phase != .writing { phase = .writing }
+            if activity != nil { activity = nil }
             buffer += chunk
             scheduleFlush()
         case "done":
             flush()
             generationId = nil
+            activity = nil
             if let messageId = payload.messageId, !text.isEmpty {
                 savedMessageId = messageId
             } else {
@@ -171,11 +178,13 @@ final class AssistantStream {
         case "error":
             flush()
             generationId = nil
+            activity = nil
             if savedMessageId == nil { text = "" }
             phase = .failed(payload.message ?? "Kilin не смог ответить")
         case "idle":
             dropBuffer()
             generationId = nil
+            activity = nil
             if savedMessageId == nil { text = "" }
             if phase != .idle { phase = .idle }
         default:

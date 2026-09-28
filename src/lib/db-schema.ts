@@ -173,6 +173,19 @@ const MIGRATIONS: string[] = [
     created_at     INTEGER NOT NULL
   );
   `,
+
+  // 2 — кто может добавлять в группы (everyone | contacts | nobody) и
+  // ссылки-приглашения в группы (одна действующая на группу).
+  `
+  ALTER TABLE users ADD COLUMN group_invites TEXT NOT NULL DEFAULT 'everyone';
+
+  CREATE TABLE group_links (
+    code       TEXT PRIMARY KEY,
+    chat_id    TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -13,7 +13,17 @@ import {
   userById,
   type MessageRow,
 } from "./rows";
-import { LlmError, llmConfig, streamCompletion } from "./assistant-llm";
+import {
+  LlmError,
+  llmConfig,
+  parseArguments,
+  streamCompletion,
+  type LlmTool,
+  type LlmToolCall,
+  type LlmToolResult,
+  type LlmTurn,
+} from "./assistant-llm";
+import { formatSearchResults, openUrl, WebError, webSearch, webToolsEnabled } from "./web-tools";
 import { buildContext, buildSystemPrompt, plainPreview, validTimeZone } from "./assistant-prompt";
 import { pushToUser } from "./push";
 import { hitRateLimit } from "./rate-limit";
@@ -30,6 +40,11 @@ import { SUPPORT_DISPLAY_NAME, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./suppo
   Новое сообщение во время ответа отменяет его и запускает новый — уже
   с учётом всего сказанного.
 
+  Интернет: модель может искать (web_search) и открывать страницы
+  (open_url) — свой «браузер» сервера, web-tools.ts. Пока идёт поиск, фаза —
+  thinking, а в снимке состояния есть activity («Ищу: …»): старые сборки
+  покажут «думает…», новые — что именно Kilin делает.
+
   Состояние живёт в памяти процесса (служба kilin-api — один процесс).
   Если процессов несколько, ответ всё равно придёт — просто без потока.
 */
@@ -37,7 +52,7 @@ import { SUPPORT_DISPLAY_NAME, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./suppo
 export type AssistantPhase = "waiting" | "thinking" | "writing";
 
 export type AssistantEvent =
-  | { type: "state"; id: string; phase: AssistantPhase; text: string }
+  | { type: "state"; id: string; phase: AssistantPhase; text: string; activity?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; messageId: string | null }
   | { type: "error"; id: string; message: string }
@@ -49,6 +64,8 @@ type Live = {
   userId: string;
   phase: AssistantPhase;
   text: string;
+  // Что Kilin делает, пока нет текста: «Ищу: …», «Читаю сайт …».
+  activity: string | null;
   controller: AbortController;
   timer: ReturnType<typeof setTimeout> | null;
   typing: ReturnType<typeof setInterval> | null;
@@ -88,7 +105,13 @@ function emit(chatId: string, event: AssistantEvent): void {
 }
 
 function stateOf(live: Live): AssistantEvent {
-  return { type: "state", id: live.id, phase: live.phase, text: live.text };
+  return {
+    type: "state",
+    id: live.id,
+    phase: live.phase,
+    text: live.text,
+    ...(live.activity ? { activity: live.activity } : {}),
+  };
 }
 
 export function rememberTimeZone(userId: string, value: string | null): void {
@@ -124,6 +147,7 @@ export function scheduleAssistantReply(chatId: string, userId: string, delayMs =
     userId,
     phase: "waiting",
     text: "",
+    activity: null,
     controller: new AbortController(),
     timer: null,
     typing: null,
@@ -181,6 +205,13 @@ function fail(live: Live, message: string): void {
 function setPhase(live: Live, phase: AssistantPhase): void {
   if (live.phase === phase) return;
   live.phase = phase;
+  if (phase === "writing") live.activity = null;
+  emit(live.chatId, stateOf(live));
+}
+
+function setActivity(live: Live, activity: string): void {
+  live.phase = "thinking";
+  live.activity = activity;
   emit(live.chatId, stateOf(live));
 }
 
@@ -223,33 +254,94 @@ async function run(live: Live): Promise<void> {
     if (chosen) config.model = chosen;
     const messages = buildContext(contextSource(chatId), userId);
     if (!user || messages.length === 0 || messages[messages.length - 1].role !== "user") return;
+    const tools = webToolsEnabled() && !toolsUnsupported() ? WEB_TOOLS : undefined;
     const system = buildSystemPrompt({
       firstName: user.firstName,
       username: user.username,
       timeZone: registry.timeZones.get(userId) ?? null,
+      web: tools !== undefined,
     });
 
     let truncated = false;
-    for await (const event of streamCompletion(config, system, messages, controller.signal)) {
-      if (event.type === "thinking") {
-        if (live.phase === "waiting") setPhase(live, "thinking");
-      } else if (event.type === "text") {
-        if (live.phase !== "writing") {
-          // Начало ответа без пустых строк, которыми модели иногда его открывают.
-          const text = live.text ? event.text : event.text.replace(/^\s+/, "");
-          if (!text) continue;
-          // Сначала смена фазы (снимок без текста), потом сам кусок —
-          // иначе клиент получил бы его дважды: в снимке и в дельте.
-          setPhase(live, "writing");
-          live.text += text;
-          emit(chatId, { type: "delta", id: live.id, text });
-        } else {
-          live.text += event.text;
-          emit(chatId, { type: "delta", id: live.id, text: event.text });
+    const turns: LlmTurn[] = [...messages];
+    let toolCallsUsed = 0;
+    // После поиска ответ продолжается с новой строки, если что-то уже написано.
+    let needsBreak = false;
+    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+      let calls: LlmToolCall[] = [];
+      let roundText = "";
+      try {
+        for await (const event of streamCompletion(config, system, turns, controller.signal, tools)) {
+          if (event.type === "thinking") {
+            if (live.phase === "waiting") setPhase(live, "thinking");
+          } else if (event.type === "text") {
+            roundText += event.text;
+            if (live.phase !== "writing") {
+              // Начало ответа без пустых строк, которыми модели иногда его открывают.
+              let text = live.text ? event.text : event.text.replace(/^\s+/, "");
+              if (!text) continue;
+              if (needsBreak) {
+                text = "\n\n" + text.replace(/^\s+/, "");
+                needsBreak = false;
+              }
+              // Сначала смена фазы (снимок без текста), потом сам кусок —
+              // иначе клиент получил бы его дважды: в снимке и в дельте.
+              setPhase(live, "writing");
+              live.text += text;
+              emit(chatId, { type: "delta", id: live.id, text });
+            } else {
+              live.text += event.text;
+              emit(chatId, { type: "delta", id: live.id, text: event.text });
+            }
+          } else if (event.type === "tool_calls") {
+            calls = event.calls;
+          } else if (event.type === "done") {
+            truncated = event.truncated;
+          }
         }
-      } else if (event.type === "done") {
-        truncated = event.truncated;
+      } catch (error) {
+        // Прокси не умеет инструменты — отвечаем без интернета и запоминаем это.
+        if (tools && round === 0 && !live.text && error instanceof LlmError && (error.status === 400 || error.status === 422)) {
+          markToolsUnsupported();
+          for await (const event of streamCompletion(config, system, messages, controller.signal)) {
+            if (event.type === "text") {
+              const text = live.text ? event.text : event.text.replace(/^\s+/, "");
+              if (!text) continue;
+              setPhase(live, "writing");
+              live.text += text;
+              emit(chatId, { type: "delta", id: live.id, text });
+            } else if (event.type === "done") {
+              truncated = event.truncated;
+            }
+          }
+          break;
+        }
+        throw error;
       }
+      if (calls.length === 0 || !tools) break;
+
+      turns.push({
+        role: "assistant",
+        content: roundText ? [{ type: "text", text: roundText }] : [],
+        toolCalls: calls,
+      });
+      const results: LlmToolResult[] = [];
+      for (const call of calls) {
+        if (controller.signal.aborted) return;
+        toolCallsUsed += 1;
+        // Лимит исчерпан — модель получает отказ и отвечает по уже найденному.
+        const overLimit = round >= MAX_TOOL_ROUNDS - 1 || toolCallsUsed > MAX_TOOL_CALLS;
+        results.push({
+          id: call.id,
+          name: call.name,
+          content: overLimit
+            ? "Лимит поиска на этот ответ исчерпан — ответь по уже найденному."
+            : await runTool(live, call, controller.signal),
+        });
+      }
+      if (controller.signal.aborted) return;
+      turns.push({ role: "tool", results });
+      if (live.text) needsBreak = true;
     }
 
     const text = live.text.trim();
@@ -288,6 +380,76 @@ async function run(live: Live): Promise<void> {
       emit(chatId, { type: "done", id: live.id, messageId: null });
     }
     finish(live);
+  }
+}
+
+/* ----- Интернет: инструменты модели ----- */
+
+const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_CALLS = 10;
+
+const WEB_TOOLS: LlmTool[] = [
+  {
+    name: "web_search",
+    description:
+      "Поиск в интернете. Возвращает до 8 результатов: заголовок, адрес, фрагмент. Используй для свежих новостей, фактов, цен, расписаний, законов, документации и всего, в чём не уверен. Запрос — коротко, как в поисковике.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "Поисковый запрос" } },
+      required: ["query"],
+    },
+  },
+  {
+    name: "open_url",
+    description:
+      "Открыть страницу по адресу и прочитать её текст (HTML, JSON, XML или простой текст; до 12 000 символов, в конце — ссылки со страницы). Используй, чтобы прочитать найденное в поиске или ссылку от собеседника.",
+    parameters: {
+      type: "object",
+      properties: { url: { type: "string", description: "Полный адрес, начиная с http:// или https://" } },
+      required: ["url"],
+    },
+  },
+];
+
+// Прокси нейросети отверг запрос с инструментами — какое-то время без них.
+let toolsOffUntil = 0;
+function toolsUnsupported(): boolean {
+  return Date.now() < toolsOffUntil;
+}
+function markToolsUnsupported(): void {
+  toolsOffUntil = Date.now() + 10 * 60_000;
+  console.warn("[assistant] API не принял инструменты — Kilin отвечает без интернета 10 минут");
+}
+
+function hostOf(raw: string): string {
+  try {
+    return new URL(raw).hostname.replace(/^www\./, "");
+  } catch {
+    return raw.slice(0, 40);
+  }
+}
+
+async function runTool(live: Live, call: LlmToolCall, signal: AbortSignal): Promise<string> {
+  const args = parseArguments(call.arguments);
+  try {
+    if (call.name === "web_search") {
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      if (!query) return "Ошибка: пустой запрос.";
+      setActivity(live, `Ищу: ${query.slice(0, 60)}`);
+      return formatSearchResults(query, await webSearch(query, signal));
+    }
+    if (call.name === "open_url") {
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      if (!url) return "Ошибка: нет адреса.";
+      setActivity(live, `Читаю ${hostOf(url)}`);
+      return await openUrl(url, signal);
+    }
+    return `Ошибка: неизвестный инструмент ${call.name}.`;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (error instanceof WebError) return `Ошибка: ${error.message}`;
+    console.error("[assistant] инструмент", call.name, error instanceof Error ? error.message : error);
+    return "Ошибка: не удалось получить данные.";
   }
 }
 

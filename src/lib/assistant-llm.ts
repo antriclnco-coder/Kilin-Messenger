@@ -12,17 +12,30 @@
     KILIN_AI_MAX_TOKENS  предел длины ответа, по умолчанию 4096
 
   Оба формата сводятся к одному потоку событий: кусок текста, признак
-  «модель думает», конец (с причиной) — дальше runner не знает, какой
-  протокол был.
+  «модель думает», вызов инструментов (поиск, открыть страницу), конец
+  (с причиной) — дальше runner не знает, какой протокол был.
 */
 
 export type LlmImage = { mediaType: string; base64: string };
 export type LlmPart = { type: "text"; text: string } | { type: "image"; image: LlmImage };
 export type LlmMessage = { role: "user" | "assistant"; content: LlmPart[] };
 
+// Инструменты: модель просит вызвать функцию (arguments — JSON-строка),
+// сервер выполняет и возвращает результат следующим ходом.
+export type LlmTool = { name: string; description: string; parameters: Record<string, unknown> };
+export type LlmToolCall = { id: string; name: string; arguments: string };
+export type LlmToolResult = { id: string; name: string; content: string };
+
+// Ход диалога: реплика (у ответа модели — возможно, с вызовами) или результаты инструментов.
+export type LlmTurn =
+  | { role: "user"; content: LlmPart[] }
+  | { role: "assistant"; content: LlmPart[]; toolCalls?: LlmToolCall[] }
+  | { role: "tool"; results: LlmToolResult[] };
+
 export type LlmEvent =
   | { type: "text"; text: string }
   | { type: "thinking" }
+  | { type: "tool_calls"; calls: LlmToolCall[] }
   | { type: "done"; truncated: boolean };
 
 export class LlmError extends Error {
@@ -61,8 +74,9 @@ const IDLE_TIMEOUT_MS = 90_000;
 export async function* streamCompletion(
   config: LlmConfig,
   system: string,
-  messages: LlmMessage[],
+  messages: LlmTurn[],
   signal: AbortSignal,
+  tools?: LlmTool[],
 ): AsyncGenerator<LlmEvent> {
   const idle = new AbortController();
   const combined = AbortSignal.any([signal, idle.signal]);
@@ -75,8 +89,8 @@ export async function* streamCompletion(
   try {
     const request =
       config.protocol === "anthropic"
-        ? anthropicRequest(config, system, messages)
-        : openaiRequest(config, system, messages);
+        ? anthropicRequest(config, system, messages, tools)
+        : openaiRequest(config, system, messages, tools);
 
     let response: Response;
     try {
@@ -98,7 +112,7 @@ export async function* streamCompletion(
       throw new LlmError(describeHttpError(response.status, raw), response.status);
     }
 
-    const parse = config.protocol === "anthropic" ? anthropicParser() : parseOpenAi;
+    const parse = config.protocol === "anthropic" ? anthropicParser() : openaiParser();
     let finished = false;
     try {
       for await (const data of sseData(response.body, touch)) {
@@ -126,7 +140,8 @@ export async function* streamCompletion(
 
 // ---------- Формат OpenAI (/chat/completions) ----------
 
-function openaiRequest(config: LlmConfig, system: string, messages: LlmMessage[]) {
+function openaiRequest(config: LlmConfig, system: string, messages: LlmTurn[], tools?: LlmTool[]) {
+  const plain = (parts: LlmPart[]) => parts.map((p) => (p.type === "text" ? p.text : "")).join("\n\n");
   return {
     url: `${config.baseUrl}/chat/completions`,
     headers: {
@@ -138,55 +153,120 @@ function openaiRequest(config: LlmConfig, system: string, messages: LlmMessage[]
       model: config.model,
       stream: true,
       max_tokens: config.maxTokens,
+      ...(tools && tools.length > 0
+        ? {
+            tools: tools.map((t) => ({
+              type: "function",
+              function: { name: t.name, description: t.description, parameters: t.parameters },
+            })),
+          }
+        : {}),
       messages: [
         { role: "system", content: system },
-        ...messages.map((m) => ({
-          role: m.role,
-          // Ответы ассистента — строкой: не все прокси принимают массив у assistant.
-          content:
-            m.role === "assistant" || m.content.every((p) => p.type === "text")
-              ? m.content.map((p) => (p.type === "text" ? p.text : "")).join("\n\n")
-              : m.content.map((p) =>
-                  p.type === "text"
-                    ? { type: "text", text: p.text }
-                    : {
-                        type: "image_url",
-                        image_url: { url: `data:${p.image.mediaType};base64,${p.image.base64}` },
-                      },
-                ),
-        })),
+        ...messages.flatMap((m): Record<string, unknown>[] => {
+          if (m.role === "tool") {
+            return m.results.map((r) => ({ role: "tool", tool_call_id: r.id, content: r.content }));
+          }
+          if (m.role === "assistant") {
+            // Ответы ассистента — строкой: не все прокси принимают массив у assistant.
+            return [
+              {
+                role: "assistant",
+                content: plain(m.content) || (m.toolCalls?.length ? null : ""),
+                ...(m.toolCalls?.length
+                  ? {
+                      tool_calls: m.toolCalls.map((c) => ({
+                        id: c.id,
+                        type: "function",
+                        function: { name: c.name, arguments: c.arguments || "{}" },
+                      })),
+                    }
+                  : {}),
+              },
+            ];
+          }
+          return [
+            {
+              role: "user",
+              content: m.content.every((p) => p.type === "text")
+                ? plain(m.content)
+                : m.content.map((p) =>
+                    p.type === "text"
+                      ? { type: "text", text: p.text }
+                      : {
+                          type: "image_url",
+                          image_url: { url: `data:${p.image.mediaType};base64,${p.image.base64}` },
+                        },
+                  ),
+            },
+          ];
+        }),
       ],
     },
   };
 }
 
-function* parseOpenAi(data: string): Generator<LlmEvent> {
-  if (data === "[DONE]") {
-    yield { type: "done", truncated: false };
-    return;
+// Вызовы инструментов приходят кусками (delta.tool_calls с index) — собираем.
+// Состояние своё у каждого потока.
+function openaiParser(): (data: string) => Generator<LlmEvent> {
+  const calls = new Map<number, LlmToolCall>();
+  let flushed = false;
+  function* flushCalls(): Generator<LlmEvent> {
+    if (flushed || calls.size === 0) return;
+    flushed = true;
+    const list = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.name);
+    if (list.length > 0) yield { type: "tool_calls", calls: list };
   }
-  const json = safeJson(data) as {
-    error?: { message?: string } | string;
-    choices?: {
-      delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
-      finish_reason?: string | null;
-    }[];
-  } | null;
-  if (!json) return;
-  if (json.error) throw new LlmError(apiErrorText(json.error));
-  const choice = json.choices?.[0];
-  if (!choice) return;
-  const delta = choice.delta;
-  if (delta?.reasoning_content || delta?.reasoning) yield { type: "thinking" };
-  if (typeof delta?.content === "string" && delta.content) yield { type: "text", text: delta.content };
-  if (choice.finish_reason) {
-    yield { type: "done", truncated: choice.finish_reason === "length" || choice.finish_reason === "max_tokens" };
-  }
+  return function* parseOpenAi(data: string): Generator<LlmEvent> {
+    if (data === "[DONE]") {
+      yield* flushCalls();
+      yield { type: "done", truncated: false };
+      return;
+    }
+    const json = safeJson(data) as {
+      error?: { message?: string } | string;
+      choices?: {
+        delta?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+          tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
+        };
+        finish_reason?: string | null;
+      }[];
+    } | null;
+    if (!json) return;
+    if (json.error) throw new LlmError(apiErrorText(json.error));
+    const choice = json.choices?.[0];
+    if (!choice) return;
+    const delta = choice.delta;
+    if (delta?.reasoning_content || delta?.reasoning) yield { type: "thinking" };
+    if (typeof delta?.content === "string" && delta.content) yield { type: "text", text: delta.content };
+    for (const part of delta?.tool_calls ?? []) {
+      const index = part.index ?? calls.size;
+      const call = calls.get(index) ?? { id: "", name: "", arguments: "" };
+      if (part.id) call.id = part.id;
+      if (part.function?.name) call.name += part.function.name;
+      if (part.function?.arguments) call.arguments += part.function.arguments;
+      if (!call.id) call.id = `call_${index}`;
+      calls.set(index, call);
+    }
+    if (choice.finish_reason) {
+      yield* flushCalls();
+      yield { type: "done", truncated: choice.finish_reason === "length" || choice.finish_reason === "max_tokens" };
+    }
+  };
 }
 
 // ---------- Формат Anthropic (/messages) ----------
 
-function anthropicRequest(config: LlmConfig, system: string, messages: LlmMessage[]) {
+function anthropicRequest(config: LlmConfig, system: string, messages: LlmTurn[], tools?: LlmTool[]) {
+  const parts = (content: LlmPart[]) =>
+    content.map((p) =>
+      p.type === "text"
+        ? { type: "text", text: p.text }
+        : { type: "image", source: { type: "base64", media_type: p.image.mediaType, data: p.image.base64 } },
+    );
   return {
     url: `${config.baseUrl}/messages`,
     headers: {
@@ -201,28 +281,49 @@ function anthropicRequest(config: LlmConfig, system: string, messages: LlmMessag
       stream: true,
       max_tokens: config.maxTokens,
       system,
-      messages: messages.map((m) => ({
-        role: m.role,
-        content: m.content.map((p) =>
-          p.type === "text"
-            ? { type: "text", text: p.text }
-            : { type: "image", source: { type: "base64", media_type: p.image.mediaType, data: p.image.base64 } },
-        ),
-      })),
+      ...(tools && tools.length > 0
+        ? { tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) }
+        : {}),
+      messages: messages.map((m) => {
+        if (m.role === "tool") {
+          return {
+            role: "user",
+            content: m.results.map((r) => ({ type: "tool_result", tool_use_id: r.id, content: r.content })),
+          };
+        }
+        if (m.role === "assistant" && m.toolCalls?.length) {
+          return {
+            role: "assistant",
+            content: [
+              ...parts(m.content.filter((p) => p.type !== "text" || p.text.trim())),
+              ...m.toolCalls.map((c) => ({ type: "tool_use", id: c.id, name: c.name, input: parseArguments(c.arguments) })),
+            ],
+          };
+        }
+        return { role: m.role, content: parts(m.content) };
+      }),
     },
   };
+}
+
+// Аргументы вызова — объект; кривой JSON от модели превращаем в пустой.
+export function parseArguments(raw: string): Record<string, unknown> {
+  const value = safeJson(raw || "{}");
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 // Конец ответа у Anthropic — message_stop; причину несёт message_delta перед ним.
 // Состояние своё у каждого потока: ответы разным людям идут параллельно.
 function anthropicParser(): (data: string) => Generator<LlmEvent> {
   let truncated = false;
+  const calls = new Map<number, LlmToolCall>();
   return function* parseAnthropic(data: string): Generator<LlmEvent> {
     const json = safeJson(data) as {
       type?: string;
+      index?: number;
       error?: { message?: string };
-      delta?: { type?: string; text?: string; stop_reason?: string };
-      content_block?: { type?: string };
+      delta?: { type?: string; text?: string; stop_reason?: string; partial_json?: string };
+      content_block?: { type?: string; id?: string; name?: string };
     } | null;
     if (!json) return;
     switch (json.type) {
@@ -231,18 +332,31 @@ function anthropicParser(): (data: string) => Generator<LlmEvent> {
       case "content_block_start":
         if (json.content_block?.type === "thinking" || json.content_block?.type === "redacted_thinking") {
           yield { type: "thinking" };
+        } else if (json.content_block?.type === "tool_use") {
+          calls.set(json.index ?? calls.size, {
+            id: json.content_block.id ?? `call_${calls.size}`,
+            name: json.content_block.name ?? "",
+            arguments: "",
+          });
         }
         return;
       case "content_block_delta":
         if (json.delta?.type === "text_delta" && json.delta.text) yield { type: "text", text: json.delta.text };
         else if (json.delta?.type === "thinking_delta") yield { type: "thinking" };
+        else if (json.delta?.type === "input_json_delta") {
+          const call = calls.get(json.index ?? -1);
+          if (call) call.arguments += json.delta.partial_json ?? "";
+        }
         return;
       case "message_delta":
         if (json.delta?.stop_reason === "max_tokens") truncated = true;
         return;
-      case "message_stop":
+      case "message_stop": {
+        const list = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.name);
+        if (list.length > 0) yield { type: "tool_calls", calls: list };
         yield { type: "done", truncated };
         return;
+      }
     }
   };
 }

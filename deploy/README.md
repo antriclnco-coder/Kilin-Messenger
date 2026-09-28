@@ -75,6 +75,7 @@ systemctl restart kilin-api
 | `KILIN_AI_PROTOCOL` | `openai` | формат API: `openai` (`/chat/completions`) или `anthropic` (`/messages`) |
 | `KILIN_AI_MAX_TOKENS` | `4096` | предел длины одного ответа |
 | `KILIN_AI_HOURLY_LIMIT`, `KILIN_AI_DAILY_LIMIT` | `60`, `300` | сколько ответов в час и в сутки получает один человек |
+| `KILIN_AI_WEB` | включено | `0` — Kilin без интернета (поиск и чтение сайтов идут с сервера, ключи не нужны) |
 
 Проверка: напишите Kilin в приложении. Если ключа нет или он неверный,
 Kilin так и ответит под своим пузырём; подробности — `journalctl -u kilin-api -f`.

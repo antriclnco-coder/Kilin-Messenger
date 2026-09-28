@@ -41,7 +41,7 @@ struct ThemeEditorView: View {
                 }
 
                 Section("Сообщения собеседника") {
-                    Toggle("Системный серый", isOn: incomingIsSystem)
+                    Toggle("Стандартный (белый)", isOn: incomingIsSystem)
                     if theme.incoming != nil {
                         ColorPicker("Цвет", selection: incomingColor, supportsOpacity: false)
                     }

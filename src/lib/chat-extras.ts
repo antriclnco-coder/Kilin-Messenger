@@ -24,6 +24,7 @@ import {
 } from "./rows";
 import { SUPPORT_USER_ID } from "./support";
 import { scheduleAssistantReply } from "./assistant";
+import { mentionedMemberIds } from "./group-extras";
 
 /*
   Дополнительные возможности чатов: отложенные сообщения, закреплённые
@@ -55,14 +56,17 @@ function snippet(text: string, length = SNIPPET_LENGTH): string {
   return text.length > length ? text.slice(0, length) + "…" : text;
 }
 
-// Получатели нового сообщения: все участники, кроме автора.
-export function recipientsOf(chatId: string, senderId: string): NewMessageAnnouncement["recipients"] {
+// Получатели нового сообщения: все участники, кроме автора. mentioned —
+// упомянут в группе по @логину: ему push приходит, даже если чат без звука.
+export function recipientsOf(chatId: string, senderId: string, text = ""): NewMessageAnnouncement["recipients"] {
   const members = membersOf(chatId).filter((m) => m.userId !== senderId);
   const users = usersByIds(members.map((m) => m.userId));
+  const mentioned = mentionedMemberIds(chatId, senderId, text);
   return members.map((m) => ({
     id: m.userId,
     username: users.get(m.userId)?.username ?? null,
     muted: m.muted,
+    mentioned: mentioned.has(m.userId),
   }));
 }
 
@@ -198,7 +202,7 @@ export function takeDueScheduled(now = Date.now()): NewMessageAnnouncement[] {
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
       assistantChat:
         chat.kind === "dm" && item.senderId !== SUPPORT_USER_ID && companionOf(chat.id, item.senderId) === SUPPORT_USER_ID,
-      recipients: recipientsOf(chat.id, item.senderId),
+      recipients: recipientsOf(chat.id, item.senderId, item.text),
     });
   }
   dropOrphanMedia(orphans);

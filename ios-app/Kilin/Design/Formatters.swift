@@ -112,4 +112,19 @@ enum Formatters {
         if names.count == 1 { return "\(names[0]) печатает…" }
         return "\(names.count) печатают…"
     }
+
+    /// То же с видом действия: «записывает голосовое…», «записывает видео…».
+    /// Новый сервер присылает `activity`; старый — только имена.
+    static func typing(_ names: [String], activity: [TypingActivity], isGroup: Bool) -> String? {
+        guard !activity.isEmpty else { return typing(names, isGroup: isGroup) }
+        if activity.count > 1 {
+            return isGroup ? "\(activity.count) печатают…" : "печатает…"
+        }
+        let action = switch activity[0].kind {
+        case .text: "печатает…"
+        case .voice: "записывает голосовое…"
+        case .video: "записывает видео…"
+        }
+        return isGroup ? "\(activity[0].username) \(action)" : action
+    }
 }

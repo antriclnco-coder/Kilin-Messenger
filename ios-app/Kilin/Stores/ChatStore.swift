@@ -24,6 +24,10 @@ final class ChatStore {
     /// каждой перерисовке экрана.
     private(set) var sections: [TimelineDay] = []
     private(set) var typing: [String] = []
+    /// Кто что делает: печатает, записывает голосовое или кружок.
+    private(set) var typingActivity: [TypingActivity] = []
+    /// Участники группы — для подсказок при упоминании «@».
+    private(set) var members: [ChatMember] = []
     private(set) var loaded = false
     private(set) var total = 0
     /// Закреплённые (последнее закреплённое — первым) и свои отложенные.
@@ -72,6 +76,9 @@ final class ChatStore {
     /// Отложенное обновление: пачка сигналов с сервера — один запрос.
     @ObservationIgnored private var coalescedRefresh: Task<Void, Never>?
     @ObservationIgnored private var lastTypingSent = Date.distantPast
+    /// Пока идёт запись голосового или кружка — раз в 3 с напоминаем серверу.
+    @ObservationIgnored private var activityTask: Task<Void, Never>?
+    @ObservationIgnored private var membersLoaded = false
     @ObservationIgnored private var prepared = false
     /// Номер последнего запроса ленты: ответ более раннего запроса,
     /// пришедший позже, устарел и не должен откатывать ленту назад.
@@ -189,6 +196,7 @@ final class ChatStore {
 
     func stop() {
         if draftSaveTask != nil { saveDraft() }
+        recordingChanged(nil)
         coalescedRefresh?.cancel()
         coalescedRefresh = nil
         assistant?.stop()
@@ -221,6 +229,8 @@ final class ChatStore {
             }
             assistant?.messagesArrived(known)
             if response.typing != typing { typing = response.typing }
+            let activity = response.typingActivity ?? []
+            if activity != typingActivity { typingActivity = activity }
             let freshPinned = response.pinned ?? []
             if freshPinned != pinned { pinned = freshPinned }
             let freshScheduled = response.scheduled ?? []
@@ -574,5 +584,71 @@ final class ChatStore {
         let api = self.api
         let chatId = self.chatId
         Task { await api.sendTyping(chatId) }
+    }
+
+    /// Началась запись голосового (`.voice`) или кружка (`.video`) — собеседники
+    /// видят «записывает…»; nil — запись кончилась (отправили или отменили).
+    func recordingChanged(_ kind: TypingActivity.Kind?) {
+        let wasActive = activityTask != nil
+        activityTask?.cancel()
+        activityTask = nil
+        let api = self.api
+        let chatId = self.chatId
+        guard let kind, kind != .text, !isAssistant else {
+            if wasActive { Task { await api.sendActivity(chatId, kind: "stop") } }
+            return
+        }
+        activityTask = Task {
+            while !Task.isCancelled {
+                await api.sendActivity(chatId, kind: kind.rawValue)
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    // MARK: Группа: упоминания и «кто прочитал»
+
+    /// Участники группы для подсказок «@» — один раз за открытие чата.
+    func loadMembersIfNeeded() async {
+        guard !membersLoaded else { return }
+        membersLoaded = true
+        do {
+            members = try await api.chatInfo(chatId).members
+        } catch {
+            membersLoaded = false
+        }
+    }
+
+    /// Подсказки для «@…» в конце черновика: участники, чей логин или имя
+    /// начинается с набранного. nil — сейчас упоминание не набирается.
+    func mentionSuggestions() -> [ChatMember]? {
+        guard let query = Self.mentionQuery(in: draft) else { return nil }
+        let matches = members.filter { member in
+            guard let username = member.username, username != myUsername else { return false }
+            if query.isEmpty { return true }
+            if username.hasPrefix(query) { return true }
+            return (member.fullName ?? "").lowercased().split(separator: " ").contains { $0.hasPrefix(query) }
+        }
+        return Array(matches.prefix(6))
+    }
+
+    /// «@логин » вместо набранного «@лог».
+    func insertMention(_ username: String) {
+        guard let query = Self.mentionQuery(in: draft) else { return }
+        draft = String(draft.dropLast(query.count + 1)) + "@\(username) "
+    }
+
+    /// Набираемое упоминание: последнее слово черновика начинается с «@».
+    static func mentionQuery(in text: String) -> String? {
+        guard let at = text.lastIndex(of: "@") else { return nil }
+        let tail = text[text.index(after: at)...]
+        // «@» — начало слова, а не часть почты (a@b).
+        if at > text.startIndex, !text[text.index(before: at)].isWhitespace { return nil }
+        guard tail.count <= 20, tail.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
+        return tail.lowercased()
+    }
+
+    func readers(of message: Message) async throws -> ReadersResponse {
+        try await api.readers(chatId, message.id)
     }
 }
