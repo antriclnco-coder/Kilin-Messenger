@@ -49,19 +49,26 @@ struct ComposerTextView: UIViewRepresentable {
             view.selectedTextRange = view.textRange(from: end, to: end)
         }
         // Фокус из SwiftUI → первый ответчик. После текущего прохода
-        // обновления: менять ответчика прямо здесь UIKit не любит.
+        // обновления: менять ответчика прямо здесь UIKit не любит. Желание
+        // читаем заново уже в блоке: за это время поля могли коснуться, и
+        // устаревшее «false» тут же закрыло бы только что открытую клавиатуру.
         if isFocused != view.isFirstResponder {
-            let wantsFocus = isFocused
-            DispatchQueue.main.async {
-                guard view.window != nil, wantsFocus != view.isFirstResponder else { return }
+            let coordinator = context.coordinator
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.window != nil else { return }
+                let wantsFocus = coordinator.parent.isFocused
+                guard wantsFocus != view.isFirstResponder else { return }
                 if wantsFocus { view.becomeFirstResponder() } else { view.resignFirstResponder() }
             }
         }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? view.bounds.width
-        guard width > 0 else { return nil }
+        // Без предложенной ширины (замер «идеального» размера) не отвечаем
+        // нулём: иначе поле сжималось в полоску и в него было не попасть.
+        // Всю ширину даёт `.frame(maxWidth: .infinity)` в ComposerView.
+        var width = proposal.width ?? view.bounds.width
+        if !width.isFinite || width <= 0 { width = 240 }
         let lineHeight = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
         let fitting = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let limit = ceil(lineHeight * CGFloat(maxLines))
