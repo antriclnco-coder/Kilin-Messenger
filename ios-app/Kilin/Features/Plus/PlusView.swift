@@ -1,234 +1,167 @@
 import SwiftUI
 
-/// Экран «Kilin Plus»: что даёт тариф, сравнение с бесплатным, цена.
-/// Покупка пока недоступна: кнопка неактивна, вместо неё — «Сообщить,
-/// когда откроется» (интерес сохраняется на сервере). Каталог, цену и тексты
-/// отдаёт сервер (`PlanStore`), поэтому меняются без новой сборки.
+/// «Kilin Plus»: что входит в тариф, сравнение с бесплатным, цена. Обычный
+/// экран настроек (List) — как «Конфиденциальность» и «Устройства». Покупка
+/// пока недоступна: кнопка неактивна, вместо неё «Сообщить, когда откроется».
+/// Каталог, цену и тексты отдаёт сервер (`PlanStore`).
 struct PlusView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var appeared = false
     @State private var notifyConfirmed = 0
     @State private var notifyError: String?
 
     private var overview: PlanOverview { app.plans.overview }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 26) {
-                    hero
-                    features
-                    comparison
-                    if overview.usage.answersMonth > 0 { usageCard }
-                    Text(overview.footnote)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 4)
-                .padding(.bottom, 24)
-                .frame(maxWidth: 560)
-                .frame(maxWidth: .infinity)
-            }
-            .scrollIndicators(.hidden)
-            .background { PlusBackdrop().ignoresSafeArea() }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Закрыть", systemImage: "xmark") { dismiss() }
-                }
-            }
-            .task { await app.plans.load() }
-            .onAppear { appeared = true }
-            .alert("Не получилось сохранить", isPresented: notifyErrorShown, presenting: notifyError) { _ in
-                Button("Понятно", role: .cancel) {}
-            } message: { message in
-                Text(message)
-            }
+        List {
+            header
+            featuresSection
+            compareSection
+            if overview.usage.answersMonth > 0 { usageSection }
+            purchaseSection
+        }
+        .navigationTitle("Kilin Plus")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await app.plans.load() }
+        .alert("Не получилось сохранить", isPresented: notifyErrorShown, presenting: notifyError) { _ in
+            Button("Понятно", role: .cancel) {}
+        } message: { message in
+            Text(message)
         }
     }
 
-    // MARK: Шапка
+    // MARK: Части экрана
 
-    private var hero: some View {
-        VStack(spacing: 10) {
-            PlusMark(size: 96)
-                .frame(height: 150)
-            HStack(spacing: 8) {
-                Text("Kilin")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                Text("Plus")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .foregroundStyle(PlusStyle.gradient)
-            }
-            Text(overview.plus.tagline)
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            statusChip
-                .padding(.top, 2)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    @ViewBuilder
-    private var statusChip: some View {
-        if overview.hasPlus {
-            Label("Подключён", systemImage: "checkmark.seal.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(PlusStyle.gradient, in: .capsule)
-        } else if !overview.purchase.available {
-            Label("Скоро", systemImage: "clock")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.thinMaterial, in: .capsule)
-        }
-    }
-
-    // MARK: Возможности
-
-    private var features: some View {
-        VStack(spacing: 10) {
-            ForEach(Array(overview.plus.features.enumerated()), id: \.element.id) { index, feature in
-                PlusFeatureRow(feature: feature)
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared || reduceMotion ? 0 : 16)
-                    .animation(.spring(duration: 0.55, bounce: 0.2).delay(Double(index) * 0.06), value: appeared)
-            }
-        }
-    }
-
-    private var comparison: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Сравнение тарифов")
-                .font(.title3.weight(.semibold))
-                .padding(.horizontal, 4)
-                .accessibilityAddTraits(.isHeader)
-            PlusCompareTable(rows: overview.compare, freeName: overview.free.name)
-        }
-    }
-
-    /// «Ваш Kilin»: сколько ответов уже получено — без рублей и лимитов.
-    private var usageCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Ваш Kilin", systemImage: "sparkles")
-                .font(.title3.weight(.semibold))
-                .padding(.horizontal, 4)
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 0) {
-                stat(overview.usage.answersToday, "Ответов сегодня")
-                Divider().frame(height: 40)
-                stat(overview.usage.answersMonth, "Ответов в этом месяце")
-            }
-            .padding(.vertical, 14)
-            .background(.regularMaterial, in: .rect(cornerRadius: 20))
-        }
-    }
-
-    private func stat(_ value: Int, _ title: String) -> some View {
-        VStack(spacing: 2) {
-            Text("\(value)")
-                .font(.system(.title, design: .rounded, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(PlusStyle.gradient)
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: Нижняя панель
-
-    /// Цена и кнопка — плавающая панель на стекле. Пока покупки нет,
-    /// кнопка неактивна и объясняет почему, а ниже — «сообщить об открытии».
-    private var bottomBar: some View {
-        VStack(spacing: 12) {
-            if overview.hasPlus {
-                activeCard
-            } else {
-                priceRow
-                purchaseButton
-                notifyToggle
-            }
-        }
-        .padding(16)
-        .glassEffect(.regular, in: .rect(cornerRadius: 30))
-        .frame(maxWidth: 560)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var priceRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(overview.plus.price?.formatted ?? "—")
-                .font(.system(.title, design: .rounded, weight: .bold))
-            Text("в месяц")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var purchaseButton: some View {
-        Button {
-            // Оплаты в приложении пока нет: кнопка оживёт вместе со StoreKit.
-        } label: {
-            Text(canBuy ? "Подключить Plus" : "Покупка пока недоступна")
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.glassProminent)
-        .controlSize(.large)
-        .tint(PlusStyle.violet)
-        .disabled(!canBuy)
-        .accessibilityHint(canBuy ? "" : overview.purchase.note)
-    }
-
-    private var notifyToggle: some View {
-        Toggle(isOn: notifyBinding) {
-            Label("Сообщить, когда откроется", systemImage: "bell")
-                .font(.subheadline)
-        }
-        .disabled(app.plans.savingNotify)
-        .sensoryFeedback(.success, trigger: notifyConfirmed)
-        .accessibilityHint("Мы сохраним вашу просьбу и сообщим, когда тариф станет доступен")
-    }
-
-    private var activeCard: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "checkmark.seal.fill")
-                .font(.title2)
-                .foregroundStyle(PlusStyle.gradient)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Kilin Plus подключён")
+    private var header: some View {
+        Section {
+            VStack(spacing: 8) {
+                KilinAvatarFace(size: 72)
+                Text(overview.plus.tagline)
                     .font(.headline)
-                if let date = overview.current.untilDate {
-                    Text("Активен до \(date.formatted(date: .long, time: .omitted))")
+                    .multilineTextAlignment(.center)
+                if overview.hasPlus {
+                    Label("Подключён", systemImage: "checkmark.seal.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.tint)
+                } else if !overview.purchase.available {
+                    Text("Скоро")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear)
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private var featuresSection: some View {
+        Section("Что входит") {
+            ForEach(overview.plus.features) { feature in
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(feature.title)
+                        Text(feature.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    PlanIcon(systemName: feature.icon)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private var compareSection: some View {
+        Section {
+            ForEach(overview.compare) { row in
+                LabeledContent {
+                    HStack(spacing: 0) {
+                        cell(row.free)
+                        cell(row.plus, highlighted: true)
+                    }
+                } label: {
+                    Text(row.title)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(row.title): бесплатный — \(spoken(row.free)), Plus — \(spoken(row.plus))")
+            }
+        } header: {
+            HStack(spacing: 0) {
+                Text("Сравнение")
+                Spacer()
+                Text(overview.free.name).frame(width: Self.column)
+                Text("Plus").frame(width: Self.column)
+            }
+        }
+    }
+
+    private var usageSection: some View {
+        Section("Ваш Kilin") {
+            LabeledContent("Ответов сегодня", value: "\(overview.usage.answersToday)")
+            LabeledContent("Ответов в этом месяце", value: "\(overview.usage.answersMonth)")
+        }
+    }
+
+    private var purchaseSection: some View {
+        Section {
+            if overview.hasPlus {
+                if let date = overview.current.untilDate {
+                    LabeledContent("Активен до", value: date.formatted(date: .long, time: .omitted))
+                }
+            } else {
+                LabeledContent("Стоимость") {
+                    Text("\(overview.plus.price?.formatted ?? "—") в месяц")
+                }
+                Button(canBuy ? "Подключить Plus" : "Покупка пока недоступна") {
+                    // Оплаты в приложении пока нет: кнопка оживёт вместе со StoreKit.
+                }
+                .disabled(!canBuy)
+                Toggle(isOn: notifyBinding) {
+                    Text("Сообщить, когда откроется")
+                }
+                .disabled(app.plans.savingNotify)
+                .sensoryFeedback(.success, trigger: notifyConfirmed) { _, _ in app.plans.overview.notify }
+            }
+        } footer: {
+            Text(overview.footnote)
+        }
+    }
+
+    // MARK: Ячейки сравнения
+
+    private static let column: CGFloat = 84
+
+    @ViewBuilder
+    private func cell(_ value: String, highlighted: Bool = false) -> some View {
+        Group {
+            switch value {
+            case "yes":
+                Image(systemName: "checkmark")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(highlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            case "no":
+                Image(systemName: "minus")
+                    .foregroundStyle(.tertiary)
+            default:
+                Text(value)
+                    .font(.footnote)
+                    .foregroundStyle(highlighted ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .frame(width: Self.column)
+    }
+
+    private func spoken(_ value: String) -> String {
+        switch value {
+        case "yes": "есть"
+        case "no": "нет"
+        default: value
+        }
     }
 
     // MARK: Данные и действия
@@ -257,5 +190,23 @@ struct PlusView: View {
             get: { notifyError != nil },
             set: { if !$0 { notifyError = nil } }
         )
+    }
+}
+
+/// Значок возможности: контурный SF Symbol на мягкой плашке в цвет темы —
+/// такой же, как у строк настроек (`SettingsIcon`).
+private struct PlanIcon: View {
+    var systemName: String
+
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 30
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(.tint)
+            .frame(width: size, height: size)
+            .background(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14), in: .rect(cornerRadius: size * 0.28))
+            .accessibilityHidden(true)
     }
 }
