@@ -260,7 +260,11 @@ final class ChatListStore {
     /// Чат открыли — счётчик гасим сразу, не дожидаясь опроса.
     func markRead(_ chatId: String) {
         guard let index = chats.firstIndex(where: { $0.id == chatId }), chats[index].unread > 0 else { return }
-        chats[index].unread = 0
+        // Одним присвоением: каждое изменение `chats` пересчитывает список.
+        var chat = chats[index]
+        chat.unread = 0
+        chat.mentions = 0
+        chats[index] = chat
     }
 
     func setMuted(_ chatId: String, _ muted: Bool) async {

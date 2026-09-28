@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Информация о группе: участники, админы, название и аватар.
 struct GroupInfoView: View {
@@ -12,6 +13,9 @@ struct GroupInfoView: View {
     @State private var editingAvatar = false
     @State private var addingMembers = false
     @State private var confirmLeave = false
+    @State private var inviteCode: String?
+    @State private var loadingInvite = false
+    @State private var confirmResetInvite = false
 
     var body: some View {
         List {
@@ -55,6 +59,10 @@ struct GroupInfoView: View {
                         }
                         Button("Добавить участников", systemImage: "person.badge.plus") { addingMembers = true }
                     }
+                }
+
+                if info.isAdmin {
+                    inviteSection
                 }
 
                 Section("Участники") {
@@ -102,15 +110,18 @@ struct GroupInfoView: View {
                 CreateGroupView(
                     onCreated: { joined in
                         let names = joined.split(separator: ",").map(String.init)
-                        Task {
-                            await perform("addMembers", ["usernames": names])
-                        }
+                        Task { await addMembers(names) }
                     },
                     existingMembers: Set(info?.members.compactMap(\.username) ?? []),
                     addMode: true
                 )
                 .environment(app)
             }
+        }
+        .confirmationDialog("Заменить ссылку?", isPresented: $confirmResetInvite, titleVisibility: .visible) {
+            Button("Заменить", role: .destructive) { Task { await loadInvite(reset: true) } }
+        } message: {
+            Text("Старая ссылка перестанет работать — по ней больше нельзя будет вступить.")
         }
         .confirmationDialog("Покинуть группу?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Покинуть", role: .destructive) {
@@ -157,9 +168,80 @@ struct GroupInfoView: View {
         }
     }
 
+    // MARK: Ссылка-приглашение
+
+    private var inviteURL: URL? {
+        inviteCode.map { AppConfig.serverURL.appending(path: "join").appending(path: $0) }
+    }
+
+    @ViewBuilder
+    private var inviteSection: some View {
+        Section {
+            if let url = inviteURL {
+                ShareLink(item: url, subject: Text("Приглашение в группу"), message: Text("Вступайте в группу в Kilin")) {
+                    Label("Поделиться ссылкой", systemImage: "square.and.arrow.up")
+                }
+                Button("Скопировать ссылку", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.url = url
+                    app.notice = "Ссылка скопирована"
+                }
+                Button("Заменить ссылку", systemImage: "arrow.triangle.2.circlepath", role: .destructive) {
+                    confirmResetInvite = true
+                }
+            } else {
+                Button {
+                    Task { await loadInvite(reset: false) }
+                } label: {
+                    LabeledContent {
+                        if loadingInvite { ProgressView() }
+                    } label: {
+                        Label("Создать ссылку-приглашение", systemImage: "link.badge.plus")
+                    }
+                }
+                .disabled(loadingInvite)
+            }
+        } header: {
+            Text("Ссылка-приглашение")
+        } footer: {
+            if let url = inviteURL {
+                Text("\(url.absoluteString)\nПо ссылке вступит любой, у кого есть Kilin, — даже если он запретил добавлять себя в группы.")
+            } else {
+                Text("Отправьте ссылку в любой мессенджер — по ней можно вступить в группу самому.")
+            }
+        }
+    }
+
+    private func loadInvite(reset: Bool) async {
+        loadingInvite = true
+        defer { loadingInvite = false }
+        do {
+            inviteCode = try await app.api.inviteLink(chatId, reset: reset)
+            if reset { app.notice = "Ссылка заменена" }
+        } catch {
+            app.notice = error.localizedDescription
+        }
+    }
+
+    /// Добавить участников; кто запретил приглашать себя — сообщаем, что его пропустили.
+    private func addMembers(_ names: [String]) async {
+        do {
+            let result = try await app.api.addMembers(chatId, usernames: names)
+            await load()
+            await app.chatList.refresh()
+            if let skipped = result.skipped, !skipped.isEmpty {
+                let list = skipped.map { "@\($0)" }.joined(separator: ", ")
+                app.notice = "\(list) не разрешает добавлять себя в группы — отправьте ссылку-приглашение"
+            }
+        } catch {
+            app.notice = error.localizedDescription
+        }
+    }
+
     private func load() async {
         do {
-            info = try await app.api.chatInfo(chatId)
+            let loaded = try await app.api.chatInfo(chatId)
+            info = loaded
+            if let code = loaded.inviteCode { inviteCode = code }
             error = nil
         } catch {
             self.error = error.localizedDescription

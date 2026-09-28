@@ -139,6 +139,8 @@ async function main() {
 
   const alice = await newUser("a");
   const bob = await newUser("b");
+  // Дополнительные временные пользователи — удаляются в конце вместе с Алисой и Бобом.
+  const extraUsers = [];
   const wrong = await call("POST", "/api/auth/signin", { body: { email: alice.email, password: "неверный-пароль" } });
   check("неверный пароль — 401", wrong.status === 401, `статус ${wrong.status}`);
   const signin = await call("POST", "/api/auth/signin", { body: { email: alice.email, password: alice.password } });
@@ -394,6 +396,81 @@ async function main() {
   const sessions = (await call("GET", "/api/auth/sessions", { token: alice.token })).json?.sessions ?? [];
   check("сеансы: текущий первым", sessions.length >= 2 && sessions[0].current === true);
 
+  console.log("\nГруппы: приглашения, ссылки, упоминания, «кто прочитал», поиск");
+  const dana = await newUser("d");
+  extraUsers.push(dana);
+  const badPolicy = await call("POST", "/api/profile", { token: bob.token, body: { groupInvites: "друзья" } });
+  const nobody = await call("POST", "/api/profile", { token: bob.token, body: { groupInvites: "nobody" } });
+  const bobOwn = (await call("GET", "/api/profile", { token: bob.token })).json?.profile;
+  check("настройка «кто добавляет в группы» сохраняется", badPolicy.status === 400 && nobody.status === 200 && bobOwn?.groupInvites === "nobody");
+  const g2 = await call("POST", "/api/chats", { token: alice.token, body: { title: "Смоук-2", members: [bob.username] } });
+  const g2Id = g2.json?.chatId;
+  const g2Path = `/api/chats/${segment(g2Id ?? "")}`;
+  const g2Info = (await call("GET", g2Path, { token: alice.token })).json?.chat;
+  check("запретивший приглашения в группу не попадает", g2.status === 200 && g2.json?.skipped?.includes(bob.username) && g2Info?.membersCount === 1, JSON.stringify(g2.json));
+  await call("POST", "/api/profile", { token: bob.token, body: { groupInvites: "contacts" } });
+  const notContact = await call("POST", g2Path, { token: alice.token, body: { action: "addMembers", usernames: [bob.username] } });
+  check("«только контакты»: чужой не добавит", notContact.status === 400, `статус ${notContact.status}`);
+  await call("POST", "/api/contacts", { token: bob.token, body: { username: alice.username } });
+  const asContact = await call("POST", g2Path, { token: alice.token, body: { action: "addMembers", usernames: [bob.username] } });
+  check("«только контакты»: контакт добавит", asContact.status === 200 && asContact.json?.added?.includes(bob.username), `статус ${asContact.status}`);
+  await call("POST", "/api/block", { token: dana.token, body: { username: alice.username } });
+  const blockedAdd = await call("POST", g2Path, { token: alice.token, body: { action: "addMembers", usernames: [dana.username] } });
+  check("заблокированный не добавит в группу", blockedAdd.status === 400, `статус ${blockedAdd.status}`);
+  await call("DELETE", "/api/block", { token: dana.token, body: { username: alice.username } });
+
+  const linkByMember = await call("POST", g2Path, { token: bob.token, body: { action: "inviteLink" } });
+  const link = await call("POST", g2Path, { token: alice.token, body: { action: "inviteLink" } });
+  const code = link.json?.code ?? "";
+  const sameLink = await call("POST", g2Path, { token: alice.token, body: { action: "inviteLink" } });
+  check("ссылку-приглашение создаёт только админ", linkByMember.status === 400 && link.status === 200 && code.length >= 8 && sameLink.json?.code === code);
+  check("код ссылки виден админу в «О группе»", (await call("GET", g2Path, { token: alice.token })).json?.chat?.inviteCode === code);
+  const preview = await call("GET", `/api/invite/${code}`, { token: dana.token });
+  check("по ссылке видно, что за группа", preview.status === 200 && preview.json?.invite?.title === "Смоук-2" && preview.json.invite.isMember === false);
+  const join = await call("POST", `/api/invite/${code}`, { token: dana.token });
+  check("по ссылке можно вступить", join.status === 200 && join.json?.chatId === g2Id);
+  const joinPage = await call("GET", `/join/${code}`);
+  check("страница ссылки открывает приложение", joinPage.status === 200);
+  const reset = await call("POST", g2Path, { token: alice.token, body: { action: "resetInviteLink" } });
+  const oldCode = await call("GET", `/api/invite/${code}`, { token: dana.token });
+  check("после замены старая ссылка не работает", reset.json?.code && reset.json.code !== code && oldCode.status === 404);
+
+  await call("POST", g2Path, { token: bob.token, body: { action: "mute" } });
+  await call("POST", `${g2Path}/messages`, { token: dana.token, body: { text: `@${bob.username.toUpperCase()}, посмотри` } });
+  await call("POST", `${g2Path}/messages`, { token: dana.token, body: { text: `@${bob.username}x не ты` } });
+  const bobG2 = (await call("GET", "/api/chats", { token: bob.token })).json?.chats?.find((c) => c.id === g2Id);
+  check("упоминание @логином считается (и только точное)", bobG2?.mentions === 1 && bobG2.unread === 2, JSON.stringify({ mentions: bobG2?.mentions, unread: bobG2?.unread }));
+
+  const voice = await call("POST", `${g2Path}/typing`, { token: dana.token, body: { kind: "voice" } });
+  const badKind = await call("POST", `${g2Path}/typing`, { token: dana.token, body: { kind: "танцует" } });
+  const typingFeed = (await call("GET", `${g2Path}/messages?limit=5`, { token: alice.token })).json;
+  check(
+    "«записывает голосовое» видно другим",
+    voice.status === 200 && badKind.status === 400 && typingFeed?.typingActivity?.some((t) => t.username === dana.username && t.kind === "voice") && typingFeed.typing.includes(dana.username),
+    JSON.stringify(typingFeed?.typingActivity),
+  );
+  await call("POST", `${g2Path}/typing`, { token: dana.token, body: { kind: "stop" } });
+  const stopped = (await call("GET", `${g2Path}/messages?limit=5`, { token: alice.token })).json;
+  check("после «stop» метка снимается", (stopped?.typingActivity ?? []).length === 0, JSON.stringify(stopped?.typingActivity));
+
+  const uniqueWord = `уникум${randomBytes(3).toString("hex")}`;
+  const own = await call("POST", `${g2Path}/messages`, { token: alice.token, body: { text: `Кто прочитает — ${uniqueWord.toUpperCase()}` } });
+  await call("GET", `${g2Path}/messages?limit=5&read=1`, { token: bob.token });
+  const readers = await call("GET", `${g2Path}/messages/${own.json?.id}/readers`, { token: alice.token });
+  const readerNames = (readers.json?.readers ?? []).map((r) => r.username);
+  check("«кто прочитал»: прочитавшие и сколько всего", readers.status === 200 && readerNames.includes(bob.username) && !readerNames.includes(dana.username) && readers.json?.total === 2, JSON.stringify(readers.json));
+  const foreignReaders = await call("GET", `${g2Path}/messages/${own.json?.id}/readers`, { token: bob.token });
+  check("«кто прочитал» видит только автор", foreignReaders.status === 403, `статус ${foreignReaders.status}`);
+
+  const global = await call("GET", `/api/search?q=${encodeURIComponent(uniqueWord)}`, { token: alice.token });
+  const hit = global.json?.results?.[0];
+  check("поиск по всем чатам находит сообщение", global.status === 200 && hit?.id === own.json?.id && hit.chatId === g2Id && hit.chatName === "Смоук-2" && hit.fromEnd === 0, JSON.stringify(global.json));
+  const eve = await newUser("e");
+  extraUsers.push(eve);
+  const strangerSearch = (await call("GET", `/api/search?q=${encodeURIComponent(uniqueWord)}`, { token: eve.token })).json?.results;
+  check("чужие чаты в поиске не видны", Array.isArray(strangerSearch) && strangerSearch.length === 0);
+  for (const user of [alice, bob, dana]) await call("POST", g2Path, { token: user.token, body: { action: "leave" } });
+
   console.log("\nPush-токены");
   const token = randomBytes(32).toString("hex");
   const register = await call("POST", "/api/push/apns", {
@@ -421,7 +498,7 @@ async function main() {
   }
 
   console.log("\nУборка");
-  for (const user of [alice, bob]) {
+  for (const user of [alice, bob, ...extraUsers]) {
     const removed = await call("DELETE", "/api/profile", { token: user.token, body: { password: user.password } });
     check(`аккаунт @${user.username} удалён`, removed.status === 200, `статус ${removed.status}`);
   }

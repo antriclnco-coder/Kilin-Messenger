@@ -68,6 +68,21 @@ struct LastMessage: Codable, Hashable {
     }
 }
 
+/// Что делает собеседник: печатает, записывает голосовое или кружок.
+struct TypingActivity: Codable, Hashable {
+    enum Kind: String, Codable, Hashable {
+        case text, voice, video
+
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Kind(rawValue: raw) ?? .text
+        }
+    }
+
+    var username: String
+    var kind: Kind
+}
+
 struct ChatSummary: Codable, Identifiable, Hashable {
     var id: String
     var kind: ChatKind
@@ -83,12 +98,16 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var membersCount: Int
     var muted: Bool
     var typing: [String]
+    /// То же, что `typing`, но с видом действия (старый сервер не присылает).
+    var typingActivity: [TypingActivity]
     var lastMessage: LastMessage?
     var unread: Int
     var stranger: Bool
     var memberSince: Double?
     /// Закреплён вверху списка (общий для веба и iOS, хранится на сервере).
     var pinned: Bool
+    /// Непрочитанные сообщения группы, где вас упомянули @логином.
+    var mentions: Int
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -105,11 +124,13 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         membersCount = try c.decodeIfPresent(Int.self, forKey: .membersCount) ?? 2
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
         typing = try c.decodeIfPresent([String].self, forKey: .typing) ?? []
+        typingActivity = (try? c.decodeIfPresent([TypingActivity].self, forKey: .typingActivity)) ?? []
         lastMessage = try c.decodeIfPresent(LastMessage.self, forKey: .lastMessage)
         unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
         stranger = try c.decodeIfPresent(Bool.self, forKey: .stranger) ?? false
         memberSince = try c.decodeIfPresent(Double.self, forKey: .memberSince)
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        mentions = try c.decodeIfPresent(Int.self, forKey: .mentions) ?? 0
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
@@ -311,9 +332,31 @@ struct ChatInfo: Codable, Hashable {
     var membersCount: Int
     var muted: Bool
     var isAdmin: Bool
+    /// Код ссылки-приглашения: только админу и если ссылку уже создали.
+    var inviteCode: String?
     var members: [ChatMember]
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+}
+
+/// Кто может добавлять в группы (`groupInvites` в профиле).
+enum GroupInvitePolicy: String, Codable, CaseIterable, Identifiable {
+    case everyone, contacts, nobody
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .everyone: "Все"
+        case .contacts: "Мои контакты"
+        case .nobody: "Никто"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = GroupInvitePolicy(rawValue: raw) ?? .everyone
+    }
 }
 
 struct MyProfile: Codable, Hashable {
@@ -329,6 +372,8 @@ struct MyProfile: Codable, Hashable {
     var emoji: String?
     var color: String?
     var gradient: Int?
+    /// Кто может добавлять в группы. Старый сервер не присылает — «все».
+    var groupInvites: GroupInvitePolicy
 
     var style: AvatarStyle {
         get { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
@@ -353,6 +398,7 @@ struct MyProfile: Codable, Hashable {
         emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
         color = try c.decodeIfPresent(String.self, forKey: .color)
         gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
+        groupInvites = (try? c.decodeIfPresent(GroupInvitePolicy.self, forKey: .groupInvites)) ?? .everyone
     }
 
     var fullName: String? { PersonName.full(firstName, lastName) }
@@ -508,6 +554,7 @@ struct ChatsResponse: Decodable {
 struct MessagesResponse: Decodable {
     var messages: [Message]
     var typing: [String]
+    var typingActivity: [TypingActivity]?
     var total: Int?
     var pinned: [PinnedMessage]?
     var scheduled: [ScheduledMessage]?
@@ -520,7 +567,53 @@ struct SendResponse: Decodable {
 }
 struct FoldersResponse: Decodable { var folders: [ChatFolder] }
 struct SearchResponse: Decodable { var results: [SearchHit] }
-struct CreateChatResponse: Decodable { var chatId: String }
+struct CreateChatResponse: Decodable {
+    var chatId: String
+    /// Кого не удалось добавить в новую группу — готовый текст (новый сервер).
+    var notice: String?
+}
+/// `addMembers`: добавленные и пропущенные (запретили приглашения).
+struct AddMembersResponse: Decodable {
+    var added: [String]?
+    var skipped: [String]?
+}
+struct InviteLinkResponse: Decodable { var code: String }
+
+/// Группа по ссылке-приглашению (`GET /api/invite/<код>`).
+struct InvitePreview: Codable, Identifiable, Hashable {
+    var code: String
+    var chatId: String
+    var title: String
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var membersCount: Int
+    var isMember: Bool
+
+    var id: String { code }
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+}
+struct InviteResponse: Decodable { var invite: InvitePreview }
+
+/// Прочитавший своё сообщение участник группы.
+struct MessageReader: Codable, Identifiable, Hashable {
+    var username: String
+    var fullName: String?
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+
+    var id: String { username }
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var displayName: String { fullName ?? username }
+}
+struct ReadersResponse: Decodable {
+    var readers: [MessageReader]
+    /// Сколько участников могли прочитать.
+    var total: Int?
+}
 struct ChatInfoResponse: Decodable { var chat: ChatInfo }
 struct ProfileResponse: Decodable { var profile: MyProfile }
 struct PublicProfileResponse: Decodable {
@@ -579,6 +672,23 @@ struct SearchHit: Codable, Identifiable, Hashable {
 
     var date: Date { Date(timeIntervalSince1970: timestamp / 1000) }
 }
+
+/// Совпадение поиска по всем чатам (`GET /api/search`).
+struct GlobalSearchHit: Codable, Identifiable, Hashable {
+    var chatId: String
+    var chatKind: ChatKind
+    var chatName: String
+    var id: String
+    var text: String
+    var sender: String
+    var isOwn: Bool
+    var timestamp: Double
+    var attachment: AttachmentKind?
+    var fromEnd: Int
+
+    var date: Date { Date(timeIntervalSince1970: timestamp / 1000) }
+}
+struct GlobalSearchResponse: Decodable { var results: [GlobalSearchHit] }
 
 /// Папка чатов (общая с веб-версией).
 struct ChatFolder: Codable, Identifiable, Hashable {

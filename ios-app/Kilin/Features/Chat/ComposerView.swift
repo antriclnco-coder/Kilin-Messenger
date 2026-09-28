@@ -143,6 +143,14 @@ struct ComposerView: View {
                     .transition(.opacity)
             }
 
+            // Набирают «@» в группе — список участников, как в Telegram.
+            if isGroup, store.editing == nil, !isRecording, let mentions = store.mentionSuggestions(), !mentions.isEmpty {
+                MentionSuggestions(members: mentions) { username in
+                    store.insertMention(username)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
                     if isRecording {
@@ -191,6 +199,13 @@ struct ComposerView: View {
         }
         .onChange(of: store.draft) { _, _ in
             if hasText { store.userTyped() }
+        }
+        // Собеседники видят «записывает голосовое…» или «записывает видео…».
+        .onChange(of: isRecording) { _, recording in
+            store.recordingChanged(recording ? (videoNote.isRecording ? .video : .voice) : nil)
+        }
+        .task(id: isGroup) {
+            if isGroup { await store.loadMembersIfNeeded() }
         }
         .onChange(of: store.editing?.id) { _, id in
             if id != nil, !showAttachments { focused = true }
@@ -254,6 +269,43 @@ struct ComposerView: View {
     }
 
     private static let motion = Animation.smooth(duration: 0.25)
+
+    /// Подсказки упоминаний: до шести участников, нажатие вставляет «@логин ».
+    private struct MentionSuggestions: View {
+        var members: [ChatMember]
+        var onPick: (String) -> Void
+
+        var body: some View {
+            VStack(spacing: 0) {
+                ForEach(members) { member in
+                    if let username = member.username {
+                        Button { onPick(username) } label: {
+                            HStack(spacing: 10) {
+                                AvatarView(name: member.displayName, style: member.style, size: 30)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(member.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text("@\(username)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Упомянуть \(member.displayName)")
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        }
+    }
 
     // MARK: Поле ввода
 

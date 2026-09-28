@@ -18,7 +18,8 @@ export type NewMessageAnnouncement = {
   groupTitle: string | null;
   // Сообщение пользователя в чат с Kilin: push самому Kilin не нужен.
   assistantChat: boolean;
-  recipients: { id: string; username: string | null; muted: boolean }[];
+  // mentioned — упомянут по @логину в группе: push даже при выключенном звуке.
+  recipients: { id: string; username: string | null; muted: boolean; mentioned?: boolean }[];
 };
 
 function attachmentPreview(attachment: NewMessageAnnouncement["attachment"]): string {
@@ -36,11 +37,11 @@ export async function announceMessage(message: NewMessageAnnouncement): Promise<
 
   await Promise.all(
     message.recipients
-      .filter((recipient) => !recipient.muted)
+      .filter((recipient) => !recipient.muted || recipient.mentioned)
       .map((recipient) =>
         pushToUser(recipient.id, {
           title,
-          body: preview,
+          body: recipient.mentioned ? `Упомянул(а) вас: ${preview}` : preview,
           chatId: message.chatId,
           tag: `kilin-${message.chatId}`,
           messageId: message.messageId,

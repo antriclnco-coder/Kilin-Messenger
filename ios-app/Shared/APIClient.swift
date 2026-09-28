@@ -257,6 +257,11 @@ extension APIClient {
         try await send("POST", "/api/profile", body: body)
     }
 
+    /// Кто может добавлять в группы.
+    func setGroupInvites(_ policy: GroupInvitePolicy) async throws {
+        try await send("POST", "/api/profile", body: ["groupInvites": policy.rawValue])
+    }
+
     func profile(username: String) async throws -> PublicProfileResponse {
         try await send("GET", "/api/profile/\(Self.segment(username))", as: PublicProfileResponse.self)
     }
@@ -297,7 +302,42 @@ extension APIClient {
     }
 
     func createGroup(title: String, members: [String]) async throws -> String {
-        try await send("POST", "/api/chats", body: ["title": title, "members": members], as: CreateChatResponse.self).chatId
+        try await createGroupReporting(title: title, members: members).chatId
+    }
+
+    /// То же с объяснением, кого не удалось добавить (`notice`).
+    func createGroupReporting(title: String, members: [String]) async throws -> CreateChatResponse {
+        try await send("POST", "/api/chats", body: ["title": title, "members": members], as: CreateChatResponse.self)
+    }
+
+    /// Добавить участников; в ответе — кого пропустили (запретили приглашения).
+    func addMembers(_ chatId: String, usernames: [String]) async throws -> AddMembersResponse {
+        try await send(
+            "POST", "/api/chats/\(Self.segment(chatId))",
+            body: ["action": "addMembers", "usernames": usernames], as: AddMembersResponse.self
+        )
+    }
+
+    /// Ссылка-приглашение группы (только админ); reset — заменить новой.
+    func inviteLink(_ chatId: String, reset: Bool = false) async throws -> String {
+        try await send(
+            "POST", "/api/chats/\(Self.segment(chatId))",
+            body: ["action": reset ? "resetInviteLink" : "inviteLink"], as: InviteLinkResponse.self
+        ).code
+    }
+
+    func invitePreview(_ code: String) async throws -> InvitePreview {
+        try await send("GET", "/api/invite/\(Self.segment(code))", as: InviteResponse.self).invite
+    }
+
+    /// Вступить в группу по ссылке. Возвращает id чата.
+    func joinInvite(_ code: String) async throws -> String {
+        try await send("POST", "/api/invite/\(Self.segment(code))", as: CreateChatResponse.self).chatId
+    }
+
+    /// Поиск сообщений сразу по всем чатам.
+    func searchAll(_ query: String) async throws -> [GlobalSearchHit] {
+        try await send("GET", "/api/search", query: [URLQueryItem(name: "q", value: query)], as: GlobalSearchResponse.self).results
     }
 
     func chatInfo(_ chatId: String) async throws -> ChatInfo {
@@ -312,6 +352,11 @@ extension APIClient {
 
     func sendTyping(_ chatId: String) async {
         try? await send("POST", "/api/chats/\(Self.segment(chatId))/typing")
+    }
+
+    /// «Записывает голосовое / видео»: kind — voice, video или stop (перестал).
+    func sendActivity(_ chatId: String, kind: String) async {
+        try? await send("POST", "/api/chats/\(Self.segment(chatId))/typing", body: ["kind": kind])
     }
 
     // Сообщения
@@ -377,6 +422,11 @@ extension APIClient {
 
     func setPinned(_ chatId: String, _ messageId: String, pinned: Bool) async throws {
         try await send("POST", messagePath(chatId, messageId, "pin"), body: ["pinned": pinned])
+    }
+
+    /// Кто прочитал своё сообщение в группе.
+    func readers(_ chatId: String, _ messageId: String) async throws -> ReadersResponse {
+        try await send("GET", messagePath(chatId, messageId, "readers"), as: ReadersResponse.self)
     }
 
     func saveTranscript(_ chatId: String, _ messageId: String, text: String) async throws {

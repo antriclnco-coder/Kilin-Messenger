@@ -121,6 +121,7 @@ KILIN_AI_API_KEY=${KILIN_AI_API_KEY:-}
 # KILIN_AI_MODEL=claude-opus-5
 # KILIN_AI_PROTOCOL=openai
 # Лимиты ответов на человека: KILIN_AI_HOURLY_LIMIT=60, KILIN_AI_DAILY_LIMIT=300
+# Интернет для Kilin (поиск и чтение сайтов с сервера) включён; выключить: KILIN_AI_WEB=0
 
 # Telegram-бот: жалобы модерации и сообщения от имени Kilin (необязательно)
 BOT_TOKEN=${BOT_TOKEN:-}

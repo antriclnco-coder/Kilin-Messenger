@@ -1,5 +1,5 @@
 import { touchLastSeen, getUserFromRequest } from "@/lib/auth";
-import { createDm, createGroup, listChats } from "@/lib/chat-store";
+import { createDm, createGroup, listChats, skippedReason } from "@/lib/chat-store";
 
 export async function GET(request: Request) {
   const user = await getUserFromRequest(request);
@@ -34,7 +34,13 @@ export async function POST(request: Request) {
     if (!result.ok) {
       return Response.json({ error: result.reason }, { status: 400 });
     }
-    return Response.json({ ok: true, chatId: result.chatId });
+    // skipped — кого не добавили: запретили приглашать себя в группы.
+    return Response.json({
+      ok: true,
+      chatId: result.chatId,
+      skipped: result.skipped,
+      ...(result.skipped.length > 0 ? { notice: skippedReason(result.skipped) } : {}),
+    });
   }
 
   const result = await createDm(user.id, body.username ?? "");

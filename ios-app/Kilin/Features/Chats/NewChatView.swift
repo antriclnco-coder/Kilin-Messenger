@@ -225,9 +225,11 @@ struct CreateGroupView: View {
             return
         }
         do {
-            let chatId = try await app.api.createGroup(title: title.trimmingCharacters(in: .whitespaces), members: selected.map(\.username))
+            let created = try await app.api.createGroupReporting(title: title.trimmingCharacters(in: .whitespaces), members: selected.map(\.username))
             await app.chatList.refresh()
-            onCreated(chatId)
+            // Кто-то запретил приглашать себя в группы — группа создана без него.
+            if let notice = created.notice { app.notice = notice }
+            onCreated(created.chatId)
         } catch {
             self.error = error.localizedDescription
         }

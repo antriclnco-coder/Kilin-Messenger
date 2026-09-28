@@ -74,7 +74,7 @@ struct ChatTheme: Codable, Hashable, Identifiable, Sendable {
     var outgoing: [String]
     /// Угол градиента своих пузырей в градусах, как в CSS: 0 — снизу вверх, 90 — слева направо.
     var outgoingAngle: Double
-    /// Чужие пузыри. nil — системный серый (сам подстраивается под тёмную тему).
+    /// Чужие пузыри. nil — белые в светлой теме, тёмно-серые в тёмной.
     var incoming: String?
     var wallpaper: WallpaperStyle
     var wallpaperColors: [String]
@@ -109,8 +109,22 @@ struct ChatTheme: Codable, Hashable, Identifiable, Sendable {
     }
 
     var incomingFill: AnyShapeStyle {
-        incoming.map { AnyShapeStyle(Color(hex: $0)) } ?? AnyShapeStyle(Color(.systemGray5))
+        incoming.map { AnyShapeStyle(Color(hex: $0)) } ?? AnyShapeStyle(Self.defaultIncoming)
     }
+
+    /// Пузырь собеседника по умолчанию: в светлой теме — белый (как в Telegram),
+    /// в тёмной — прежний системный серый.
+    static let defaultIncoming = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark ? .systemGray5 : .white
+    })
+
+    /// Фон ленты без обоев: в светлой теме — светло-серый, чтобы белые
+    /// пузыри собеседника на нём читались; в тёмной — прежний чёрный.
+    static let plainWallpaper = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? .systemBackground
+            : UIColor(red: 0.925, green: 0.933, blue: 0.945, alpha: 1)
+    })
 
     var incomingText: Color {
         guard let incoming else { return .primary }
@@ -312,11 +326,11 @@ struct ChatWallpaper: View {
     @ViewBuilder
     private var content: some View {
         if !hasColors {
-            Color(.systemBackground)
+            ChatTheme.plainWallpaper
         } else {
             switch theme.wallpaper {
             case .system:
-                Color(.systemBackground)
+                ChatTheme.plainWallpaper
             case .solid:
                 colors[0]
             case .gradient:

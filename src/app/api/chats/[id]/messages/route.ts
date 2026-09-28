@@ -29,6 +29,7 @@ export async function GET(request: Request, ctx: Ctx) {
   return Response.json({
     messages: result.messages,
     typing: result.typing,
+    typingActivity: result.typingActivity,
     total: result.total,
     pinned: result.pinned,
     scheduled: result.scheduled,

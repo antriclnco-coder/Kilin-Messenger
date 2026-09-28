@@ -145,6 +145,16 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                GroupInvitesView()
+            } label: {
+                LabeledContent {
+                    Text((app.me?.groupInvites ?? .everyone).title)
+                } label: {
+                    SettingsLabel(title: "Приглашения в группы", icon: "profile")
+                }
+            }
+
+            NavigationLink {
                 DevicesView()
             } label: {
                 SettingsLabel(title: "Устройства", icon: "devices")
@@ -281,6 +291,63 @@ struct BlockedUsersView: View {
         .navigationTitle("Заблокированные")
         .navigationBarTitleDisplayMode(.inline)
         .task { await app.loadBlocked() }
+    }
+}
+
+/// Кто может добавлять вас в группы. По ссылке-приглашению вступить можно
+/// всегда — это решает сам человек.
+struct GroupInvitesView: View {
+    @Environment(AppModel.self) private var app
+    @State private var saving = false
+
+    private var current: GroupInvitePolicy { app.me?.groupInvites ?? .everyone }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(GroupInvitePolicy.allCases) { policy in
+                    Button {
+                        select(policy)
+                    } label: {
+                        HStack {
+                            Text(policy.title).foregroundStyle(.primary)
+                            Spacer()
+                            if policy == current {
+                                Image(systemName: "checkmark")
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .disabled(saving)
+                    .accessibilityAddTraits(policy == current ? .isSelected : [])
+                }
+            } header: {
+                Text("Кто может добавлять меня в группы")
+            } footer: {
+                Text("Заблокированные вами не смогут добавить вас в группу никогда. По ссылке-приглашению вы всегда можете вступить сами.")
+            }
+        }
+        .navigationTitle("Приглашения в группы")
+        .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.selection, trigger: current)
+    }
+
+    private func select(_ policy: GroupInvitePolicy) {
+        guard policy != current, !saving else { return }
+        let previous = current
+        app.me?.groupInvites = policy
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await app.api.setGroupInvites(policy)
+            } catch {
+                app.me?.groupInvites = previous
+                app.notice = error.localizedDescription
+            }
+        }
     }
 }
 

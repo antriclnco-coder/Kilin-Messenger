@@ -31,7 +31,9 @@ iOS-клиента из `ios-app/` (свои правила — `ios-app/CLAUDE.
 | `src/app/api/*/route.ts` | тонкие маршруты: разбор тела, вход (`getUserFromRequest`), вызов lib, JSON |
 | `src/lib/db.ts`, `db-schema.ts`, `rows.ts` | SQLite `.data/kilin.db` (better-sqlite3): всё, что меняет базу, — внутри `write()` (синхронно, без `await`); схема — миграции в `db-schema.ts` (только дописывать в конец); общие запросы — `rows.ts`; старая `db.json` переносится сама (`db-import.ts`) |
 | `src/lib/chat-store.ts` | чаты, сообщения, вложения (`validateAttachment`), пересылка, чат с Kilin (`ensureAssistantChat`) |
-| `src/lib/assistant*.ts` | ИИ-ассистент Kilin (логин `support`, `SUPPORT_USER_ID`), поток ответа, лимиты |
+| `src/lib/assistant*.ts` | ИИ-ассистент Kilin (логин `support`, `SUPPORT_USER_ID`), поток ответа, лимиты, инструменты `web_search`/`open_url` |
+| `src/lib/web-tools.ts` | «браузер» Kilin без ключей: поиск (DuckDuckGo → Bing → Mojeek → Википедия) и чтение страниц; внутренние адреса закрыты (свой DNS-lookup), `KILIN_AI_WEB=0` — выключить |
+| `src/lib/group-extras.ts` | группы: кто может добавлять (`groupInvites`, блокировка), ссылки-приглашения (`/join/<код>`), «кто прочитал», упоминания `@логин`, поиск по всем чатам |
 | `src/lib/system-notices.ts` | «Системные уведомления» (`sys:<userId>`): вход в аккаунт, завершённые сеансы; только чтение |
 | `src/lib/moderation.ts` | блокировки (`blockReason`) и жалобы — проверять для всего, что доставляется в личку |
 | `src/lib/call-store.ts`, `turn.ts` | звонки (только личный чат двух людей) и TURN |

@@ -5,8 +5,9 @@ import {
   markTyping,
   read,
   stmt,
-  typingIn,
+  typingActivityIn,
   write,
+  type TypingKind,
   type Attachment,
   type Chat,
   type Message,
@@ -33,6 +34,7 @@ import {
 } from "./system-notices";
 import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
+import { canAddToGroup, inviteCodeOf, unreadMentions } from "./group-extras";
 import { fullName } from "./phone";
 import {
   addMember,
@@ -178,6 +180,9 @@ export type ChatSummary = {
   membersCount: number;
   muted: boolean; // уведомления этого чата выключены для текущего пользователя
   typing: string[]; // usernames тех, кто печатает прямо сейчас
+  // То же с видом действия: text — печатает, voice — записывает голосовое,
+  // video — снимает кружок. Старые сборки читают только typing.
+  typingActivity: TypingActivity[];
   // attachment — вид вложения, чтобы клиент нарисовал иконку в превью;
   // read — для своего последнего сообщения: его уже прочитали.
   lastMessage: {
@@ -193,7 +198,10 @@ export type ChatSummary = {
   stranger: boolean;
   memberSince: number | null; // когда собеседник зарегистрировался
   pinned: boolean; // пользователь закрепил чат вверху списка
+  mentions: number; // непрочитанные сообщения группы, где вас упомянули @логином
 };
+
+export type TypingActivity = { username: string; kind: TypingKind };
 
 export type ChatMessageView = {
   id: string;
@@ -245,6 +253,16 @@ function dmChatId(a: string, b: string): string {
 // Имя отправителя в ленте: логин, у «Системных уведомлений» — «system».
 function senderNameFrom(users: Map<string, User>): (id: string) => string {
   return (id) => (id === SYSTEM_SENDER_ID ? SYSTEM_SENDER_NAME : (users.get(id)?.username ?? "Пользователь"));
+}
+
+// Кто что делает в чате (кроме самого пользователя): для списка и шапки.
+function typingOf(chatId: string, userId: string): TypingActivity[] {
+  const active = typingActivityIn(chatId).filter((t) => t.userId !== userId);
+  if (active.length === 0) return [];
+  const users = usersByIds(active.map((t) => t.userId));
+  return active
+    .map((t) => ({ username: users.get(t.userId)?.username ?? null, kind: t.kind }))
+    .filter((t): t is TypingActivity => t.username !== null);
 }
 
 function isAdmin(chatId: string, userId: string): boolean {
@@ -408,6 +426,7 @@ export async function listChats(
     const users = usersByIds(companionIds.values());
 
     const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
+    const myUsername = userById(userId)?.username ?? null;
     const ownSavedId = savedChatId(userId);
     const ownSystemId = systemChatId(userId);
     const now = Date.now();
@@ -446,11 +465,13 @@ export async function listChats(
           membersCount: 1,
           muted: false,
           typing: [],
+          typingActivity: [],
           lastMessage: lastView(last, true, true),
           unread: 0,
           stranger: false,
           memberSince: null,
           pinned,
+          mentions: 0,
         });
         continue;
       }
@@ -470,11 +491,13 @@ export async function listChats(
           membersCount: 1,
           muted,
           typing: [],
+          typingActivity: [],
           lastMessage: lastView(last, false, false),
           unread: unreadCount(row.id, userId, row.read_seq),
           stranger: false,
           memberSince: null,
           pinned,
+          mentions: 0,
         });
         continue;
       }
@@ -499,9 +522,8 @@ export async function listChats(
       }
 
       // Печатающие: актуальные метки других участников.
-      const typingIds = typingIn(row.id).filter((id) => id !== userId);
-      const typingUsers = typingIds.length > 0 ? usersByIds(typingIds) : new Map<string, User>();
-      const typing = typingIds.map((id) => typingUsers.get(id)?.username ?? null).filter((n): n is string => n !== null);
+      const typingActivity = typingOf(row.id, userId);
+      const unread = unreadCount(row.id, userId, row.read_seq);
 
       const isOwnLast = last?.senderId === userId;
       summaries.push({
@@ -518,12 +540,14 @@ export async function listChats(
         gradient: isGroup ? row.gradient : (companion?.gradient ?? null),
         membersCount: row.members,
         muted,
-        typing,
+        typing: typingActivity.map((t) => t.username),
+        typingActivity,
         lastMessage: lastView(last, isOwnLast, Boolean(last && isOwnLast && othersReadSeq(row.id, userId) >= last.seq)),
-        unread: unreadCount(row.id, userId, row.read_seq),
+        unread,
         stranger,
         memberSince: companion?.createdAt ?? null,
         pinned,
+        mentions: isGroup && unread > 0 ? unreadMentions(row.id, userId, myUsername, row.read_seq) : 0,
       });
     }
 
@@ -559,6 +583,7 @@ export async function getChatMessages(
   messages: ChatMessageView[];
   total: number;
   typing: string[];
+  typingActivity: TypingActivity[];
   pinned: PinnedView[];
   scheduled: ScheduledView[];
 } | null> {
@@ -636,14 +661,13 @@ export async function getChatMessages(
       };
     });
 
-    const typingIds = typingIn(chatId).filter((id) => id !== userId);
-    const typingUsers = typingIds.length > 0 ? usersByIds(typingIds) : new Map<string, User>();
-    const typing = typingIds.map((id) => typingUsers.get(id)?.username ?? null).filter((n): n is string => n !== null);
+    const typingActivity = typingOf(chatId, userId);
 
     return {
       messages,
       total,
-      typing,
+      typing: typingActivity.map((t) => t.username),
+      typingActivity,
       pinned: pinnedViews(chat, senderName),
       scheduled: scheduledOf(chatId, userId).map(scheduledView),
     };
@@ -689,7 +713,7 @@ type SendResult =
       groupTitle: string | null;
       // Написали Kilin — пора отвечать.
       assistantChat: boolean;
-      recipients: { id: string; username: string | null; muted: boolean }[];
+      recipients: { id: string; username: string | null; muted: boolean; mentioned?: boolean }[];
     }
   | { ok: true; kind: "scheduled"; scheduledId: string; sendAt: number }
   | { ok: false; reason: string };
@@ -818,7 +842,7 @@ export async function sendMessage(
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
       assistantChat,
       // Остальные участники — им уходит push. muted — персональный мьют чата.
-      recipients: recipientsOf(chatId, senderId),
+      recipients: recipientsOf(chatId, senderId, trimmed),
     };
   }
 }
@@ -996,11 +1020,13 @@ export async function searchUsers(userId: string, query: string): Promise<UserSe
 const MAX_GROUP_TITLE = 60;
 const MAX_GROUP_MEMBERS = 50;
 
+// skipped — кого нельзя добавить: запретили приглашать себя в группы
+// (или только контактам) либо есть блокировка. Группа создаётся без них.
 export async function createGroup(
   userId: string,
   title: string,
   memberNames: string[],
-): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
+): Promise<{ ok: true; chatId: string; skipped: string[] } | { ok: false; reason: string }> {
   const trimmed = title.trim();
   if (!trimmed) return { ok: false, reason: "Введите название группы" };
   if (trimmed.length > MAX_GROUP_TITLE) {
@@ -1008,12 +1034,18 @@ export async function createGroup(
   }
 
   const memberIds = [userId];
+  const skipped: string[] = [];
   for (const raw of memberNames) {
     const normalized = normalizeUsername(raw);
     if (!normalized) continue;
     const user = userByUsername(normalized);
     if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
-    if (!memberIds.includes(user.id)) memberIds.push(user.id);
+    if (memberIds.includes(user.id)) continue;
+    if (!canAddToGroup(userId, user.id)) {
+      skipped.push(normalized);
+      continue;
+    }
+    memberIds.push(user.id);
     if (memberIds.length >= MAX_GROUP_MEMBERS) break;
   }
 
@@ -1027,7 +1059,7 @@ export async function createGroup(
     });
     for (const id of memberIds) addMember(chatId, id, { admin: id === userId });
   });
-  return { ok: true, chatId };
+  return { ok: true, chatId, skipped };
 }
 
 export type ChatInfo = {
@@ -1041,6 +1073,8 @@ export type ChatInfo = {
   membersCount: number;
   muted: boolean;
   isAdmin: boolean;
+  // Код ссылки-приглашения — только админам и только если ссылку уже создали.
+  inviteCode: string | null;
   members: {
     id: string;
     username: string | null;
@@ -1075,6 +1109,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
         membersCount: members.length,
         muted,
         isAdmin: me?.admin === true,
+        inviteCode: me?.admin === true ? inviteCodeOf(chatId) : null,
         members: members.map((m) => {
           const u = users.get(m.userId);
           return {
@@ -1104,6 +1139,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
         membersCount: 1,
         muted,
         isAdmin: false,
+        inviteCode: null,
         members: [],
       };
     }
@@ -1120,6 +1156,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
         membersCount: 1,
         muted: false,
         isAdmin: false,
+        inviteCode: null,
         members: [],
       };
     }
@@ -1138,6 +1175,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
       membersCount: 2,
       muted,
       isAdmin: false,
+      inviteCode: null,
       members: companion
         ? [
             {
@@ -1226,18 +1264,23 @@ export async function addGroupMembers(
   chatId: string,
   userId: string,
   usernames: string[],
-): Promise<{ ok: true; added: string[] } | { ok: false; reason: string }> {
+): Promise<{ ok: true; added: string[]; skipped: string[] } | { ok: false; reason: string }> {
   const found = requireGroupAdmin(chatId, userId);
   if ("error" in found) return { ok: false, reason: found.error };
 
   const current = new Set(memberIdsOf(chatId));
   const toAdd: { id: string; username: string }[] = [];
+  const skipped: string[] = [];
   for (const raw of usernames) {
     const normalized = normalizeUsername(raw);
     if (!normalized) continue;
     const user = userByUsername(normalized);
     if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
     if (current.has(user.id)) continue;
+    if (!canAddToGroup(userId, user.id)) {
+      skipped.push(normalized);
+      continue;
+    }
     if (current.size >= MAX_GROUP_MEMBERS) {
       return { ok: false, reason: `В группе не больше ${MAX_GROUP_MEMBERS} участников` };
     }
@@ -1245,8 +1288,20 @@ export async function addGroupMembers(
     toAdd.push({ id: user.id, username: normalized });
   }
 
+  // Никого не добавили, потому что все запретили приглашения, — это ошибка:
+  // старые сборки приложения иначе молча ничего бы не показали.
+  if (toAdd.length === 0 && skipped.length > 0) {
+    return { ok: false, reason: skippedReason(skipped) };
+  }
   if (toAdd.length > 0) write(() => toAdd.forEach((u) => addMember(chatId, u.id)));
-  return { ok: true, added: toAdd.map((u) => u.username) };
+  return { ok: true, added: toAdd.map((u) => u.username), skipped };
+}
+
+export function skippedReason(skipped: string[]): string {
+  const names = skipped.map((name) => `@${name}`).join(", ");
+  return skipped.length === 1
+    ? `${names} не разрешает добавлять себя в группы — отправьте ссылку-приглашение`
+    : `${names} не разрешают добавлять себя в группы — отправьте ссылку-приглашение`;
 }
 
 export async function removeGroupMember(
@@ -1327,9 +1382,15 @@ const TYPING_TTL_MS = 5000;
 
 // Отметка «печатаю»: метка живёт TYPING_TTL, клиент продлевает её, пока идёт ввод.
 // Метка — в памяти процесса, база не пишется.
-export async function setTyping(chatId: string, userId: string): Promise<void> {
+// kind: text — печатает, voice — записывает голосовое, video — кружок;
+// null — перестал (запись отменили или отправили).
+export async function setTyping(chatId: string, userId: string, kind: TypingKind | null = "text"): Promise<void> {
   if (!memberOf(chatId, userId)) return;
-  markTyping(chatId, userId, Date.now() + TYPING_TTL_MS);
+  if (kind === null) {
+    markTyping(chatId, userId, 0);
+    return;
+  }
+  markTyping(chatId, userId, Date.now() + TYPING_TTL_MS, kind);
 }
 
 // Пересылка сообщения в другой чат: копия текста и вложения (тот же файл)

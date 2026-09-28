@@ -73,6 +73,9 @@ struct ChatRow: View, Equatable {
                         .foregroundStyle(emphasized ? AnyShapeStyle(.primary.opacity(0.8)) : AnyShapeStyle(.secondary))
                         .lineLimit(compact ? 1 : 2)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
+                    if chat.mentions > 0 {
+                        MentionBadge()
+                    }
                     if hasUnread {
                         UnreadBadge(count: chat.unread, muted: chat.muted)
                     }
@@ -122,7 +125,7 @@ struct ChatRow: View, Equatable {
 
     @ViewBuilder
     private var preview: some View {
-        if let typing = Formatters.typing(chat.typing, isGroup: chat.kind == .group) {
+        if let typing = Formatters.typing(chat.typing, activity: chat.typingActivity, isGroup: chat.kind == .group) {
             TypingLabel(text: typing)
         } else if let draft, !chat.isSystem {
             // Как в Telegram: недописанное видно прямо в списке.
@@ -235,6 +238,22 @@ struct UnreadBadge: View {
             .contentTransition(.numericText(value: Double(count)))
             .fixedSize()
             .accessibilityLabel("\(count) непрочитанных")
+    }
+}
+
+/// Значок «@»: в группе есть непрочитанное упоминание вас (даже если
+/// чат без звука — упоминание всё равно важно).
+struct MentionBadge: View {
+    @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 22
+
+    var body: some View {
+        Text("@")
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(.tint, in: .circle)
+            .fixedSize()
+            .accessibilityLabel("Вас упомянули")
     }
 }
 

@@ -8,6 +8,14 @@ enum MainTab: Hashable {
     case contacts, calls, chats, profile
 }
 
+/// Переход к сообщению в чате (из поиска по всем чатам): открытый чат
+/// догружает ленту и прокручивает к нему.
+struct MessageJump: Equatable {
+    var chatId: String
+    var messageId: String
+    var fromEnd: Int
+}
+
 enum ChatRoute: Hashable {
     case chat(String)
     case profile(String)
@@ -33,6 +41,12 @@ final class AppModel {
     var selectedTab: MainTab = .chats
     var chatPath: [ChatRoute] = []
     var notice: String?
+    /// Чат откроется и прокрутит к этому сообщению.
+    var pendingJump: MessageJump?
+    /// Приглашение в группу по ссылке — лист «Вступить».
+    var invite: InvitePreview?
+    /// Ссылку открыли до входа в аккаунт — покажем после.
+    @ObservationIgnored private var inviteAfterSignIn: String?
     /// Только что выбрал имя — показать шаг «Настройте профиль».
     var needsProfileSetup = false
     /// Экран входа в режиме регистрации (шаг 1 из 3 в индикаторе).
@@ -169,6 +183,10 @@ final class AppModel {
         Task {
             await push.registerIfAllowed()
             await loadBlocked()
+        }
+        if let code = inviteAfterSignIn {
+            inviteAfterSignIn = nil
+            Task { await openInvite(code) }
         }
     }
 
@@ -403,6 +421,17 @@ final class AppModel {
             chatPath = []
             return
         }
+        // kilin://join/<код> — ссылка-приглашение в группу (страница /join/<код>).
+        if url.scheme == "kilin", url.host == "join" {
+            let code = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !code.isEmpty else { return }
+            if phase == .signedIn {
+                Task { await openInvite(code) }
+            } else {
+                inviteAfterSignIn = code
+            }
+            return
+        }
         if url.scheme == "kilin", url.host == "profile" {
             let username = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
             guard !username.isEmpty, username != myUsername else { return }
@@ -412,6 +441,43 @@ final class AppModel {
         guard url.scheme == "kilin", url.host == "chat" else { return }
         let id = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if let decoded = id.removingPercentEncoding, !decoded.isEmpty { openChat(decoded) }
+    }
+
+    /// Открыть чат на найденном сообщении (поиск по всем чатам).
+    func openMessage(_ hit: GlobalSearchHit) {
+        pendingJump = MessageJump(chatId: hit.chatId, messageId: hit.id, fromEnd: hit.fromEnd)
+        if chatPath.last == .chat(hit.chatId) {
+            // Чат уже открыт — пересоздаём экран, чтобы он подхватил переход.
+            chatPath.removeLast()
+            Task { @MainActor in self.chatPath.append(.chat(hit.chatId)) }
+        } else {
+            openChat(hit.chatId)
+        }
+    }
+
+    /// Что за группа по ссылке: уже участник — сразу в чат, иначе лист «Вступить».
+    func openInvite(_ code: String) async {
+        do {
+            let preview = try await api.invitePreview(code)
+            if preview.isMember {
+                openChat(preview.chatId)
+            } else {
+                invite = preview
+            }
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    func joinInvite(_ preview: InvitePreview) async {
+        do {
+            let chatId = try await api.joinInvite(preview.code)
+            invite = nil
+            await chatList.refresh()
+            openChat(chatId)
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 
     /// Открыть личный чат с пользователем (создаёт его при необходимости).

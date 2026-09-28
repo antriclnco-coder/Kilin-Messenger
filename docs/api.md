@@ -2,7 +2,7 @@
 
 Актуальный контракт между сервером (`src/app/api/*`) и iOS-приложением
 (`ios-app/Shared/APIClient.swift`, модели — `ios-app/Shared/Models.swift`).
-Сверено с кодом 26.09.2026. Меняете маршрут — правьте этот файл в том же
+Сверено с кодом 28.09.2026. Меняете маршрут — правьте этот файл в том же
 изменении (порядок действий — скилл `kilin-api-change`).
 
 Исходное ТЗ (`docs/ios-claude-code-prompt.md`, раздел 2) — историческое:
@@ -38,11 +38,15 @@
 | `DELETE /api/auth/sessions/:id` | — | `{ok}`; свой — всегда (это выход), чужой — 403, если текущему меньше суток; 404. Push-токены сеанса удаляются |
 | `GET /api/auth/username/available?u=` | — | `{available, reason: string \| null}` |
 | `POST /api/auth/username` | `{username, firstName, lastName?, phone?}`: логин `^[a-z0-9_]{3,20}$` (заняты admin, support, moderator, kilin), имя ≤ 40, номер RU/UA/BY, уникален | `{ok, username}` |
-| `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient}}` |
-| `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤ 280), avatar, emoji, color, gradient}`; `null` — сбросить | `{ok}` |
+| `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient, groupInvites}}` |
+| `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤ 280), avatar, emoji, color, gradient, groupInvites}`; `null` — сбросить | `{ok}` |
 | `DELETE /api/profile` | `{password}` | `{ok}` — аккаунт удалён (App Store 5.1.1(v)); 5 попыток за 15 мин |
 | `GET /api/profile/:username` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, isContact}}`; `phone` — только если владелец добавил вас в контакты |
 | `GET /api/users/search?q=` | ≥ 2 символа; логин, имя, фамилия | `{users: [{username, fullName, avatar, emoji, color, gradient, online}]}` (до 8; 120 запросов в минуту) |
+
+`groupInvites` — кто может добавлять в группы: `everyone` (по умолчанию),
+`contacts` (только те, кого человек сам добавил в контакты), `nobody`.
+Пригласить по ссылке можно всегда.
 
 Аватар — data-URL картинки (`data:image/...`, строка ≤ 300 000, SVG не
 принимается). Цвет — из `AVATAR_COLORS`, градиент — индекс 0–5, эмодзи —
@@ -60,7 +64,8 @@
 | `POST /api/report` | `{chatId?, messageId?, username?, reason}` | `{ok}`; уходит админу в Telegram; 20 в час |
 
 Блокировка односторонняя: ни отправить, ни переслать, ни позвонить в
-личку в любую сторону. Группы не затрагивает.
+личку в любую сторону. В группу заблокированного (и заблокировавшего)
+добавить нельзя; в общих группах переписка не ограничивается.
 
 ## Чаты
 
@@ -74,8 +79,10 @@ ChatSummary {
   online, lastSeenAt,
   avatar, emoji, color, gradient,
   membersCount, muted, typing: [username],
+  typingActivity: [{username, kind: "text"|"voice"|"video"}],  // печатает / голосовое / кружок
   lastMessage: {text, timestamp, isOwn, read, attachment: "image"|"video"|"audio"|null} | null,
-  unread, stranger, memberSince, pinned
+  unread, stranger, memberSince, pinned,
+  mentions               // непрочитанные сообщения группы с @вашим_логином
 }
 ```
 
@@ -95,18 +102,26 @@ ChatSummary {
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `POST /api/chats` | `{username}` — личный (себе — «Избранное»); `{title, members: [username]}` — группа (до 50) | `{ok, chatId}` |
-| `GET /api/chats/:id` | — | `{chat: {id, kind, title, avatar, emoji, color, gradient, membersCount, muted, isAdmin, members: [{id, username, fullName, avatar, emoji, color, gradient, admin, online}]}}` |
-| `POST /api/chats/:id` | `{action}`: `mute`/`unmute`, `pin`/`unpin` (до 10), `update` `{title?, avatar?, emoji?, color?, gradient?}`, `addMembers` `{usernames}`, `removeMember` `{memberId}`, `setAdmin` `{memberId, admin}`, `leave` | `{ok}`; действия с группой — только админ |
-| `POST /api/chats/:id/typing` | — | `{ok}`; метка живёт 5 с |
+| `POST /api/chats` | `{username}` — личный (себе — «Избранное»); `{title, members: [username]}` — группа (до 50) | `{ok, chatId}`; у группы ещё `skipped: [username]` — кого нельзя добавить (`groupInvites`, блокировка), и `notice` — готовый текст об этом |
+| `GET /api/chats/:id` | — | `{chat: {id, kind, title, avatar, emoji, color, gradient, membersCount, muted, isAdmin, inviteCode, members: [{id, username, fullName, avatar, emoji, color, gradient, admin, online}]}}`; `inviteCode` — только админу и если ссылку уже создали |
+| `POST /api/chats/:id` | `{action}`: `mute`/`unmute`, `pin`/`unpin` (до 10), `update` `{title?, avatar?, emoji?, color?, gradient?}`, `addMembers` `{usernames}` → `{ok, added, skipped}` (все пропущены — 400 с объяснением), `removeMember` `{memberId}`, `setAdmin` `{memberId, admin}`, `leave`, `inviteLink` → `{ok, code}` (действующая ссылка или новая), `resetInviteLink` → `{ok, code}` (старая перестаёт работать) | `{ok}`; действия с группой — только админ |
+| `POST /api/chats/:id/typing` | необязательно `{kind: "text" \| "voice" \| "video" \| "stop"}` (без тела — `text`) | `{ok}`; метка живёт 5 с, `stop` снимает; иное — 400 |
 | `GET /api/chats/:id/search?q=` | до 100 символов | `{results: [{id, text, sender, isOwn, timestamp, attachment, fromEnd}]}` — новые первыми, до 50 |
+| `GET /api/search?q=` | поиск по всем своим чатам, 2–100 символов; 60 в минуту | `{results: [{chatId, chatKind, chatName, id, text, sender, isOwn, timestamp, attachment, fromEnd}]}` — новые первыми, до 50 |
+| `GET /api/invite/:code` | ссылка-приглашение; 30 в минуту | `{invite: {code, chatId, title, avatar, emoji, color, gradient, membersCount, isMember}}`; 404 — ссылка недействительна |
+| `POST /api/invite/:code` | — | `{ok, chatId}` — вступил (уже участник — тоже ok); 400 — ссылка недействительна или группа полна |
+
+Ссылка-приглашение для людей — `https://<сервер>/join/<code>`: страница
+открывает `kilin://join/<code>` в приложении. Упоминание — `@логин` в
+тексте сообщения группы (без учёта регистра): упомянутому push приходит,
+даже если чат у него без звука (текст — «Упомянул(а) вас: …»).
 | `GET /api/folders` | — | `{folders}` |
 | `PUT /api/folders` | `{folders: [{id?, name (≤ 24), emoji?, chatIds}]}` — весь список, до 10 | `{ok, folders}` |
 
 ## Сообщения
 
 `GET /api/chats/:id/messages?limit=N[&read=1]` →
-`{messages: [Message], typing, total, pinned, scheduled}`.
+`{messages: [Message], typing, typingActivity, total, pinned, scheduled}`.
 `limit` — только последние N (всего — `total`); `read=1` — отметить
 прочитанным (только когда чат на экране и приложение активно).
 
@@ -149,6 +164,7 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 | `POST .../messages/:mid/forward` | `{chatId}` | копия в другой чат → `{ok, chatId}`; блокировка действует |
 | `POST .../messages/:mid/pin` | `{pinned}` | в группе — только админ; до 20 |
 | `POST .../messages/:mid/transcript` | `{text}` | расшифровка голосового (≤ 4000); чужую перезаписывает только автор |
+| `GET .../messages/:mid/readers` | — | `{readers: [{username, fullName, avatar, emoji, color, gradient}], total}` — кто дочитал до своего сообщения (`total` — сколько участников могли прочитать); чужое — 403 |
 | `GET .../messages/:mid/media` | — | байты файла: Bearer, `Range` (206), `Cache-Control: immutable`, `nosniff`, CSP `sandbox` |
 | `POST /api/chats/:id/scheduled/:sid` | `{action: "sendNow"}` / `{action: "reschedule", sendAt}` | отложенное |
 | `DELETE /api/chats/:id/scheduled/:sid` | — | отменить |
@@ -160,8 +176,13 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 (альбом — 3 с; голосовое ждёт расшифровку с iPhone до 25 с). Нейросеть
 вызывает сервер (`src/lib/assistant*.ts`), ключ — только в `.env` сервера.
 
+- Интернет: Kilin сам ищет (`web_search`) и открывает страницы (`open_url`)
+  через свой «браузер» сервера (`src/lib/web-tools.ts`, без ключей:
+  DuckDuckGo → Bing → Mojeek → Википедия). Внутренние адреса сервера
+  закрыты. Выключить — `KILIN_AI_WEB=0`.
 - `GET /api/chats/:id/assistant` — поток SSE хода ответа:
-  `state {id, phase: waiting|thinking|writing, text}`, `delta {id, text}`,
+  `state {id, phase: waiting|thinking|writing, text, activity?}` (`activity` —
+  что Kilin делает: «Ищу: …», «Читаю сайт…»), `delta {id, text}`,
   `done {id, messageId|null}`, `error {id, message}`, `idle {}`;
   `: ping` раз в 15 с, соединение до 5 мин.
 - `POST /api/chats/:id/assistant` `{action: "stop" | "regenerate"}`.

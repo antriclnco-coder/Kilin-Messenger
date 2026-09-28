@@ -9,6 +9,7 @@ import {
   updateGroup,
 } from "@/lib/chat-store";
 import { setChatPinned } from "@/lib/chat-extras";
+import { groupInviteLink } from "@/lib/group-extras";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -53,7 +54,11 @@ export async function POST(request: Request, ctx: Ctx) {
   }
 
   const { id } = await ctx.params;
-  let result: { ok: true } | { ok: false; reason: string } | { ok: true; added: string[] };
+  let result:
+    | { ok: true }
+    | { ok: false; reason: string }
+    | { ok: true; added: string[]; skipped: string[] }
+    | { ok: true; code: string };
   switch (body.action) {
     case "mute":
     case "unmute":
@@ -90,6 +95,11 @@ export async function POST(request: Request, ctx: Ctx) {
     case "leave":
       result = await leaveGroup(id, user.id);
       break;
+    // Ссылка-приглашение: создать (или получить действующую) и заменить новой.
+    case "inviteLink":
+    case "resetInviteLink":
+      result = await groupInviteLink(id, user.id, body.action === "resetInviteLink");
+      break;
     default:
       return Response.json({ error: "Неизвестное действие" }, { status: 400 });
   }
@@ -97,5 +107,7 @@ export async function POST(request: Request, ctx: Ctx) {
   if (!result.ok) {
     return Response.json({ error: result.reason }, { status: 400 });
   }
+  if ("code" in result) return Response.json({ ok: true, code: result.code });
+  if ("skipped" in result) return Response.json({ ok: true, added: result.added, skipped: result.skipped });
   return Response.json({ ok: true });
 }
