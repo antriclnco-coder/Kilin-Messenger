@@ -209,6 +209,42 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
   `POST /api/assistant/models` `{model: string | null}` — только модель из
   списка API (скрытое меню iOS: 5 нажатий на версию). 503 — нет ключа.
 - Лимиты на человека: `KILIN_AI_HOURLY_LIMIT` (60), `KILIN_AI_DAILY_LIMIT` (300).
+- Учёт затрат: каждый ответ Kilin пишется в таблицу `ai_usage` (модель,
+  токены, стоимость в миллионных долях доллара; `src/lib/ai-usage.ts`).
+  Токены берутся из ответа API, а если прокси их не присылает — оцениваются
+  по длине текста (`estimated = 1`, без рассуждений модели). Сводка —
+  `node deploy/ai-usage.mjs`. Цена — по официальному прайсу модели или
+  `KILIN_AI_PRICE_IN`/`KILIN_AI_PRICE_OUT` ($ за 1 млн токенов), курс —
+  `KILIN_FX_RUB` (84).
+
+## Тарифы (Kilin Plus)
+
+Покупка пока закрыта: у всех тариф `free`, кнопка в приложении неактивна.
+Ограничений по тарифу нет — действуют прежние лимиты Kilin. Каталог, цену и
+тексты отдаёт сервер (`src/lib/plans.ts`); пока он не ответил и на серверах
+без этого маршрута приложение показывает встроенный каталог
+(`PlanOverview.fallback` в `Shared/Models.swift`) — при правке текстов
+менять оба места.
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `GET /api/plan` | — | `{visible, current: {id: "free" \| "plus", until: мс \| null}, plans: [{id, name, tagline, price: {amount, currency: "RUB", period: "month"} \| null, features: [{id, icon, title, text}]}], compare: [{title, free, plus}], purchase: {available, note}, footnote, notify, usage: {answersToday, answersMonth}}` |
+| `POST /api/plan` | `{notify: boolean}` | `{ok, notify}` — «сообщить, когда откроется» (включить/выключить; 30 в час) |
+
+- `icon` — имя значка SF Symbols; в `compare` значение — `"yes"`, `"no"` или
+  короткий текст.
+- `purchase.available` — сейчас всегда `false`; станет `true` вместе с оплатой
+  (StoreKit + уведомления App Store, которые выставят `users.plan`/`plan_until`).
+  Пока в приложении нет оплаты, кнопка остаётся неактивной при любом ответе
+  (`PlanStore.purchaseImplemented`).
+- `visible: false` (`KILIN_PLANS_HIDDEN=1` на сервере) — приложение прячет
+  карточку «Kilin Plus» в настройках (например, на время проверки App Store).
+- `notify` — человек просил сообщить об открытии (`users.plan_notify` — время
+  просьбы; список для рассылки).
+- `usage` — сколько ответов Kilin человек получил сегодня и в этом месяце
+  (по Москве), из `ai_usage`.
+- Выдать Plus вручную (посмотреть экран «подключён»), на сервере:
+  `cd /opt/kilin && node -e "const D=require('better-sqlite3');new D('.data/kilin.db').prepare(\"UPDATE users SET plan='plus', plan_until=? WHERE username=?\").run(Date.now()+30*864e5,'логин')"`.
 
 ## Звонки (аудио, WebRTC; сигналинг опросом + событие потока)
 

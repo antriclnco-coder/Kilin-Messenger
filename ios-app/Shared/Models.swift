@@ -758,6 +758,149 @@ struct AssistantModelsResponse: Decodable {
     var `default`: String
 }
 
+// MARK: Тарифы (Kilin Plus)
+
+/// Возможность тарифа: `icon` — имя значка SF Symbols.
+struct PlanFeature: Decodable, Hashable, Identifiable {
+    var id: String
+    var icon: String
+    var title: String
+    var text: String
+}
+
+struct PlanPrice: Decodable, Hashable {
+    var amount: Int
+    var currency: String
+    var period: String
+
+    /// «349 ₽» — сервер пока отдаёт только рубли.
+    var formatted: String { "\(amount) ₽" }
+}
+
+struct PlanInfo: Decodable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var tagline: String
+    /// nil — бесплатный.
+    var price: PlanPrice?
+    var features: [PlanFeature]
+}
+
+/// Строка сравнения тарифов: значение — `yes`, `no` или короткий текст.
+struct PlanCompareRow: Decodable, Hashable, Identifiable {
+    var title: String
+    var free: String
+    var plus: String
+
+    var id: String { title }
+}
+
+struct PlanPurchase: Decodable, Hashable {
+    /// false — купить пока нельзя (кнопка неактивна, `note` объясняет почему).
+    var available: Bool
+    var note: String
+}
+
+struct CurrentPlan: Decodable, Hashable {
+    var id: String
+    /// Конец оплаченного периода, мс Unix; nil — бессрочно / бесплатный.
+    var until: Double?
+
+    var untilDate: Date? { until.map { Date(timeIntervalSince1970: $0 / 1000) } }
+}
+
+/// Сколько ответов Kilin человек получил (по московскому времени).
+struct PlanUsage: Decodable, Hashable {
+    var answersToday: Int
+    var answersMonth: Int
+}
+
+/// Тарифы Kilin (`GET /api/plan`): каталог, текущий тариф, использование.
+struct PlanOverview: Decodable, Hashable {
+    /// false — экран тарифов в приложении скрыт (`KILIN_PLANS_HIDDEN=1` на сервере).
+    var visible: Bool
+    var current: CurrentPlan
+    var plans: [PlanInfo]
+    var compare: [PlanCompareRow]
+    var purchase: PlanPurchase
+    var footnote: String
+    /// Человек просил сообщить об открытии покупки.
+    var notify: Bool
+    var usage: PlanUsage
+
+    var free: PlanInfo { plans.first { $0.id == "free" } ?? Self.fallback.plans[0] }
+    var plus: PlanInfo { plans.first { $0.id == "plus" } ?? Self.fallback.plans[1] }
+    var hasPlus: Bool { current.id == "plus" }
+}
+
+extension PlanOverview {
+    /// Мягкое декодирование: старый сервер или неполный ответ не оставляют
+    /// экран пустым — недостающее берётся из встроенного каталога.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let base = Self.fallback
+        visible = (try? c.decodeIfPresent(Bool.self, forKey: .visible)) ?? true
+        current = (try? c.decodeIfPresent(CurrentPlan.self, forKey: .current)) ?? base.current
+        let plans = (try? c.decodeIfPresent([PlanInfo].self, forKey: .plans)) ?? []
+        self.plans = plans.contains { $0.id == "plus" } ? plans : base.plans
+        let compare = (try? c.decodeIfPresent([PlanCompareRow].self, forKey: .compare)) ?? []
+        self.compare = compare.isEmpty ? base.compare : compare
+        purchase = (try? c.decodeIfPresent(PlanPurchase.self, forKey: .purchase)) ?? base.purchase
+        footnote = (try? c.decodeIfPresent(String.self, forKey: .footnote)) ?? base.footnote
+        notify = (try? c.decodeIfPresent(Bool.self, forKey: .notify)) ?? false
+        usage = (try? c.decodeIfPresent(PlanUsage.self, forKey: .usage)) ?? base.usage
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case visible, current, plans, compare, purchase, footnote, notify, usage
+    }
+
+    /// Встроенный каталог — зеркало серверного (`src/lib/plans.ts`): виден, пока
+    /// сервер не ответил, и на серверах без `/api/plan`. Покупка закрыта.
+    static let fallback = PlanOverview(
+        visible: true,
+        current: CurrentPlan(id: "free", until: nil),
+        plans: [
+            PlanInfo(
+                id: "free",
+                name: "Бесплатный",
+                tagline: "Всё для общения и ИИ-ассистент для повседневных вопросов",
+                price: nil,
+                features: [
+                    PlanFeature(id: "chats", icon: "bubble.left.and.bubble.right", title: "Чаты, группы и звонки", text: "Сообщения, фото, видео, голосовые и кружки, звонки один на один."),
+                    PlanFeature(id: "assistant", icon: "sparkles", title: "Kilin — ИИ-ассистент", text: "Отвечает на вопросы, понимает фото и голосовые, ищет в интернете."),
+                    PlanFeature(id: "privacy", icon: "lock", title: "Приватность", text: "Скрытое время захода, контроль звонков и приглашений, самоудаление аккаунта."),
+                ]
+            ),
+            PlanInfo(
+                id: "plus",
+                name: "Kilin Plus",
+                tagline: "Умнее, глубже и приватнее",
+                price: PlanPrice(amount: 349, currency: "RUB", period: "month"),
+                features: [
+                    PlanFeature(id: "smart", icon: "brain.head.profile", title: "Умный режим", text: "Более точные и развёрнутые ответы, лучше справляется со сложными задачами и фото."),
+                    PlanFeature(id: "research", icon: "text.magnifyingglass", title: "Режим «Исследование»", text: "Kilin изучает вопрос по нескольким сайтам и собирает ответ со ссылками на источники."),
+                    PlanFeature(id: "volume", icon: "infinity", title: "Больше ответов", text: "Увеличенный ежемесячный объём для Kilin — хватит на общение каждый день."),
+                    PlanFeature(id: "relay", icon: "eye.slash", title: "Звонки со скрытым IP", text: "Звонок идёт через сервер Kilin: собеседник не узнает ваш IP-адрес."),
+                    PlanFeature(id: "themes", icon: "paintpalette", title: "Темы и иконки Plus", text: "Эксклюзивные темы чатов, обои и значки приложения."),
+                ]
+            ),
+        ],
+        compare: [
+            PlanCompareRow(title: "Чаты, группы и звонки", free: "yes", plus: "yes"),
+            PlanCompareRow(title: "ИИ-ассистент Kilin", free: "Базовый", plus: "Расширенный"),
+            PlanCompareRow(title: "Умный режим", free: "no", plus: "yes"),
+            PlanCompareRow(title: "Режим «Исследование»", free: "no", plus: "yes"),
+            PlanCompareRow(title: "Звонки со скрытым IP", free: "no", plus: "yes"),
+            PlanCompareRow(title: "Темы и иконки Plus", free: "no", plus: "yes"),
+        ],
+        purchase: PlanPurchase(available: false, note: "Покупка пока недоступна. Мы сообщим, когда откроется."),
+        footnote: "Состав и стоимость тарифов могут измениться до открытия покупки. Основные функции мессенджера останутся бесплатными.",
+        notify: false,
+        usage: PlanUsage(answersToday: 0, answersMonth: 0)
+    )
+}
+
 struct DeviceSessionsResponse: Codable {
     var sessions: [DeviceSession]
     /// false — на этом устройстве вошли меньше суток назад, завершать чужие нельзя.

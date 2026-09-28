@@ -32,10 +32,19 @@ export type LlmTurn =
   | { role: "assistant"; content: LlmPart[]; toolCalls?: LlmToolCall[] }
   | { role: "tool"; results: LlmToolResult[] };
 
+// Сколько токенов API насчитал за один запрос (если сообщил).
+export type LlmUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+};
+
 export type LlmEvent =
   | { type: "text"; text: string }
   | { type: "thinking" }
   | { type: "tool_calls"; calls: LlmToolCall[] }
+  | { type: "usage"; usage: LlmUsage }
   | { type: "done"; truncated: boolean };
 
 export class LlmError extends Error {
@@ -211,20 +220,30 @@ function openaiRequest(config: LlmConfig, system: string, messages: LlmTurn[], t
 function openaiParser(): (data: string) => Generator<LlmEvent> {
   const calls = new Map<number, LlmToolCall>();
   let flushed = false;
+  // Расход токенов: не все прокси его присылают — тогда учёт оценивает сам.
+  let usage: LlmUsage | null = null;
   function* flushCalls(): Generator<LlmEvent> {
     if (flushed || calls.size === 0) return;
     flushed = true;
     const list = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.name);
     if (list.length > 0) yield { type: "tool_calls", calls: list };
   }
+  function* flushUsage(): Generator<LlmEvent> {
+    if (!usage) return;
+    const reported = usage;
+    usage = null;
+    yield { type: "usage", usage: reported };
+  }
   return function* parseOpenAi(data: string): Generator<LlmEvent> {
     if (data === "[DONE]") {
       yield* flushCalls();
+      yield* flushUsage();
       yield { type: "done", truncated: false };
       return;
     }
     const json = safeJson(data) as {
       error?: { message?: string } | string;
+      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } } | null;
       choices?: {
         delta?: {
           content?: string | null;
@@ -237,6 +256,7 @@ function openaiParser(): (data: string) => Generator<LlmEvent> {
     } | null;
     if (!json) return;
     if (json.error) throw new LlmError(apiErrorText(json.error));
+    if (json.usage) usage = openaiUsage(json.usage) ?? usage;
     const choice = json.choices?.[0];
     if (!choice) return;
     const delta = choice.delta;
@@ -253,9 +273,24 @@ function openaiParser(): (data: string) => Generator<LlmEvent> {
     }
     if (choice.finish_reason) {
       yield* flushCalls();
+      yield* flushUsage();
       yield { type: "done", truncated: choice.finish_reason === "length" || choice.finish_reason === "max_tokens" };
     }
   };
+}
+
+// prompt_tokens у OpenAI включает кэш (cached_tokens — его часть). Нули
+// прокси присылает и «для галочки» — это не расход, а его отсутствие.
+function openaiUsage(raw: {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  prompt_tokens_details?: { cached_tokens?: unknown };
+}): LlmUsage | null {
+  const prompt = Number(raw.prompt_tokens);
+  const completion = Number(raw.completion_tokens);
+  if (!Number.isFinite(prompt) || !Number.isFinite(completion) || prompt <= 0) return null;
+  const cached = Math.min(prompt, Math.max(0, Number(raw.prompt_tokens_details?.cached_tokens) || 0));
+  return { inputTokens: prompt - cached, outputTokens: Math.max(0, completion), cacheReadTokens: cached, cacheWriteTokens: 0 };
 }
 
 // ---------- Формат Anthropic (/messages) ----------
@@ -314,14 +349,33 @@ export function parseArguments(raw: string): Record<string, unknown> {
 
 // Конец ответа у Anthropic — message_stop; причину несёт message_delta перед ним.
 // Состояние своё у каждого потока: ответы разным людям идут параллельно.
+type AnthropicUsage = {
+  input_tokens?: unknown;
+  output_tokens?: unknown;
+  cache_read_input_tokens?: unknown;
+  cache_creation_input_tokens?: unknown;
+};
+
 function anthropicParser(): (data: string) => Generator<LlmEvent> {
   let truncated = false;
   const calls = new Map<number, LlmToolCall>();
+  // message_start несёт вход и кэш, message_delta — выход (нарастающим итогом).
+  const usage: LlmUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const count = (value: unknown) => (Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0);
+  const take = (raw: AnthropicUsage | undefined) => {
+    if (!raw) return;
+    if (raw.input_tokens !== undefined) usage.inputTokens = count(raw.input_tokens);
+    if (raw.output_tokens !== undefined) usage.outputTokens = count(raw.output_tokens);
+    if (raw.cache_read_input_tokens !== undefined) usage.cacheReadTokens = count(raw.cache_read_input_tokens);
+    if (raw.cache_creation_input_tokens !== undefined) usage.cacheWriteTokens = count(raw.cache_creation_input_tokens);
+  };
   return function* parseAnthropic(data: string): Generator<LlmEvent> {
     const json = safeJson(data) as {
       type?: string;
       index?: number;
       error?: { message?: string };
+      message?: { usage?: AnthropicUsage };
+      usage?: AnthropicUsage;
       delta?: { type?: string; text?: string; stop_reason?: string; partial_json?: string };
       content_block?: { type?: string; id?: string; name?: string };
     } | null;
@@ -329,6 +383,9 @@ function anthropicParser(): (data: string) => Generator<LlmEvent> {
     switch (json.type) {
       case "error":
         throw new LlmError(apiErrorText(json.error ?? "ошибка API"));
+      case "message_start":
+        take(json.message?.usage);
+        return;
       case "content_block_start":
         if (json.content_block?.type === "thinking" || json.content_block?.type === "redacted_thinking") {
           yield { type: "thinking" };
@@ -349,11 +406,13 @@ function anthropicParser(): (data: string) => Generator<LlmEvent> {
         }
         return;
       case "message_delta":
+        take(json.usage);
         if (json.delta?.stop_reason === "max_tokens") truncated = true;
         return;
       case "message_stop": {
         const list = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.name);
         if (list.length > 0) yield { type: "tool_calls", calls: list };
+        if (usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens > 0) yield { type: "usage", usage: { ...usage } };
         yield { type: "done", truncated };
         return;
       }

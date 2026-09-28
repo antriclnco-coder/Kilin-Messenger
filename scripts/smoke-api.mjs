@@ -510,6 +510,36 @@ async function main() {
   const foreign = await call("DELETE", "/api/push/apns", { token: bob.token, body: { token } });
   check("удаление чужого токена не падает (и ничего не трогает)", foreign.status === 200, `статус ${foreign.status}`);
 
+  console.log("\nТарифы");
+  const noPlanAuth = await call("GET", "/api/plan");
+  check("тарифы без входа — 401", noPlanAuth.status === 401, `статус ${noPlanAuth.status}`);
+  const plan = await call("GET", "/api/plan", { token: alice.token });
+  const plus = plan.json?.plans?.find((p) => p.id === "plus");
+  check(
+    "тарифы: у всех free, покупка закрыта",
+    plan.status === 200 && plan.json?.current?.id === "free" && plan.json?.purchase?.available === false && plan.json?.visible === true,
+    JSON.stringify(plan.json?.current),
+  );
+  check(
+    "тарифы: в каталоге Plus с ценой и возможностями",
+    plus?.price?.amount === 349 && plus.price.currency === "RUB" && plus.features.length >= 3 && plan.json?.compare?.length >= 3,
+    JSON.stringify(plus?.price),
+  );
+  check(
+    "тарифы: счётчик ответов Kilin — нули у нового человека",
+    plan.json?.usage?.answersToday === 0 && plan.json?.usage?.answersMonth === 0 && plan.json?.notify === false,
+    JSON.stringify(plan.json?.usage),
+  );
+  const notifyOn = await call("POST", "/api/plan", { token: alice.token, body: { notify: true } });
+  const afterNotify = await call("GET", "/api/plan", { token: alice.token });
+  check("«сообщить об открытии» включается", notifyOn.status === 200 && notifyOn.json?.notify === true && afterNotify.json?.notify === true);
+  const notifyBad = await call("POST", "/api/plan", { token: alice.token, body: { notify: "да" } });
+  check("«сообщить об открытии»: не булево — 400", notifyBad.status === 400, `статус ${notifyBad.status}`);
+  const notifyBadBody = await call("POST", "/api/plan", { token: alice.token, body: "null" });
+  check("«сообщить об открытии»: тело null — 400, не 500", notifyBadBody.status === 400, `статус ${notifyBadBody.status}`);
+  await call("POST", "/api/plan", { token: alice.token, body: { notify: false } });
+  check("«сообщить об открытии» выключается", (await call("GET", "/api/plan", { token: alice.token })).json?.notify === false);
+
   console.log("\nKilin");
   const model = await call("POST", "/api/assistant/models", { token: alice.token, body: { model: `нет-такой-${randomBytes(3).toString("hex")}` } });
   check("выдуманную модель выбрать нельзя", model.status === 400 || model.status === 502 || model.status === 503, `статус ${model.status}`);

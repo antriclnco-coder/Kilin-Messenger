@@ -429,6 +429,16 @@ extension APIClient {
         try await send("POST", "/api/assistant/models", body: ["model": model ?? NSNull()])
     }
 
+    /// Тарифы Kilin Plus: каталог, текущий тариф и использование Kilin.
+    func planOverview() async throws -> PlanOverview {
+        try await send("GET", "/api/plan", as: PlanOverview.self)
+    }
+
+    /// «Сообщить, когда откроется покупка» — включить или выключить.
+    func setPlanNotify(_ enabled: Bool) async throws {
+        try await send("POST", "/api/plan", body: ["notify": enabled])
+    }
+
     func setPinned(_ chatId: String, _ messageId: String, pinned: Bool) async throws {
         try await send("POST", messagePath(chatId, messageId, "pin"), body: ["pinned": pinned])
     }
