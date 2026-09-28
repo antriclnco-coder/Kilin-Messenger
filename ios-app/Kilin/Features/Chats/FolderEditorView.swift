@@ -104,7 +104,7 @@ struct FolderEditorView: View {
             .navigationDestination(for: String.self) { id in
                 FolderDetailView(
                     folder: binding(for: id),
-                    chats: app.chatList.chats,
+                    chats: app.chatList.listed,
                     focusName: created.contains(id),
                     onDelete: { delete(id) }
                 )

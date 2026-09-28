@@ -13,7 +13,9 @@ struct ForwardView: View {
 
     private var chats: [ChatSummary] {
         let text = query.lowercased()
-        return app.chatList.chats.filter { text.isEmpty || $0.displayName.lowercased().contains(text) }
+        return app.chatList.chats.filter {
+            !$0.isSystem && (text.isEmpty || $0.displayName.lowercased().contains(text))
+        }
     }
 
     var body: some View {

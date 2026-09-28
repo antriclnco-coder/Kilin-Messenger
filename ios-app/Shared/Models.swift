@@ -4,7 +4,8 @@ import Foundation
 // получает значение по умолчанию, чтобы старые записи базы не роняли экран.
 
 enum ChatKind: String, Codable, Hashable {
-    case dm, group, saved
+    /// `system` — «Системные уведомления»: только чтение, от Kilin.
+    case dm, group, saved, system
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -115,6 +116,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     /// Чат с ИИ-ассистентом Kilin.
     var isAssistant: Bool { kind == .dm && name == KilinAssistant.username }
     var isSaved: Bool { kind == .saved }
+    /// «Системные уведомления»: входы в аккаунт, завершённые сеансы. Писать туда нельзя.
+    var isSystem: Bool { kind == .system }
     var displayName: String { isAssistant ? KilinAssistant.displayName : fullName ?? name }
     /// Личный чат с настоящим человеком: можно позвонить, открыть профиль.
     var isPersonal: Bool { kind == .dm && !isAssistant }

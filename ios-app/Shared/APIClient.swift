@@ -288,7 +288,8 @@ extension APIClient {
 
     // Чаты
     func chats() async throws -> ChatsResponse {
-        try await send("GET", "/api/chats", as: ChatsResponse.self)
+        // system=1 — показать «Системные уведомления» (старым сборкам сервер их не отдаёт).
+        try await send("GET", "/api/chats", query: [URLQueryItem(name: "system", value: "1")], as: ChatsResponse.self)
     }
 
     func createDM(username: String) async throws -> String {

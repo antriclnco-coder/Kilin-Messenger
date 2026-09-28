@@ -42,7 +42,9 @@ final class PushManager: NSObject {
             options: []
         )
         let call = UNNotificationCategory(identifier: "CALL", actions: [], intentIdentifiers: [], options: [])
-        center.setNotificationCategories([message, call])
+        // «Системные уведомления»: ответить туда нельзя, только отметить прочитанным.
+        let notice = UNNotificationCategory(identifier: "NOTICE", actions: [read], intentIdentifiers: [], options: [])
+        center.setNotificationCategories([message, call, notice])
 
         let registry = PKPushRegistry(queue: .main)
         registry.delegate = self

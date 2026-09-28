@@ -151,6 +151,31 @@ async function main() {
   const savedChat = chats.find((c) => c.kind === "saved");
   check("у нового пользователя есть чат с Kilin", Boolean(kilinChat));
   check("и «Избранное»", Boolean(savedChat));
+  check("старым сборкам «Системные уведомления» не отдаются", !chats.some((c) => c.kind === "system"));
+
+  // «Новый вход» пишется после ответа на вход — ждём его до 3 секунд.
+  let systemChat = null;
+  let notices = [];
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const withSystem = await call("GET", "/api/chats?system=1", { token: alice.token });
+    systemChat = (withSystem.json?.chats ?? []).find((c) => c.kind === "system") ?? null;
+    if (systemChat) {
+      const feed = await call("GET", `/api/chats/${encodeURIComponent(systemChat.id)}/messages`, { token: alice.token });
+      notices = feed.json?.messages ?? [];
+      if (notices.some((m) => m.text.startsWith("Новый вход"))) break;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  check("с ?system=1 есть «Системные уведомления»", systemChat?.id?.startsWith("sys:") === true);
+  check("в них приветствие и «Новый вход»", notices.length >= 2 && notices.some((m) => m.text.startsWith("Новый вход")) && notices.every((m) => m.sender === "system" && !m.isOwn));
+  if (systemChat) {
+    const write = await call("POST", `/api/chats/${encodeURIComponent(systemChat.id)}/messages`, { token: alice.token, body: { text: "можно?" } });
+    check("писать в «Системные уведомления» нельзя", write.status === 400, `статус ${write.status}`);
+    const drop = await call("POST", `/api/chats/${encodeURIComponent(systemChat.id)}/messages/${notices[0]?.id}/delete`, { token: alice.token });
+    check("уведомление можно удалить", drop.status === 200, `статус ${drop.status}`);
+    const foreign = await call("GET", `/api/chats/${encodeURIComponent(systemChat.id)}/messages`, { token: bob.token });
+    check("чужие уведомления не видны", foreign.status === 404, `статус ${foreign.status}`);
+  }
 
   const dm = await call("POST", "/api/chats", { token: alice.token, body: { username: bob.username } });
   const dmId = dm.json?.chatId;

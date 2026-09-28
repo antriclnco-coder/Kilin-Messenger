@@ -38,6 +38,8 @@ struct MessageRow: View, Equatable {
     var isAssistantReply = false
     /// Последний ответ Kilin — доступно «Ответить заново».
     var canRegenerate = false
+    /// «Системные уведомления»: ответить нельзя, пожаловаться не на кого — только удалить.
+    var isNotice = false
     var actions: MessageActions
 
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
@@ -52,6 +54,7 @@ struct MessageRow: View, Equatable {
             && lhs.isHighlighted == rhs.isHighlighted
             && lhs.isAssistantReply == rhs.isAssistantReply
             && lhs.canRegenerate == rhs.canRegenerate
+            && lhs.isNotice == rhs.isNotice
     }
 
     @State private var dragOffset: CGFloat = 0
@@ -146,7 +149,7 @@ struct MessageRow: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .gesture(SwipeToReplyGesture(isEnabled: !message.isPending, onChange: swipeChanged, onEnd: swipeEnded))
+        .gesture(SwipeToReplyGesture(isEnabled: !message.isPending && !isNotice, onChange: swipeChanged, onEnd: swipeEnded))
         .sensoryFeedback(.impact(weight: .medium), trigger: replyTriggered) { _, new in new }
     }
 
@@ -234,7 +237,7 @@ struct MessageRow: View, Equatable {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
         // Свайп VoiceOver не повторить — «Ответить» доступно действием.
-        .accessibilityAction(named: "Ответить") { actions.reply(message) }
+        .accessibilityAction(named: "Ответить") { if !isNotice { actions.reply(message) } }
         // Реакции внутри пузыря слиты с ним в один элемент — нажимаются действиями.
         .accessibilityActions {
             ForEach(message.reactions, id: \.emoji) { reaction in
@@ -590,7 +593,9 @@ struct MessageRow: View, Equatable {
                 }
             }
             Divider()
-            Button("Ответить", systemImage: "arrowshape.turn.up.left") { actions.reply(message) }
+            if !isNotice {
+                Button("Ответить", systemImage: "arrowshape.turn.up.left") { actions.reply(message) }
+            }
             if !message.text.isEmpty {
                 Button("Копировать", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = message.text
@@ -610,6 +615,8 @@ struct MessageRow: View, Equatable {
                 Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {
                     actions.delete(message)
                 }
+            } else if isNotice {
+                Button("Удалить", systemImage: "trash", role: .destructive) { actions.delete(message) }
             } else if isAssistantReply {
                 if canRegenerate {
                     Button("Ответить заново", systemImage: "arrow.clockwise") { actions.regenerate(message) }

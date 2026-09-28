@@ -10,6 +10,14 @@ import {
 } from "./palette";
 import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
 import { ASSISTANT_PROFILE, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
+import {
+  ensureSystemChat,
+  SYSTEM_EMOJI,
+  SYSTEM_GRADIENT,
+  SYSTEM_SENDER_ID,
+  SYSTEM_SENDER_NAME,
+  SYSTEM_TITLE,
+} from "./system-notices";
 import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
 import { fullName } from "./phone";
@@ -92,7 +100,7 @@ export type ReactionSummary = { emoji: string; count: number; mine: boolean };
 
 export type ChatSummary = {
   id: string;
-  kind: "dm" | "group" | "saved";
+  kind: "dm" | "group" | "saved" | "system";
   name: string; // username собеседника или название группы
   fullName: string | null; // «Имя Фамилия» собеседника в личном чате
   online: boolean;
@@ -239,18 +247,23 @@ function ensureSaved(db: Db, userId: string): boolean {
   return true;
 }
 
+// includeSystem — клиент знает «Системные уведомления» (новые сборки iOS):
+// старым сборкам этот вид чата не показываем, они приняли бы его за личку.
 export const listChats = transaction(async function listChats(
   userId: string,
+  options: { includeSystem?: boolean } = {},
 ): Promise<{ chats: ChatSummary[]; folders: FolderView[] }> {
+  const includeSystem = options.includeSystem === true;
   const db = await loadDb();
   // У каждого есть закреплённый чат с Kilin. До карт имён: иначе при
   // первом заходе только что созданная поддержка звалась «Пользователь».
   const addedSupport = ensureSupport(db, userId);
   const addedSaved = ensureSaved(db, userId);
+  const addedSystem = includeSystem && userId !== SUPPORT_USER_ID && ensureSystemChat(db, userId);
   // Наступившие отложенные сообщения уходят при любом обращении к списку —
   // так они доставляются и там, где нет фонового таймера (Vercel).
   const delivered = takeDueScheduled(db);
-  if (addedSupport || addedSaved || delivered.length > 0) await saveDb(db);
+  if (addedSupport || addedSaved || addedSystem || delivered.length > 0) await saveDb(db);
   announceAll(delivered);
   const pinnedChats = prefsOf(db, userId).pinnedChats;
 
@@ -267,10 +280,12 @@ export const listChats = transaction(async function listChats(
 
   const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
   const ownSavedId = savedChatId(userId);
+  const ownSystemId = `sys:${userId}`;
   const now = Date.now();
   const summaries: ChatSummary[] = [];
   for (const chat of db.chats) {
     if (!chat.members.includes(userId)) continue;
+    if (chat.kind === "system" && !includeSystem) continue;
 
     const chatMessages = db.messages
       .filter((m) => m.chatId === chat.id)
@@ -280,6 +295,38 @@ export const listChats = transaction(async function listChats(
     const isGroup = chat.kind === "group";
     const isSaved = chat.kind === "saved";
     const companion = isGroup || isSaved ? undefined : userById.get(others[0] ?? "");
+
+    if (chat.kind === "system") {
+      summaries.push({
+        id: chat.id,
+        kind: "system",
+        name: SYSTEM_TITLE,
+        fullName: null,
+        online: false,
+        lastSeenAt: null,
+        avatar: null,
+        emoji: SYSTEM_EMOJI,
+        color: null,
+        gradient: SYSTEM_GRADIENT,
+        membersCount: 1,
+        muted: (chat.mutedBy ?? []).includes(userId),
+        typing: [],
+        lastMessage: last
+          ? {
+              text: last.text || attachmentLabel(last.attachment),
+              timestamp: last.timestamp,
+              isOwn: false,
+              read: false,
+              attachment: last.attachment?.kind ?? null,
+            }
+          : null,
+        unread: chatMessages.filter((m) => m.senderId !== userId && !m.readBy.includes(userId)).length,
+        stranger: false,
+        memberSince: null,
+        pinned: pinnedChats.includes(chat.id),
+      });
+      continue;
+    }
 
     if (isSaved) {
       summaries.push({
@@ -375,11 +422,13 @@ export const listChats = transaction(async function listChats(
   }
 
   // Сверху закреплённые пользователем чаты в порядке закрепления, за ними
-  // «Избранное» и поддержка (если их не закрепили сами), дальше — по свежести.
+  // «Системные уведомления», «Избранное» и Kilin (если их не закрепили сами),
+  // дальше — по свежести. Новые сборки iOS «Избранное» в списке не показывают —
+  // оно в профиле, а на его месте — «Системные уведомления».
   const pinRank = (id: string) => {
     const userPin = pinnedChats.indexOf(id);
     if (userPin >= 0) return 1000 - userPin;
-    return id === ownSavedId ? 2 : id === supportChatId ? 1 : 0;
+    return id === ownSystemId ? 3 : id === ownSavedId ? 2 : id === supportChatId ? 1 : 0;
   };
   summaries.sort((a, b) => {
     const pinned = pinRank(b.id) - pinRank(a.id);
@@ -425,7 +474,10 @@ export const getChatMessages = transaction(async function getChatMessages(
         id: m.id,
         text: m.text,
         timestamp: m.timestamp,
-        sender: usernameById.get(m.senderId) ?? "Пользователь",
+        sender:
+          m.senderId === SYSTEM_SENDER_ID
+            ? SYSTEM_SENDER_NAME
+            : (usernameById.get(m.senderId) ?? "Пользователь"),
         senderAvatar: sender?.avatar ?? null,
         senderEmoji: sender?.emoji ?? null,
         senderColor: sender?.color ?? null,
@@ -547,6 +599,9 @@ export const sendMessage = transaction(async function sendMessage(
   const chat = db.chats.find((c) => c.id === chatId);
   if (!chat || !chat.members.includes(senderId)) {
     return { ok: false, reason: "Чат не найден" };
+  }
+  if (chat.kind === "system") {
+    return { ok: false, reason: "В системные уведомления писать нельзя" };
   }
   // Длинные тексты — только для Kilin: людям лимит прежний.
   const assistantChat = chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID;
@@ -689,9 +744,11 @@ export const deleteMessage = transaction(async function deleteMessage(
   const index = db.messages.findIndex((m) => m.id === messageId && m.chatId === chatId);
   if (index < 0) return { ok: false, reason: "Сообщение не найдено" };
   const target = db.messages[index];
-  // В чате с Kilin можно убрать и его ответ.
+  // В чате с Kilin можно убрать и его ответ, в «Системных уведомлениях» — любое.
   const ownOrAssistant =
-    target.senderId === userId || (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID));
+    target.senderId === userId ||
+    chat.kind === "system" ||
+    (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID));
   if (!ownOrAssistant) {
     return { ok: false, reason: "Можно удалять только свои" };
   }
@@ -883,7 +940,7 @@ export const createGroup = transaction(async function createGroup(
 
 export type ChatInfo = {
   id: string;
-  kind: "dm" | "group" | "saved";
+  kind: "dm" | "group" | "saved" | "system";
   title: string;
   avatar: string | null;
   emoji: string | null;
@@ -944,6 +1001,22 @@ export async function getChatInfo(
           online: memberId === SUPPORT_USER_ID || isOnline(u?.lastSeenAt ?? 0),
         };
       }),
+    };
+  }
+
+  if (chat.kind === "system") {
+    return {
+      id: chat.id,
+      kind: "system",
+      title: SYSTEM_TITLE,
+      avatar: null,
+      emoji: SYSTEM_EMOJI,
+      color: null,
+      gradient: SYSTEM_GRADIENT,
+      membersCount: 1,
+      muted: (chat.mutedBy ?? []).includes(userId),
+      isAdmin: false,
+      members: [],
     };
   }
 
@@ -1205,6 +1278,9 @@ export const forwardMessage = transaction(async function forwardMessage(
   }
   if (!target || !target.members.includes(userId)) {
     return { ok: false, reason: "Чат для пересылки не найден" };
+  }
+  if (target.kind === "system") {
+    return { ok: false, reason: "В системные уведомления писать нельзя" };
   }
   // Как и обычная отправка: пересылкой в личку блокировку не обойти.
   if (target.kind === "dm") {

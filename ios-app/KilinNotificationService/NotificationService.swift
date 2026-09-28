@@ -27,6 +27,11 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         content.threadIdentifier = chatId
+        // «Системные уведомления» — обычный баннер с иконкой приложения, без собеседника.
+        if content.categoryIdentifier == "NOTICE" {
+            finish(content)
+            return
+        }
 
         let senderName = (info["sender"] as? String) ?? content.title.replacingOccurrences(of: "@", with: "")
         let groupName = info["group"] as? String

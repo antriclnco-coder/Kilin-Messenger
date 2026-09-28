@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var showingQR = false
     @State private var confirmLogout = false
     @State private var smartReplies = SmartReplyModel.isEnabled
+    /// Открытое «Избранное» (id чата) — в стеке профиля, не в списке чатов.
+    @State private var savedChatId: String?
+    @State private var openingSaved = false
 
     var body: some View {
         NavigationStack {
@@ -29,6 +32,9 @@ struct SettingsView: View {
             .task { await app.push.refreshAuthorization() }
             .navigationDestination(isPresented: $editingProfile) {
                 EditProfileView()
+            }
+            .navigationDestination(item: $savedChatId) { chatId in
+                ChatView(chatId: chatId, app: app)
             }
             .sheet(isPresented: $showingQR) {
                 ProfileQRSheet(username: app.myUsername, link: profileLink)
@@ -96,6 +102,17 @@ struct SettingsView: View {
 
     private var peopleSection: some View {
         Section {
+            Button(action: openSaved) {
+                LabeledContent {
+                    if openingSaved { ProgressView() }
+                } label: {
+                    SettingsLabel(title: "Избранное", icon: "bookmark")
+                }
+            }
+            .foregroundStyle(.primary)
+            .disabled(openingSaved)
+            .accessibilityHint("Заметки и сохранённые сообщения")
+
             NavigationLink {
                 ProfileView(username: app.myUsername)
             } label: {
@@ -184,6 +201,29 @@ struct SettingsView: View {
                 DeleteAccountView()
             } label: {
                 SettingsLabel(title: "Удалить аккаунт", icon: "trash", destructive: true)
+            }
+        }
+    }
+
+    // MARK: Действия
+
+    /// «Избранное» открывается прямо здесь: в списке чатов его больше нет.
+    /// id берём из списка; если список ещё не пришёл — сервер вернёт его на «чат с собой».
+    private func openSaved() {
+        if let saved = app.chatList.savedChat {
+            savedChatId = saved.id
+            return
+        }
+        guard !app.myUsername.isEmpty else { return }
+        openingSaved = true
+        Task {
+            defer { openingSaved = false }
+            do {
+                let chatId = try await app.api.createDM(username: app.myUsername)
+                await app.chatList.refresh()
+                savedChatId = chatId
+            } catch {
+                app.notice = error.localizedDescription
             }
         }
     }

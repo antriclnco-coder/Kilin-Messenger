@@ -2,8 +2,12 @@ import {
   authenticate,
   isFreshSession,
   listSessions,
+  sessionInfoFromRequest,
+  sessionLabel,
   terminateOtherSessions,
 } from "@/lib/auth";
+import { noticeSessionsTerminated } from "@/lib/system-notices";
+import { after } from "next/server";
 
 // Активные сеансы (устройства) пользователя.
 export async function GET(request: Request) {
@@ -23,6 +27,9 @@ export async function DELETE(request: Request) {
       { status: 403 },
     );
   }
-  const count = await terminateOtherSessions(auth.user.id, auth.session.token);
-  return Response.json({ ok: true, count });
+  const ended = await terminateOtherSessions(auth.user.id, auth.session.token);
+  const userId = auth.user.id;
+  const by = sessionInfoFromRequest(request);
+  after(() => noticeSessionsTerminated(userId, ended.map(sessionLabel), by));
+  return Response.json({ ok: true, count: ended.length });
 }
