@@ -65,6 +65,8 @@ final class AppModel {
     let contacts: ContactsStore
     let calls: CallManager
     let push: PushManager
+    /// Тарифы Kilin Plus (покупка пока закрыта).
+    let plans: PlanStore
     /// Поток мгновенных обновлений с сервера.
     let realtime: RealtimeClient
 
@@ -77,6 +79,7 @@ final class AppModel {
         contacts = ContactsStore(api: api)
         calls = CallManager(api: api)
         push = PushManager(api: api)
+        plans = PlanStore(api: api)
         realtime = RealtimeClient(api: api)
         me = LocalCache.load(MyProfile.self, from: "me")
         MediaStore.shared.api = api
@@ -238,6 +241,7 @@ final class AppModel {
         Outbox.shared.clear()
         chatList.reset()
         contacts.reset()
+        plans.reset()
         calls.stopWatching()
         // История звонков живёт в памяти — без этого следующий аккаунт
         // на устройстве увидел бы чужие звонки.

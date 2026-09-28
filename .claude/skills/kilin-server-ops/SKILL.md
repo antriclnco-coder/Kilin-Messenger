@@ -49,6 +49,7 @@ journalctl -u kilin-api -n 100 --no-pager
 | Kilin отвечает «не подключён к нейросети» | нет `KILIN_AI_API_KEY` в `.env` → вписать и `systemctl restart kilin-api` |
 | Kilin: «отклонила ключ» / «перегружена» / «не найдены» | ключ, лимиты или `KILIN_AI_BASE_URL`/`KILIN_AI_MODEL` провайдера |
 | Kilin: «Слишком много вопросов подряд» | лимиты `KILIN_AI_HOURLY_LIMIT` / `KILIN_AI_DAILY_LIMIT` (60/300 на человека) |
+| «Сколько стоит Kilin», «во сколько человек обходится» | `node /opt/kilin/deploy/ai-usage.mjs [--days N]` — затраты на нейросеть по таблице `ai_usage` (оценка по прайсу, рубли по `KILIN_FX_RUB`) |
 | Звонок не соединяется через мобильную сеть | `systemctl status coturn`; UDP 3478 и 49160–49999 открыты; `TURN_*` в `.env` совпадают с `/etc/turnserver.conf` |
 | Бот молчит | `journalctl -u kilin-bot -n 50`; `BOT_TOKEN`, `BOT_ADMIN_ID`, `BOT_SECRET` в `.env` |
 | Отложенные не уходят | фоновая доставка — `src/instrumentation.ts` раз в 15 с; смотреть ошибки в логе API |

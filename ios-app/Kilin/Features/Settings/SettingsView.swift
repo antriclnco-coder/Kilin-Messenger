@@ -13,11 +13,13 @@ struct SettingsView: View {
     /// Открытое «Избранное» (id чата) — в стеке профиля, не в списке чатов.
     @State private var savedChatId: String?
     @State private var openingSaved = false
+    @State private var showingPlus = false
 
     var body: some View {
         NavigationStack {
             List {
                 header
+                plusSection
                 photoSection
                 AccountsSection()
                 peopleSection
@@ -30,6 +32,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarItems }
             .task { await app.push.refreshAuthorization() }
+            .task { await app.plans.load() }
             .navigationDestination(isPresented: $editingProfile) {
                 EditProfileView()
             }
@@ -39,6 +42,10 @@ struct SettingsView: View {
             .sheet(isPresented: $showingQR) {
                 ProfileQRSheet(username: app.myUsername, link: profileLink)
                     .presentationDetents([.medium])
+            }
+            .sheet(isPresented: $showingPlus) {
+                PlusView()
+                    .presentationDragIndicator(.visible)
             }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { Task { await app.logout() } }
@@ -77,6 +84,27 @@ struct SettingsView: View {
             }
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
             .listRowBackground(Color.clear)
+        }
+    }
+
+    /// Карточка «Kilin Plus». Покупка пока закрыта — на ней чип «Скоро»,
+    /// экран открывается и показывает, что войдёт в тариф. Сервер может
+    /// скрыть карточку (`visible` в `GET /api/plan`).
+    @ViewBuilder
+    private var plusSection: some View {
+        if app.plans.overview.visible {
+            Section {
+                Button { showingPlus = true } label: {
+                    PlusBanner(
+                        subtitle: app.plans.overview.plus.tagline,
+                        soon: !app.plans.canPurchase,
+                        active: app.plans.hasPlus
+                    )
+                }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowBackground(Color.clear)
+            }
         }
     }
 

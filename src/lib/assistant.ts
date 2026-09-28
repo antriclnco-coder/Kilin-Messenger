@@ -18,11 +18,14 @@ import {
   llmConfig,
   parseArguments,
   streamCompletion,
+  type LlmEvent,
   type LlmTool,
   type LlmToolCall,
   type LlmToolResult,
   type LlmTurn,
+  type LlmUsage,
 } from "./assistant-llm";
+import { addRound, newTally, recordAiUsage, type UsageTally } from "./ai-usage";
 import { formatSearchResults, openUrl, WebError, webSearch, webToolsEnabled } from "./web-tools";
 import { buildContext, buildSystemPrompt, plainPreview, validTimeZone } from "./assistant-prompt";
 import { pushToUser } from "./push";
@@ -220,6 +223,9 @@ function setActivity(live: Live, activity: string): void {
 async function run(live: Live): Promise<void> {
   const { chatId, userId, controller } = live;
   if (controller.signal.aborted) return;
+  // Расход на нейросеть за этот ответ пишется в ai_usage — даже если ответ прервали.
+  const tally = newTally();
+  let usedModel = "";
   // Клиент ждёт развязки: ответ, ошибку или «ничего не будет».
   let settled = false;
   const settle = (event: AssistantEvent) => {
@@ -252,6 +258,7 @@ async function run(live: Live): Promise<void> {
       | { assistant_model: string | null }
       | undefined)?.assistant_model;
     if (chosen) config.model = chosen;
+    usedModel = config.model;
     const messages = buildContext(contextSource(chatId), userId);
     if (!user || messages.length === 0 || messages[messages.length - 1].role !== "user") return;
     const tools = webToolsEnabled() && !toolsUnsupported() ? WEB_TOOLS : undefined;
@@ -271,7 +278,8 @@ async function run(live: Live): Promise<void> {
       let calls: LlmToolCall[] = [];
       let roundText = "";
       try {
-        for await (const event of streamCompletion(config, system, turns, controller.signal, tools)) {
+        const source = streamCompletion(config, system, turns, controller.signal, tools);
+        for await (const event of metered(tally, contextSize(system, turns, tools), source)) {
           if (event.type === "thinking") {
             if (live.phase === "waiting") setPhase(live, "thinking");
           } else if (event.type === "text") {
@@ -303,7 +311,8 @@ async function run(live: Live): Promise<void> {
         // Прокси не умеет инструменты — отвечаем без интернета и запоминаем это.
         if (tools && round === 0 && !live.text && error instanceof LlmError && (error.status === 400 || error.status === 422)) {
           markToolsUnsupported();
-          for await (const event of streamCompletion(config, system, messages, controller.signal)) {
+          const plain = streamCompletion(config, system, messages, controller.signal);
+          for await (const event of metered(tally, contextSize(system, messages), plain)) {
             if (event.type === "text") {
               const text = live.text ? event.text : event.text.replace(/^\s+/, "");
               if (!text) continue;
@@ -329,6 +338,7 @@ async function run(live: Live): Promise<void> {
       for (const call of calls) {
         if (controller.signal.aborted) return;
         toolCallsUsed += 1;
+        tally.toolCalls += 1;
         // Лимит исчерпан — модель получает отказ и отвечает по уже найденному.
         const overLimit = round >= MAX_TOOL_ROUNDS - 1 || toolCallsUsed > MAX_TOOL_CALLS;
         results.push({
@@ -380,6 +390,62 @@ async function run(live: Live): Promise<void> {
       emit(chatId, { type: "done", id: live.id, messageId: null });
     }
     finish(live);
+    if (usedModel) {
+      try {
+        recordAiUsage(userId, usedModel, tally);
+      } catch (error) {
+        console.error("[assistant] учёт затрат", error instanceof Error ? error.message : error);
+      }
+    }
+  }
+}
+
+/* ----- Учёт расхода ----- */
+
+// Размер запроса к API: символы текста (и схем инструментов) и число фото.
+function contextSize(system: string, turns: LlmTurn[], tools?: LlmTool[]): { chars: number; images: number } {
+  let chars = system.length + (tools ? JSON.stringify(tools).length : 0);
+  let images = 0;
+  for (const turn of turns) {
+    if (turn.role === "tool") {
+      for (const result of turn.results) chars += result.content.length;
+      continue;
+    }
+    for (const part of turn.content) {
+      if (part.type === "text") chars += part.text.length;
+      else images += 1;
+    }
+    if (turn.role === "assistant") {
+      for (const call of turn.toolCalls ?? []) chars += call.name.length + call.arguments.length;
+    }
+  }
+  return { chars, images };
+}
+
+// Пропускает события запроса как есть и считает его расход: токены из ответа
+// API или, если он их не прислал, оценку по тексту.
+async function* metered(
+  tally: UsageTally,
+  input: { chars: number; images: number },
+  source: AsyncGenerator<LlmEvent>,
+): AsyncGenerator<LlmEvent> {
+  let reported: LlmUsage | null = null;
+  let outputChars = 0;
+  let started = false;
+  try {
+    for await (const event of source) {
+      started = true;
+      if (event.type === "usage") {
+        reported = event.usage;
+        continue;
+      }
+      if (event.type === "text") outputChars += event.text.length;
+      else if (event.type === "tool_calls") outputChars += event.calls.reduce((sum, c) => sum + c.name.length + c.arguments.length, 0);
+      yield event;
+    }
+  } finally {
+    // Запрос, отвергнутый до первого байта ответа, ничего не стоил.
+    if (started) addRound(tally, reported, input.chars, outputChars, input.images);
   }
 }
 

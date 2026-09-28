@@ -195,6 +195,31 @@ const MIGRATIONS: string[] = [
   ALTER TABLE users ADD COLUMN calls_privacy TEXT NOT NULL DEFAULT 'everyone';
   ALTER TABLE users ADD COLUMN account_ttl_months INTEGER NOT NULL DEFAULT 0;
   `,
+
+  // 4 — тарифы: план человека (free | plus; покупка пока закрыта, у всех
+  // free), «сообщите, когда откроется» и учёт затрат на нейросеть — по
+  // строке на каждый ответ Kilin (стоимость в миллионных долях доллара).
+  `
+  ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free';
+  ALTER TABLE users ADD COLUMN plan_until INTEGER;
+  ALTER TABLE users ADD COLUMN plan_notify INTEGER;
+
+  CREATE TABLE ai_usage (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id            TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at         INTEGER NOT NULL,
+    model              TEXT NOT NULL,
+    rounds             INTEGER NOT NULL,
+    tool_calls         INTEGER NOT NULL,
+    input_tokens       INTEGER NOT NULL,
+    output_tokens      INTEGER NOT NULL,
+    cache_read_tokens  INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    estimated          INTEGER NOT NULL,
+    cost_micro_usd     INTEGER NOT NULL
+  );
+  CREATE INDEX ai_usage_user ON ai_usage(user_id, created_at);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
