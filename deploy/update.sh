@@ -13,6 +13,12 @@ BRANCH="${BRANCH:-main}"
 
 APP_DIR="$APP_DIR" BACKUP_DIR=/var/backups/kilin /usr/local/bin/kilin-backup || true
 
+# Драйвер SQLite — нативный модуль: обычно npm скачивает готовый, но на
+# случай сборки из исходников нужен компилятор (ставится один раз).
+if ! command -v g++ >/dev/null || ! command -v make >/dev/null; then
+  apt-get install -y -q build-essential python3 sqlite3 || echo "Не удалось поставить build-essential — если npm ci упадёт на better-sqlite3, поставьте вручную" >&2
+fi
+
 git -C "$APP_DIR" fetch origin "$BRANCH"
 git -C "$APP_DIR" checkout -q "$BRANCH"
 git -C "$APP_DIR" reset -q --hard "origin/$BRANCH"

@@ -1,68 +1,34 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import Database from "better-sqlite3";
 import { EventEmitter } from "node:events";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { importJsonIfPresent } from "./db-import";
+import { migrate } from "./db-schema";
 
 /*
-  Хранилище базы.
+  Хранилище — локальная SQLite (`.data/kilin.db`, драйвер better-sqlite3).
 
-  На Vercel у serverless-функций нет постоянного диска, поэтому там база
-  живёт в Upstash Redis (REST API, токены в переменных окружения
-  UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN). Локально — файл
-  .data/db.json, как и раньше: токенов нет, фолбэк прозрачен для кода.
+  Запросы синхронные и идут в одном процессе (служба kilin-api), поэтому
+  всё, что меняет базу, делается внутри write(): это транзакция SQLite
+  (BEGIN IMMEDIATE … COMMIT), она атомарна и не пересекается с другими —
+  между её шагами нет await. Асинхронное (scrypt, сеть) делается до или
+  после write(), никогда внутри.
 
-  База — один JSON, и каждая запись переписывает его целиком. Чтобы два
-  одновременных запроса не затирали друг друга, всё, что меняет базу,
-  идёт через transaction(): в Redis запись проходит только если с момента
-  чтения никто не успел записать (версия + Lua), иначе действие
-  повторяется на свежих данных; с файлом действия просто идут по очереди.
+  Индексы по чату и по пользователю: запрос читает только нужные строки,
+  а не всю базу. Вложения — BLOB в таблице media (не base64 в JSON).
 
-  Частые мелкие отметки — «был в сети» и «печатает» — живут отдельно
-  от JSON (хэши Redis или память процесса) и базу не переписывают.
+  При первом запуске, если есть старая `.data/db.json`, она переносится
+  в SQLite (db-import.ts) и сохраняется рядом как `db.json.migrated-<время>`.
+
+  Частые мелкие отметки — «был в сети» и «печатает» — живут в памяти
+  процесса; «был в сети» пишется в базу не чаще раза в минуту на человека.
 */
 
-const DATA_DIR = path.join(process.cwd(), ".data");
-const DB_FILE = path.join(DATA_DIR, "db.json");
-const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL;
-const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
-const REDIS_KEY = "kilin:db";
-const REDIS_VERSION_KEY = "kilin:db:ver";
-const REDIS_SEEN_KEY = "kilin:seen";
-const REDIS_TYPING_KEY = "kilin:typing";
-// Счётчик «что-то поменялось помимо базы» (сейчас — «печатает»):
-// по нему и версии базы поток /api/events понимает, что пора обновиться.
-const REDIS_PULSE_KEY = "kilin:pulse";
+export const DATA_DIR = process.env.KILIN_DATA_DIR ?? path.join(process.cwd(), ".data");
+export const DB_FILE = path.join(DATA_DIR, "kilin.db");
+export const LEGACY_JSON_FILE = path.join(DATA_DIR, "db.json");
 
-const useRedis = Boolean(REDIS_URL && REDIS_TOKEN);
-
-// Отдельные состояния (звонки) живут в Redis по своим ключам, минуя базу.
-// Локально без Redis звонки работают через краткоживущее файловое хранилище.
-export const redisEnabled = useRedis;
-
-export async function redisCommand(command: string[]): Promise<unknown>;
-export async function redisCommand(command: string[][]): Promise<unknown>;
-export async function redisCommand(command: string[] | string[][]): Promise<unknown> {
-  if (!useRedis) throw new Error("redis disabled");
-  // Пачка команд идёт на /pipeline: корень REST API понимает только одну
-  // команду и на массив массивов отвечает ошибкой.
-  const pipeline = Array.isArray(command[0]);
-  const response = await fetch(pipeline ? `${REDIS_URL}/pipeline` : (REDIS_URL as string), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${REDIS_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(command),
-    cache: "no-store",
-  });
-  if (!response.ok) throw new Error(`Upstash ${response.status}`);
-  if (pipeline) {
-    const json = (await response.json()) as { result?: unknown }[];
-    return json.map((item) => item.result ?? null);
-  }
-  const json = (await response.json()) as { result: unknown };
-  return json.result;
-}
+/* ----- Типы строк, которые отдают модули наружу ----- */
 
 export type User = {
   id: string;
@@ -74,7 +40,7 @@ export type User = {
   lastName: string; // фамилия — по желанию
   phone: string | null; // номер в формате E.164 (+79161234567) или null
   createdAt: number;
-  lastSeenAt: number; // время последней активности; 0 — до появления поля
+  lastSeenAt: number; // время последней активности; 0 — ни разу
   bio: string;
   avatar: string | null; // data-URL картинки или null (показываем смайлик/инициалы)
   emoji: string | null; // смайлик-аватар
@@ -86,40 +52,44 @@ export type Session = {
   token: string;
   userId: string;
   createdAt: number;
-  // Откуда вошли — для списка «Устройства». Старые сессии без этих полей
-  // заполняются при первом запросе обновлённого приложения.
+  // Откуда вошли — для списка «Устройства».
   device?: string; // «iPhone 16 Pro»
   system?: string; // «iOS 26.1»
   app?: string; // «Kilin 1.4 (52)»
   ip?: string;
 };
 
+export type ChatKind = "dm" | "group" | "saved" | "system";
+
 export type Chat = {
   id: string;
-  kind?: "dm" | "group" | "saved" | "system"; // старые записи без kind — личные чаты
-  members: string[]; // userId участников: пара в личном, один в «Избранном» и «Системных уведомлениях»
-  // ---- только для групп ----
-  title?: string; // название группы
-  avatar?: string | null; // фото группы (data-URL)
-  emoji?: string | null; // смайлик-аватар группы
-  color?: string | null; // цвет фона аватарки из палитры
-  gradient?: number | null; // индекс готового градиента
-  adminIds?: string[]; // userId админов
-  createdBy?: string;
-  createdAt?: number;
-  // ---- только для личных ----
-  // Кто сам открыл этот личный чат. Пока в чате нет сообщений, он виден
-  // только им: собеседник узнаёт о чате по первому сообщению, а не по клику.
-  startedBy?: string[];
-  mutedBy?: string[]; // userId тех, кто выключил уведомления этого чата
-  typing?: { userId: string; until: number }[]; // кто печатает и до какого момента
-  pinnedMessageIds?: string[]; // закреплённые сообщения, последнее закреплённое — в конце
+  kind: ChatKind;
+  title: string | null; // название группы
+  avatar: string | null; // фото группы (data-URL)
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+  createdBy: string | null;
+  createdAt: number;
+  pinnedMessageIds: string[]; // закреплённые сообщения, последнее закреплённое — в конце
 };
 
+// Участник чата. Для лички started — сам открыл чат (пока в нём нет
+// сообщений, он виден только ему); readSeq — до какого сообщения прочитано.
+export type Member = {
+  chatId: string;
+  userId: string;
+  admin: boolean;
+  muted: boolean;
+  started: boolean;
+  readSeq: number;
+};
+
+// Вложение без самих байтов: байты — в таблице media по mediaId.
 export type Attachment = {
   kind: "image" | "video" | "audio";
-  dataUrl: string;
   name: string;
+  mediaId: string;
   // Размер фото/видео в пикселях: клиент сразу ставит рамку нужной пропорции.
   width?: number;
   height?: number;
@@ -128,25 +98,22 @@ export type Attachment = {
 };
 
 export type Message = {
+  seq: number; // порядок в базе: по нему лента и прочитанность
   id: string;
   chatId: string;
   senderId: string;
   text: string;
   timestamp: number;
-  readBy: string[]; // userId тех, кто прочитал
-  reactions: { emoji: string; userId: string }[];
-  replyTo?: string; // id сообщения-оригинала, если это ответ
-  attachment?: Attachment | null; // фото/видео
-  edited?: boolean; // текст редактировали
-  forwardedFrom?: string | null; // username автора оригинала, если сообщение переслано
+  replyTo: string | null; // id сообщения-оригинала, если это ответ
+  attachment: Attachment | null;
+  edited: boolean;
+  forwardedFrom: string | null; // username автора оригинала, если сообщение переслано
   // id, который придумал клиент: повторная отправка того же сообщения
   // (обрыв связи, очередь неотправленных) не создаёт дубль.
-  clientId?: string;
-  transcript?: string; // расшифровка голосового (делает iOS на устройстве)
-  // Фото и видео, отправленные вместе, — одна сетка-альбом. Каждое остаётся
-  // отдельным сообщением (лимит размера запроса), клиенты склеивают подряд
-  // идущие с одинаковым albumId.
-  albumId?: string;
+  clientId: string | null;
+  transcript: string | null; // расшифровка голосового (делает iOS на устройстве)
+  // Фото и видео, отправленные вместе, — одна сетка-альбом.
+  albumId: string | null;
 };
 
 // Отложенное сообщение: уйдёт в чат, когда наступит sendAt.
@@ -155,18 +122,17 @@ export type ScheduledMessage = {
   chatId: string;
   senderId: string;
   text: string;
-  replyTo?: string;
-  attachment?: Attachment | null;
+  replyTo: string | null;
+  attachment: Attachment | null;
   sendAt: number;
   createdAt: number;
-  clientId?: string;
+  clientId: string | null;
 };
 
 // Папка чатов пользователя.
 export type ChatFolder = { id: string; name: string; emoji: string | null; chatIds: string[] };
 
-// Личные настройки списка чатов: закреплённые чаты и папки. Живут на
-// сервере, чтобы веб и iOS показывали одно и то же.
+// Личные настройки списка чатов: закреплённые чаты и папки.
 export type UserPrefs = {
   userId: string;
   pinnedChats: string[];
@@ -174,20 +140,12 @@ export type UserPrefs = {
   assistantModel?: string; // модель Kilin, выбранная в скрытом меню (нет — по умолчанию)
 };
 
-export type PushSubscriptionRecord = {
-  userId: string;
-  endpoint: string;
-  keys: { p256dh: string; auth: string };
-  createdAt: number;
-};
-
 // Токен устройства iOS для APNs: alert — обычные уведомления, voip — PushKit
 // для входящих звонков. environment — sandbox у сборок из Xcode, production
 // у TestFlight и App Store.
 export type ApnsTokenRecord = {
   userId: string;
-  // Сеанс, с которого зарегистрирован токен: завершили сеанс — токен убираем,
-  // иначе уведомления продолжили бы приходить на отключённое устройство.
+  // Сеанс, с которого зарегистрирован токен: завершили сеанс — токен убираем.
   sessionId?: string;
   token: string;
   kind: "alert" | "voip";
@@ -196,114 +154,110 @@ export type ApnsTokenRecord = {
   createdAt: number;
 };
 
-// userId добавил contactId в свои контакты. Односторонняя связь, как
-// в телефонной книге: собеседник об этом не узнаёт.
-export type ContactRecord = { userId: string; contactId: string; createdAt: number };
+/* ----- Подключение ----- */
 
-// userId заблокировал blockedId: тот не может писать ему в личку и звонить.
-export type BlockRecord = { userId: string; blockedId: string; createdAt: number };
-
-export type ReportRecord = {
-  id: string;
-  reporterId: string;
-  chatId: string | null;
-  messageId: string | null;
-  targetUserId: string | null;
-  reason: string;
-  createdAt: number;
+type Store = {
+  db: Database.Database | null;
+  statements: Map<string, Database.Statement>;
 };
 
-export type Db = {
-  users: User[];
-  sessions: Session[];
-  chats: Chat[];
-  messages: Message[];
-  pushSubscriptions?: PushSubscriptionRecord[];
-  apnsTokens?: ApnsTokenRecord[];
-  blocks?: BlockRecord[];
-  reports?: ReportRecord[];
-  scheduled?: ScheduledMessage[];
-  userPrefs?: UserPrefs[];
-  contacts?: ContactRecord[];
-};
-
-function normalize(parsed: Partial<Db>): Db {
-  // Базы, созданные до появления полей, дозаполняем значениями по умолчанию.
-  const chats = (parsed.chats ?? [])
-    .filter((c) => Array.isArray(c.members) && c.members.length > 0)
-    .map((c) => ({
-      ...c,
-      kind: c.kind ?? "dm",
-      adminIds: c.adminIds ?? [],
-      avatar: c.avatar ?? null,
-      emoji: c.emoji ?? null,
-      color: c.color ?? null,
-      gradient: c.gradient ?? null,
-      mutedBy: c.mutedBy ?? [],
-      pinnedMessageIds: c.pinnedMessageIds ?? [],
-      // «Печатает» подставляет loadDb из отдельного хранилища.
-      typing: [],
-    }));
-  const chatIds = new Set(chats.map((c) => c.id));
-  const messages = (parsed.messages ?? [])
-    .filter((m) => chatIds.has(m.chatId))
-    .map((m) => ({ ...m, reactions: m.reactions ?? [] }));
-  const users = (parsed.users ?? []).map((u) => ({
-    ...u,
-    lastSeenAt: u.lastSeenAt ?? 0,
-    firstName: u.firstName ?? "",
-    lastName: u.lastName ?? "",
-    phone: u.phone ?? null,
-    bio: u.bio ?? "",
-    avatar: u.avatar ?? null,
-    emoji: u.emoji ?? null,
-    color: u.color ?? null,
-    gradient: u.gradient ?? null,
-  }));
-  return {
-    users,
-    sessions: parsed.sessions ?? [],
-    chats,
-    messages,
-    pushSubscriptions: parsed.pushSubscriptions ?? [],
-    apnsTokens: parsed.apnsTokens ?? [],
-    blocks: parsed.blocks ?? [],
-    reports: parsed.reports ?? [],
-    scheduled: (parsed.scheduled ?? []).filter((m) => chatIds.has(m.chatId)),
-    userPrefs: parsed.userPrefs ?? [],
-    contacts: parsed.contacts ?? [],
-  };
-}
-
-/* ----- «Был в сети» и «печатает»: отдельно от JSON ----- */
-
-// Без Redis — в памяти процесса. На globalThis, потому что Next может
-// загрузить этот модуль несколькими копиями (по одной на бандл роута).
-type Ephemeral = { seen: Map<string, number>; typing: Map<string, number> };
 type ChangeBus = { emitter: EventEmitter; counter: number };
+
+type Ephemeral = {
+  seen: Map<string, number>;
+  seenSaved: Map<string, number>;
+  typing: Map<string, Map<string, number>>; // chatId → userId → до какого момента
+};
+
+// На globalThis: Next может загрузить модуль несколькими копиями (по одной
+// на бандл роута), а соединение с базой и шина событий должны быть одни.
 const globalStore = globalThis as typeof globalThis & {
+  __kilinSqlite?: Store;
   __kilinEphemeral?: Ephemeral;
-  __kilinQueue?: Promise<unknown>;
   __kilinBus?: ChangeBus;
 };
-const ephemeral: Ephemeral = (globalStore.__kilinEphemeral ??= {
-  seen: new Map(),
-  typing: new Map(),
-});
+const store: Store = (globalStore.__kilinSqlite ??= { db: null, statements: new Map() });
 
-const typingField = (chatId: string, userId: string) => `${chatId}|${userId}`;
+function open(): Database.Database {
+  mkdirSync(DATA_DIR, { recursive: true });
+  const db = new Database(DB_FILE);
+  db.pragma("journal_mode = WAL");
+  db.pragma("synchronous = NORMAL");
+  db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
+  db.pragma("temp_store = MEMORY");
+  db.pragma("cache_size = -65536"); // 64 МБ кэша страниц
+  migrate(db);
+  // Старая база-JSON переносится, пока новая пуста: если перенос упал,
+  // следующий запуск попробует снова.
+  importJsonIfPresent(db, LEGACY_JSON_FILE);
+  return db;
+}
+
+// Соединение открывается при первом запросе, а не при импорте модуля:
+// `next build` загружает маршруты и не должен создавать базу.
+export function sql(): Database.Database {
+  if (!store.db) {
+    store.db = open();
+    store.statements.clear();
+  }
+  return store.db;
+}
+
+// Подготовленный запрос из кэша: разбор SQL — один раз на процесс.
+export function stmt(source: string): Database.Statement {
+  let prepared = store.statements.get(source);
+  if (!prepared) {
+    prepared = sql().prepare(source);
+    store.statements.set(source, prepared);
+  }
+  return prepared;
+}
+
+function totalChanges(): number {
+  return (stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+}
+
+// Изменение базы: одна транзакция SQLite. Если что-то записано — будит
+// потоки /api/events. Внутри — только синхронный код. Вложенный вызов
+// становится точкой сохранения внешней транзакции.
+export function write<T>(action: () => T): T {
+  const db = sql();
+  if (db.inTransaction) return db.transaction(action)();
+  const before = totalChanges();
+  const result = db.transaction(action).immediate();
+  if (totalChanges() !== before) signalChange();
+  return result;
+}
+
+// Чтение нескольких запросов как одного снимка базы.
+export function read<T>(action: () => T): T {
+  const db = sql();
+  if (db.inTransaction) return action();
+  return db.transaction(action).deferred();
+}
+
+// Список id как один параметр запроса: `IN (SELECT value FROM json_each(?))`.
+export function idList(ids: Iterable<string>): string {
+  return JSON.stringify([...new Set(ids)]);
+}
+
+// Для тестов и скриптов: закрыть соединение (следующий запрос откроет заново).
+export function closeDb(): void {
+  store.db?.close();
+  store.db = null;
+  store.statements.clear();
+}
 
 /* ----- Сигнал «что-то изменилось» для потока /api/events ----- */
 
-// В пределах процесса — событие (поток просыпается сразу), между
-// процессами (Vercel) — версия базы и счётчик в Redis, их поток сверяет сам.
 const bus: ChangeBus = (globalStore.__kilinBus ??= (() => {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
   return { emitter, counter: 0 };
 })());
 
-function signalChange(): void {
+export function signalChange(): void {
   bus.counter += 1;
   bus.emitter.emit("change");
 }
@@ -314,193 +268,61 @@ export function onLocalChange(listener: () => void): () => void {
 }
 
 // Отпечаток состояния: поменялся — клиентам пора перечитать данные.
-export async function changeVersion(): Promise<string> {
-  if (useRedis) {
-    const [version, pulse] = (await redisCommand([
-      ["GET", REDIS_VERSION_KEY],
-      ["GET", REDIS_PULSE_KEY],
-    ])) as [string | null, string | null];
-    return `${version ?? 0}.${pulse ?? 0}`;
-  }
+export function changeVersion(): string {
   return String(bus.counter);
 }
 
-function hashToMap(raw: unknown): Map<string, number> {
-  // HGETALL в REST API приходит плоским массивом [поле, значение, ...].
-  const map = new Map<string, number>();
-  if (!Array.isArray(raw)) return map;
-  for (let i = 0; i + 1 < raw.length; i += 2) {
-    const value = Number(raw[i + 1]);
-    if (Number.isFinite(value)) map.set(String(raw[i]), value);
-  }
-  return map;
-}
+/* ----- «Был в сети» и «печатает»: в памяти процесса ----- */
 
-function applyEphemeral(db: Db, seen: Map<string, number>, typing: Map<string, number>): void {
-  for (const user of db.users) {
-    const at = seen.get(user.id);
-    if (at && at > user.lastSeenAt) user.lastSeenAt = at;
-  }
-  const now = Date.now();
-  const byChat = new Map<string, { userId: string; until: number }[]>();
-  for (const [field, until] of typing) {
-    if (until <= now) continue;
-    const split = field.lastIndexOf("|");
-    const chatId = field.slice(0, split);
-    const list = byChat.get(chatId) ?? [];
-    list.push({ userId: field.slice(split + 1), until });
-    byChat.set(chatId, list);
-  }
-  for (const chat of db.chats) {
-    chat.typing = (byChat.get(chat.id) ?? []).filter((t) => chat.members.includes(t.userId));
-  }
-}
+const ephemeral: Ephemeral = (globalStore.__kilinEphemeral ??= {
+  seen: new Map(),
+  seenSaved: new Map(),
+  typing: new Map(),
+});
 
-export async function markSeen(userId: string): Promise<void> {
+const SEEN_PERSIST_MS = 60_000;
+
+export function markSeen(userId: string): void {
   const now = Date.now();
-  if (useRedis) {
-    await redisCommand(["HSET", REDIS_SEEN_KEY, userId, String(now)]);
-    return;
-  }
   ephemeral.seen.set(userId, now);
+  // В базу — не чаще раза в минуту: «был в сети» переживёт перезапуск,
+  // а частые опросы не превращаются в запись на каждый запрос.
+  if (now - (ephemeral.seenSaved.get(userId) ?? 0) >= SEEN_PERSIST_MS) {
+    ephemeral.seenSaved.set(userId, now);
+    stmt("UPDATE users SET last_seen_at = ? WHERE id = ? AND last_seen_at < ?").run(now, userId, now);
+  }
 }
 
-export async function markTyping(chatId: string, userId: string, until: number): Promise<void> {
-  const field = typingField(chatId, userId);
-  if (useRedis) {
-    const raw = await redisCommand(["HGETALL", REDIS_TYPING_KEY]);
-    const now = Date.now();
-    const expired = [...hashToMap(raw)].filter(([, t]) => t <= now).map(([f]) => f);
-    const commands: string[][] = [
-      ["HSET", REDIS_TYPING_KEY, field, String(until)],
-      ["INCR", REDIS_PULSE_KEY],
-    ];
-    if (expired.length > 0) commands.push(["HDEL", REDIS_TYPING_KEY, ...expired]);
-    await redisCommand(commands);
-    signalChange();
-    return;
+// Последняя активность: свежая отметка в памяти или сохранённая в базе.
+export function lastSeenOf(userId: string, stored: number): number {
+  return Math.max(stored, ephemeral.seen.get(userId) ?? 0);
+}
+
+export function markTyping(chatId: string, userId: string, until: number): void {
+  const now = Date.now();
+  let chat = ephemeral.typing.get(chatId);
+  if (!chat) {
+    chat = new Map();
+    ephemeral.typing.set(chatId, chat);
   }
-  for (const [f, t] of ephemeral.typing) if (t <= Date.now()) ephemeral.typing.delete(f);
-  ephemeral.typing.set(field, until);
+  if (until <= now) chat.delete(userId);
+  else chat.set(userId, until);
+  // Заодно подчищаем истёкшие метки во всех чатах.
+  for (const [id, users] of ephemeral.typing) {
+    for (const [user, at] of users) if (at <= now) users.delete(user);
+    if (users.size === 0) ephemeral.typing.delete(id);
+  }
   signalChange();
 }
 
-/* ----- Чтение и запись ----- */
-
-export class DbConflictError extends Error {
-  constructor() {
-    super("db changed concurrently");
-  }
+// Кто сейчас печатает в чате (userId), без истёкших меток.
+export function typingIn(chatId: string): string[] {
+  const now = Date.now();
+  const chat = ephemeral.typing.get(chatId);
+  if (!chat) return [];
+  return [...chat].filter(([, until]) => until > now).map(([userId]) => userId);
 }
 
-// Версия базы на момент чтения — по ней saveDb проверяет, что никто не записал раньше.
-const loadedVersion = new WeakMap<Db, string>();
-
-export async function loadDb(): Promise<Db> {
-  if (useRedis) {
-    try {
-      const [raw, version, seen, typing] = (await redisCommand([
-        ["GET", REDIS_KEY],
-        ["GET", REDIS_VERSION_KEY],
-        ["HGETALL", REDIS_SEEN_KEY],
-        ["HGETALL", REDIS_TYPING_KEY],
-      ])) as [string | null, string | null, unknown, unknown];
-      const db = normalize(raw ? (JSON.parse(raw) as Partial<Db>) : {});
-      applyEphemeral(db, hashToMap(seen), hashToMap(typing));
-      loadedVersion.set(db, version ?? "0");
-      return db;
-    } catch {
-      // Redis недоступен — отдаём пустую базу, чтобы роут не падал.
-      // Версии у неё нет, и saveDb её не запишет поверх настоящей.
-      return normalize({});
-    }
-  }
-
-  await mkdir(DATA_DIR, { recursive: true });
-  let db: Db;
-  try {
-    const raw = await readFile(DB_FILE, "utf8");
-    db = normalize(JSON.parse(raw) as Partial<Db>);
-  } catch {
-    db = normalize({});
-  }
-  applyEphemeral(db, ephemeral.seen, ephemeral.typing);
-  return db;
-}
-
-// Запись, только если версия не изменилась с момента чтения.
-const SAVE_IF_UNCHANGED = `
-local current = redis.call('GET', KEYS[2]) or '0'
-if current ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[1], ARGV[2])
-redis.call('INCR', KEYS[2])
-return 1`;
-
-function serialize(db: Db, pretty: boolean): string {
-  // «Печатает» не храним в JSON: у него своё хранилище.
-  const plain = { ...db, chats: db.chats.map((c) => ({ ...c, typing: [] })) };
-  return pretty ? JSON.stringify(plain, null, 2) : JSON.stringify(plain);
-}
-
-export async function saveDb(db: Db): Promise<void> {
-  if (useRedis) {
-    const version = loadedVersion.get(db);
-    if (version === undefined) throw new Error("База прочитана без Redis — не записываем");
-    const saved = await redisCommand([
-      "EVAL",
-      SAVE_IF_UNCHANGED,
-      "2",
-      REDIS_KEY,
-      REDIS_VERSION_KEY,
-      version,
-      serialize(db, false),
-    ]);
-    if (Number(saved) !== 1) throw new DbConflictError();
-    loadedVersion.set(db, String(Number(version) + 1));
-    signalChange();
-    return;
-  }
-
-  await mkdir(DATA_DIR, { recursive: true });
-  const tmp = DB_FILE + ".tmp";
-  await writeFile(tmp, serialize(db, true));
-  await rename(tmp, DB_FILE);
-  signalChange();
-}
-
-/* ----- Транзакции ----- */
-
-const insideTransaction = new AsyncLocalStorage<true>();
-const MAX_ATTEMPTS = 8;
-
-// Оборачивает действие «прочитал базу → поменял → записал».
-// Redis: при конфликте версий действие повторяется на свежих данных.
-// Файл: действия выстраиваются в одну очередь на процесс.
-// Вложенный вызов выполняется внутри внешнего, без новой очереди.
-export function transaction<Args extends unknown[], Result>(
-  action: (...args: Args) => Promise<Result>,
-): (...args: Args) => Promise<Result> {
-  return (...args: Args) => {
-    if (insideTransaction.getStore()) return action(...args);
-
-    if (useRedis) {
-      return insideTransaction.run(true, async () => {
-        for (let attempt = 1; ; attempt++) {
-          try {
-            return await action(...args);
-          } catch (error) {
-            if (!(error instanceof DbConflictError) || attempt >= MAX_ATTEMPTS) throw error;
-            await new Promise((r) => setTimeout(r, Math.random() * 40 * attempt));
-          }
-        }
-      });
-    }
-
-    const previous = globalStore.__kilinQueue ?? Promise.resolve();
-    const run = previous
-      .catch(() => undefined)
-      .then(() => insideTransaction.run(true, () => action(...args)));
-    globalStore.__kilinQueue = run.catch(() => undefined);
-    return run;
-  };
+export function clearTyping(chatId: string, userId: string): void {
+  ephemeral.typing.get(chatId)?.delete(userId);
 }

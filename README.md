@@ -35,10 +35,11 @@ bash .claude/skills/kilin-server-check/scripts/check.sh  # всё сразу н�
 - `src/app/api/health` — проверка, что сервер жив.
 - `src/app/profile/[username]` — ссылка на профиль: открывает приложение
   (`kilin://profile/<username>`).
-- `src/lib/db.ts` — хранилище: файл `.data/db.json` (на сервере —
-  `/opt/kilin/.data`). Код Upstash Redis остался на случай возврата, он
-  включается только переменными `UPSTASH_REDIS_REST_*`. Всё, что меняет
-  базу, идёт через `transaction()`.
+- `src/lib/db.ts` — хранилище: локальная SQLite `.data/kilin.db` (на
+  сервере — `/opt/kilin/.data`), драйвер better-sqlite3. Схема и миграции —
+  `db-schema.ts`, перенос старой `db.json` — `db-import.ts`, общие запросы —
+  `rows.ts`. Всё, что меняет базу, идёт через `write()` (одна транзакция,
+  без `await` внутри).
 - `src/lib/chat-store.ts`, `auth.ts`, `call-store.ts`, `push.ts` — логика.
 - `src/lib/apns.ts` — push в iOS (HTTP/2 + ключ .p8), в том числе VoIP-push
   для входящих звонков.

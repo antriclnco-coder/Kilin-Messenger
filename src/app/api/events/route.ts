@@ -1,6 +1,6 @@
 import { getUserFromRequest, touchLastSeen } from "@/lib/auth";
 import { onCallChange } from "@/lib/call-store";
-import { changeVersion, onLocalChange, redisEnabled } from "@/lib/db";
+import { changeVersion, onLocalChange } from "@/lib/db";
 
 /*
   Мгновенные обновления: поток Server-Sent Events. Сервер не рассылает
@@ -12,16 +12,14 @@ import { changeVersion, onLocalChange, redisEnabled } from "@/lib/db";
   (входящий, ответ, ICE-кандидат, конец): приложение сразу опрашивает
   /api/calls. Старые сборки неизвестные события пропускают.
 
-  Один процесс (свой сервер, служба kilin-api): поток просыпается сразу по событию
-  записи в базу. Несколько процессов (Vercel + Redis): поток раз в
-  полторы секунды сверяет версию базы в Redis. Соединение живёт недолго
-  (лимит функции на Vercel), клиент переподключается сам.
+  Один процесс (свой сервер, служба kilin-api): поток просыпается сразу по
+  событию записи в базу. Соединение живёт до 5 минут, клиент
+  переподключается сам.
 */
 
 export const maxDuration = 60;
 
-const LIFETIME_MS = process.env.VERCEL ? 50_000 : 5 * 60_000;
-const REDIS_CHECK_MS = 1500;
+const LIFETIME_MS = 5 * 60_000;
 const HEARTBEAT_MS = 15_000;
 const SEEN_EVERY_MS = 30_000;
 
@@ -58,7 +56,7 @@ export async function GET(request: Request) {
       });
 
       // retry — через сколько браузер переподключится после обрыва.
-      let last = await changeVersion().catch(() => "");
+      let last = changeVersion();
       write(`retry: 2000\nevent: ready\ndata: ${JSON.stringify({ version: last })}\n\n`);
 
       const started = Date.now();
@@ -68,7 +66,7 @@ export async function GET(request: Request) {
         // Сигнал о звонке мог прийти, пока поток был занят записью, — тогда не ждём.
         if (!callPending) {
           await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, redisEnabled ? REDIS_CHECK_MS : HEARTBEAT_MS);
+            const timer = setTimeout(resolve, HEARTBEAT_MS);
             wake = () => {
               clearTimeout(timer);
               resolve();
@@ -86,7 +84,7 @@ export async function GET(request: Request) {
         // Пачка записей подряд (отправка + отметка прочтения) — один сигнал.
         await new Promise((resolve) => setTimeout(resolve, 60));
 
-        const version = await changeVersion().catch(() => last);
+        const version = changeVersion();
         const now = Date.now();
         if (version !== last) {
           last = version;

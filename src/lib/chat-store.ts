@@ -1,5 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { loadDb, markTyping, saveDb, transaction, type Attachment, type Chat, type Db, type Message, type User } from "./db";
+import {
+  clearTyping,
+  idList,
+  markTyping,
+  read,
+  stmt,
+  typingIn,
+  write,
+  type Attachment,
+  type Chat,
+  type Message,
+  type User,
+} from "./db";
 import {
   AVATAR_COLORS,
   isAvatarColor,
@@ -17,20 +29,50 @@ import {
   SYSTEM_SENDER_ID,
   SYSTEM_SENDER_NAME,
   SYSTEM_TITLE,
+  systemChatId,
 } from "./system-notices";
 import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
 import { fullName } from "./phone";
 import {
+  addMember,
+  chatById,
+  companionOf,
+  deleteChat,
+  deleteMessages,
+  insertChat,
+  insertMessage,
+  lastMessageOf,
+  mapMessage,
+  markChatRead,
+  memberChat,
+  memberIdsOf,
+  memberOf,
+  membersOf,
+  messageIn,
+  messagesByIds,
+  normalizeUsername,
+  othersReadSeq,
+  removeMember,
+  saveMedia,
+  unreadCount,
+  userById,
+  userByUsername,
+  usersByIds,
+  type MessageRow,
+} from "./rows";
+import {
   announceAll,
+  attachmentLabel,
+  deliverDue,
   foldersFor,
   MIN_SCHEDULE_AHEAD_MS,
   pinnedViews,
   prefsOf,
   recipientsOf,
+  scheduledOf,
   scheduledView,
   scheduleMessage,
-  takeDueScheduled,
   type FolderView,
   type PinnedView,
   type ScheduledView,
@@ -46,10 +88,20 @@ const MAX_AUDIO_BYTES = 1_500_000; // голосовое: opus/aac ~1.5 МБ х�
 // Ограниченный набор реакций: ничего нельзя передать мимо списка.
 const ALLOWED_EMOJI = new Set(["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉"]);
 
+// Вложение из запроса, уже проверенное, но ещё не сохранённое в media.
+type IncomingAttachment = {
+  kind: Attachment["kind"];
+  dataUrl: string;
+  name: string;
+  width?: number;
+  height?: number;
+  round?: boolean;
+};
+
 // Проверка вложения: только image/video/audio data-URL в разумном лимите.
 function validateAttachment(
   a: unknown,
-): { ok: true; value: Attachment } | { ok: false; reason: string } | { ok: true; value: null } {
+): { ok: true; value: IncomingAttachment | null } | { ok: false; reason: string } {
   if (a === null || a === undefined) return { ok: true, value: null };
   if (typeof a !== "object") return { ok: false, reason: "Некорректное вложение" };
   const { kind, dataUrl, name, width, height, round } = a as Record<string, unknown>;
@@ -81,6 +133,20 @@ function validateAttachment(
       ...(kind !== "audio" && isDimension(width) && isDimension(height) ? { width, height } : {}),
       ...(kind === "video" && round === true ? { round: true } : {}),
     },
+  };
+}
+
+// Внутри write(): байты — в таблицу media, в сообщении — ссылка на них.
+function storeAttachment(incoming: IncomingAttachment | null): Attachment | null {
+  if (!incoming) return null;
+  const mediaId = saveMedia(incoming.dataUrl);
+  if (!mediaId) return null;
+  return {
+    kind: incoming.kind,
+    name: incoming.name,
+    mediaId,
+    ...(incoming.width && incoming.height ? { width: incoming.width, height: incoming.height } : {}),
+    ...(incoming.round ? { round: true } : {}),
   };
 }
 
@@ -142,8 +208,7 @@ export type ChatMessageView = {
   read: boolean;
   reactions: ReactionSummary[];
   reply: { id: string; sender: string; text: string; attachment: Attachment["kind"] | null } | null;
-  // Без самих данных: файл отдаётся по url и кэшируется браузером, а опрос
-  // ленты раз в 2 секунды больше не тащит мегабайты base64.
+  // Без самих данных: файл отдаётся по url и кэшируется клиентом.
   attachment: AttachmentView | null;
   edited: boolean;
   forwardedFrom: string | null; // username автора оригинала у пересланных
@@ -173,351 +238,419 @@ function attachmentView(chatId: string, message: Message): AttachmentView | null
   };
 }
 
-// Подпись вложения там, где нужен текст: превью, цитаты ответа.
-// Иконку вида вложения рисует клиент по полю attachment.
-function attachmentLabel(attachment: Attachment | null | undefined): string {
-  if (!attachment) return "";
-  if (attachment.kind === "video") return attachment.round ? "Видеосообщение" : "Видео";
-  if (attachment.kind === "audio") return "Голосовое сообщение";
-  return "Фото";
-}
-
 function dmChatId(a: string, b: string): string {
   return `dm:${[a, b].sort().join(":")}`;
 }
 
-function otherMembers(chat: Chat, userId: string): string[] {
-  return chat.members.filter((id) => id !== userId);
+// Имя отправителя в ленте: логин, у «Системных уведомлений» — «system».
+function senderNameFrom(users: Map<string, User>): (id: string) => string {
+  return (id) => (id === SYSTEM_SENDER_ID ? SYSTEM_SENDER_NAME : (users.get(id)?.username ?? "Пользователь"));
 }
 
+function isAdmin(chatId: string, userId: string): boolean {
+  return memberOf(chatId, userId)?.admin === true;
+}
+
+/* ---------- Служебные чаты: Kilin и «Избранное» ---------- */
+
 // Аккаунт Kilin (бывшая «Поддержка»): обычный пользователь со служебным id,
-// без пароля. Создаём лениво — при первом списке чатов любого пользователя,
-// и сразу заводим им личный чат. Старый профиль «Поддержки» приводим к
-// профилю Kilin. Возвращает true, если что-то поменяли.
-function ensureSupport(db: Db, userId: string): boolean {
-  let changed = false;
-  let assistant = db.users.find((u) => u.id === SUPPORT_USER_ID);
+// без пароля. Создаём лениво и приводим профиль к ASSISTANT_PROFILE.
+// Внутри write().
+function ensureSupportUser(): void {
+  const assistant = userById(SUPPORT_USER_ID);
   if (!assistant) {
-    assistant = {
-      id: SUPPORT_USER_ID,
-      email: "support@kilin.local",
-      passwordHash: "",
-      salt: "",
-      username: SUPPORT_USERNAME,
-      phone: null,
-      createdAt: Date.now(),
-      lastSeenAt: Date.now(),
-      ...ASSISTANT_PROFILE,
-    };
-    db.users.push(assistant);
-    changed = true;
+    const now = Date.now();
+    stmt(`
+      INSERT OR IGNORE INTO users (id, email, password_hash, salt, username, first_name, last_name, created_at,
+        last_seen_at, bio, avatar, emoji, color, gradient)
+      VALUES (?, 'support@kilin.local', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      SUPPORT_USER_ID,
+      SUPPORT_USERNAME,
+      ASSISTANT_PROFILE.firstName,
+      ASSISTANT_PROFILE.lastName,
+      now,
+      now,
+      ASSISTANT_PROFILE.bio,
+      ASSISTANT_PROFILE.avatar,
+      ASSISTANT_PROFILE.emoji,
+      ASSISTANT_PROFILE.color,
+      ASSISTANT_PROFILE.gradient,
+    );
+    return;
   }
-  for (const key of Object.keys(ASSISTANT_PROFILE) as (keyof typeof ASSISTANT_PROFILE)[]) {
-    if (assistant[key] !== ASSISTANT_PROFILE[key]) {
-      (assistant as Record<string, unknown>)[key] = ASSISTANT_PROFILE[key];
-      changed = true;
-    }
+  const differs = (Object.keys(ASSISTANT_PROFILE) as (keyof typeof ASSISTANT_PROFILE)[]).some(
+    (key) => assistant[key] !== ASSISTANT_PROFILE[key],
+  );
+  if (differs) {
+    stmt(`
+      UPDATE users SET first_name = ?, last_name = ?, bio = ?, avatar = ?, emoji = ?, color = ?, gradient = ?
+      WHERE id = ?`).run(
+      ASSISTANT_PROFILE.firstName,
+      ASSISTANT_PROFILE.lastName,
+      ASSISTANT_PROFILE.bio,
+      ASSISTANT_PROFILE.avatar,
+      ASSISTANT_PROFILE.emoji,
+      ASSISTANT_PROFILE.color,
+      ASSISTANT_PROFILE.gradient,
+      SUPPORT_USER_ID,
+    );
   }
-  if (userId !== SUPPORT_USER_ID) {
-    const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
-    if (!db.chats.some((c) => c.id === supportChatId)) {
-      db.chats.push({ id: supportChatId, kind: "dm", members: [userId, SUPPORT_USER_ID] });
-      changed = true;
-    }
+}
+
+function newChat(id: string, kind: Chat["kind"], createdBy: string | null): Omit<Chat, "pinnedMessageIds"> {
+  return {
+    id,
+    kind,
+    title: null,
+    avatar: null,
+    emoji: null,
+    color: null,
+    gradient: null,
+    createdBy,
+    createdAt: Date.now(),
+  };
+}
+
+// Личный чат с Kilin и «Избранное» у каждого (Kilin — и для бота). Внутри write().
+function ensureOwnChats(userId: string, options: { includeSystem: boolean }): void {
+  ensureSupportUser();
+  if (userId === SUPPORT_USER_ID) return;
+  const supportChat = dmChatId(userId, SUPPORT_USER_ID);
+  if (!chatById(supportChat)) {
+    insertChat(newChat(supportChat, "dm", null));
+    addMember(supportChat, userId);
+    addMember(supportChat, SUPPORT_USER_ID);
   }
-  return changed;
+  const saved = savedChatId(userId);
+  if (!chatById(saved)) {
+    insertChat(newChat(saved, "saved", userId));
+    addMember(saved, userId);
+  }
+  if (options.includeSystem) ensureSystemChat(userId);
+}
+
+// Что-то из служебных чатов ещё не заведено — тогда нужна запись.
+function ownChatsMissing(userId: string, includeSystem: boolean): boolean {
+  const ids = [dmChatId(userId, SUPPORT_USER_ID), savedChatId(userId)];
+  if (includeSystem) ids.push(systemChatId(userId));
+  const found = (stmt("SELECT COUNT(*) AS n FROM chats WHERE id IN (SELECT value FROM json_each(?))").get(idList(ids)) as {
+    n: number;
+  }).n;
+  const support = userById(SUPPORT_USER_ID);
+  const profileStale =
+    !support ||
+    (Object.keys(ASSISTANT_PROFILE) as (keyof typeof ASSISTANT_PROFILE)[]).some((key) => support[key] !== ASSISTANT_PROFILE[key]);
+  return found < ids.length || profileStale;
 }
 
 // Чат пользователя с Kilin, даже если он ни разу не открывал список чатов
 // (туда пишет Telegram-бот от имени Kilin). Возвращает id чата.
-export const ensureAssistantChat = transaction(async function ensureAssistantChat(
-  userId: string,
-): Promise<string> {
-  const db = await loadDb();
-  if (ensureSupport(db, userId)) await saveDb(db);
+export async function ensureAssistantChat(userId: string): Promise<string> {
+  if (ownChatsMissing(userId, false)) write(() => ensureOwnChats(userId, { includeSystem: false }));
   return dmChatId(userId, SUPPORT_USER_ID);
-});
-
-// «Избранное» заводим так же лениво, как чат с поддержкой.
-function ensureSaved(db: Db, userId: string): boolean {
-  if (userId === SUPPORT_USER_ID) return false;
-  const id = savedChatId(userId);
-  if (db.chats.some((c) => c.id === id)) return false;
-  db.chats.push({ id, kind: "saved", members: [userId], createdAt: Date.now() });
-  return true;
 }
+
+/* ---------- Список чатов ---------- */
+
+type MembershipRow = {
+  id: string;
+  kind: string;
+  title: string | null;
+  avatar: string | null;
+  emoji: string | null;
+  color: string | null;
+  gradient: number | null;
+  muted: number;
+  started: number;
+  read_seq: number;
+  members: number;
+};
 
 // includeSystem — клиент знает «Системные уведомления» (новые сборки iOS):
 // старым сборкам этот вид чата не показываем, они приняли бы его за личку.
-export const listChats = transaction(async function listChats(
+export async function listChats(
   userId: string,
   options: { includeSystem?: boolean } = {},
 ): Promise<{ chats: ChatSummary[]; folders: FolderView[] }> {
   const includeSystem = options.includeSystem === true;
-  const db = await loadDb();
-  // У каждого есть закреплённый чат с Kilin. До карт имён: иначе при
-  // первом заходе только что созданная поддержка звалась «Пользователь».
-  const addedSupport = ensureSupport(db, userId);
-  const addedSaved = ensureSaved(db, userId);
-  const addedSystem = includeSystem && userId !== SUPPORT_USER_ID && ensureSystemChat(db, userId);
-  // Наступившие отложенные сообщения уходят при любом обращении к списку —
-  // так они доставляются и там, где нет фонового таймера (Vercel).
-  const delivered = takeDueScheduled(db);
-  if (addedSupport || addedSaved || addedSystem || delivered.length > 0) await saveDb(db);
-  announceAll(delivered);
-  const pinnedChats = prefsOf(db, userId).pinnedChats;
+  // У каждого есть чат с Kilin и «Избранное». До карт имён: иначе при
+  // первом заходе только что созданный Kilin звался бы «Пользователь».
+  if (ownChatsMissing(userId, includeSystem)) write(() => ensureOwnChats(userId, { includeSystem }));
+  // Наступившие отложенные сообщения уходят при любом обращении к списку.
+  announceAll(deliverDue());
 
-  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
-  const userById = new Map(db.users.map((u) => [u.id, u]));
+  return read(() => {
+    const pinnedChats = prefsOf(userId).pinnedChats;
+    const rows = stmt(`
+      SELECT c.id, c.kind, c.title, c.avatar, c.emoji, c.color, c.gradient, m.muted, m.started, m.read_seq,
+        (SELECT COUNT(*) FROM chat_members x WHERE x.chat_id = c.id) AS members
+      FROM chat_members m JOIN chats c ON c.id = m.chat_id
+      WHERE m.user_id = ?`).all(userId) as MembershipRow[];
 
-  // С кем состоим в одной группе — такой собеседник уже не незнакомый.
-  const groupmates = new Set<string>();
-  for (const chat of db.chats) {
-    if (chat.kind === "group" && chat.members.includes(userId)) {
-      for (const id of chat.members) groupmates.add(id);
+    // С кем состоим в одной группе — такой собеседник уже не незнакомый.
+    const groupmates = new Set(
+      (
+        stmt(`
+          SELECT DISTINCT o.user_id FROM chat_members m
+          JOIN chats c ON c.id = m.chat_id AND c.kind = 'group'
+          JOIN chat_members o ON o.chat_id = m.chat_id
+          WHERE m.user_id = ?`).all(userId) as { user_id: string }[]
+      ).map((r) => r.user_id),
+    );
+
+    const companionIds = new Map<string, string>();
+    for (const row of rows) {
+      if (row.kind === "dm") {
+        const other = companionOf(row.id, userId);
+        if (other) companionIds.set(row.id, other);
+      }
     }
-  }
+    const users = usersByIds(companionIds.values());
 
-  const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
-  const ownSavedId = savedChatId(userId);
-  const ownSystemId = `sys:${userId}`;
-  const now = Date.now();
-  const summaries: ChatSummary[] = [];
-  for (const chat of db.chats) {
-    if (!chat.members.includes(userId)) continue;
-    if (chat.kind === "system" && !includeSystem) continue;
+    const supportChatId = dmChatId(userId, SUPPORT_USER_ID);
+    const ownSavedId = savedChatId(userId);
+    const ownSystemId = systemChatId(userId);
+    const now = Date.now();
+    const summaries: ChatSummary[] = [];
 
-    const chatMessages = db.messages
-      .filter((m) => m.chatId === chat.id)
-      .sort((a, b) => a.timestamp - b.timestamp);
-    const last = chatMessages[chatMessages.length - 1] ?? null;
-    const others = otherMembers(chat, userId);
-    const isGroup = chat.kind === "group";
-    const isSaved = chat.kind === "saved";
-    const companion = isGroup || isSaved ? undefined : userById.get(others[0] ?? "");
-
-    if (chat.kind === "system") {
-      summaries.push({
-        id: chat.id,
-        kind: "system",
-        name: SYSTEM_TITLE,
-        fullName: null,
-        online: false,
-        lastSeenAt: null,
-        avatar: null,
-        emoji: SYSTEM_EMOJI,
-        color: null,
-        gradient: SYSTEM_GRADIENT,
-        membersCount: 1,
-        muted: (chat.mutedBy ?? []).includes(userId),
-        typing: [],
-        lastMessage: last
-          ? {
-              text: last.text || attachmentLabel(last.attachment),
-              timestamp: last.timestamp,
-              isOwn: false,
-              read: false,
-              attachment: last.attachment?.kind ?? null,
-            }
-          : null,
-        unread: chatMessages.filter((m) => m.senderId !== userId && !m.readBy.includes(userId)).length,
-        stranger: false,
-        memberSince: null,
-        pinned: pinnedChats.includes(chat.id),
-      });
-      continue;
-    }
-
-    if (isSaved) {
-      summaries.push({
-        id: chat.id,
-        kind: "saved",
-        name: SAVED_TITLE,
-        fullName: null,
-        online: false,
-        lastSeenAt: null,
-        avatar: null,
-        emoji: SAVED_EMOJI,
-        color: null,
-        gradient: SAVED_GRADIENT,
-        membersCount: 1,
-        muted: false,
-        typing: [],
-        lastMessage: last
-          ? {
-              text: last.text || attachmentLabel(last.attachment),
-              timestamp: last.timestamp,
-              isOwn: true,
-              read: true,
-              attachment: last.attachment?.kind ?? null,
-            }
-          : null,
-        unread: 0,
-        stranger: false,
-        memberSince: null,
-        pinned: pinnedChats.includes(chat.id),
-      });
-      continue;
-    }
-
-    // Пустой личный чат виден только тому, кто его открыл: иначе
-    // собеседник видел чат, в который ему ещё ничего не написали.
-    if (
-      !isGroup &&
-      !last &&
-      chat.id !== supportChatId &&
-      !(chat.startedBy ?? []).includes(userId)
-    ) {
-      continue;
-    }
-
-    const stranger =
-      !isGroup &&
-      chat.id !== supportChatId &&
-      !!companion &&
-      !groupmates.has(companion.id) &&
-      chatMessages.some((m) => m.senderId !== userId) &&
-      !chatMessages.some((m) => m.senderId === userId);
-
-    // Печатающие: актуальные метки других участников, отсекаем истёкшие.
-    const typing = (chat.typing ?? [])
-      .filter((t) => t.userId !== userId && t.until > now)
-      .map((t) => usernameById.get(t.userId) ?? null)
-      .filter((n): n is string => n !== null);
-
-    summaries.push({
-      id: chat.id,
-      kind: isGroup ? "group" : "dm",
-      name: isGroup ? chat.title ?? "Группа" : usernameById.get(others[0] ?? "") ?? "Пользователь",
-      fullName: companion ? fullName(companion.firstName, companion.lastName) || null : null,
-      // Kilin всегда «в сети».
-      online: companion
-        ? companion.id === SUPPORT_USER_ID ||
-          now - companion.lastSeenAt < ONLINE_WINDOW_MS
-        : false,
-      lastSeenAt: companion?.lastSeenAt || null,
-      avatar: isGroup ? chat.avatar ?? null : companion?.avatar ?? null,
-      emoji: isGroup ? chat.emoji ?? null : companion?.emoji ?? null,
-      color: isGroup ? chat.color ?? null : companion?.color ?? null,
-      gradient: isGroup ? chat.gradient ?? null : companion?.gradient ?? null,
-      membersCount: chat.members.length,
-      muted: (chat.mutedBy ?? []).includes(userId),
-      typing,
-      lastMessage: last
+    const lastView = (last: Message | null, isOwn: boolean, readByOthers: boolean): ChatSummary["lastMessage"] =>
+      last
         ? {
             text: last.text || attachmentLabel(last.attachment),
             timestamp: last.timestamp,
-            isOwn: last.senderId === userId,
-            read: last.senderId === userId && others.some((id) => last.readBy.includes(id)),
+            isOwn,
+            read: readByOthers,
             attachment: last.attachment?.kind ?? null,
           }
-        : null,
-      unread: chatMessages.filter(
-        (m) => m.senderId !== userId && !m.readBy.includes(userId),
-      ).length,
-      stranger,
-      memberSince: companion?.createdAt ?? null,
-      pinned: pinnedChats.includes(chat.id),
+        : null;
+
+    for (const row of rows) {
+      const kind = row.kind as ChatSummary["kind"];
+      if (kind === "system" && !includeSystem) continue;
+      const last = lastMessageOf(row.id);
+      const pinned = pinnedChats.includes(row.id);
+      const muted = row.muted === 1;
+
+      if (kind === "saved") {
+        summaries.push({
+          id: row.id,
+          kind: "saved",
+          name: SAVED_TITLE,
+          fullName: null,
+          online: false,
+          lastSeenAt: null,
+          avatar: null,
+          emoji: SAVED_EMOJI,
+          color: null,
+          gradient: SAVED_GRADIENT,
+          membersCount: 1,
+          muted: false,
+          typing: [],
+          lastMessage: lastView(last, true, true),
+          unread: 0,
+          stranger: false,
+          memberSince: null,
+          pinned,
+        });
+        continue;
+      }
+
+      if (kind === "system") {
+        summaries.push({
+          id: row.id,
+          kind: "system",
+          name: SYSTEM_TITLE,
+          fullName: null,
+          online: false,
+          lastSeenAt: null,
+          avatar: null,
+          emoji: SYSTEM_EMOJI,
+          color: null,
+          gradient: SYSTEM_GRADIENT,
+          membersCount: 1,
+          muted,
+          typing: [],
+          lastMessage: lastView(last, false, false),
+          unread: unreadCount(row.id, userId, row.read_seq),
+          stranger: false,
+          memberSince: null,
+          pinned,
+        });
+        continue;
+      }
+
+      const isGroup = kind === "group";
+      // Пустой личный чат виден только тому, кто его открыл: иначе
+      // собеседник видел чат, в который ему ещё ничего не написали.
+      if (!isGroup && !last && row.id !== supportChatId && row.started !== 1) continue;
+
+      const companion = isGroup ? undefined : users.get(companionIds.get(row.id) ?? "");
+      let stranger = false;
+      if (!isGroup && row.id !== supportChatId && companion && !groupmates.has(companion.id)) {
+        const flags = stmt(`
+          SELECT EXISTS (SELECT 1 FROM messages WHERE chat_id = ? AND sender_id <> ?) AS theirs,
+                 EXISTS (SELECT 1 FROM messages WHERE chat_id = ? AND sender_id = ?) AS mine`).get(
+          row.id,
+          userId,
+          row.id,
+          userId,
+        ) as { theirs: number; mine: number };
+        stranger = flags.theirs === 1 && flags.mine === 0;
+      }
+
+      // Печатающие: актуальные метки других участников.
+      const typingIds = typingIn(row.id).filter((id) => id !== userId);
+      const typingUsers = typingIds.length > 0 ? usersByIds(typingIds) : new Map<string, User>();
+      const typing = typingIds.map((id) => typingUsers.get(id)?.username ?? null).filter((n): n is string => n !== null);
+
+      const isOwnLast = last?.senderId === userId;
+      summaries.push({
+        id: row.id,
+        kind: isGroup ? "group" : "dm",
+        name: isGroup ? (row.title ?? "Группа") : (companion?.username ?? "Пользователь"),
+        fullName: companion ? fullName(companion.firstName, companion.lastName) || null : null,
+        // Kilin всегда «в сети».
+        online: companion ? companion.id === SUPPORT_USER_ID || now - companion.lastSeenAt < ONLINE_WINDOW_MS : false,
+        lastSeenAt: companion?.lastSeenAt || null,
+        avatar: isGroup ? row.avatar : (companion?.avatar ?? null),
+        emoji: isGroup ? row.emoji : (companion?.emoji ?? null),
+        color: isGroup ? row.color : (companion?.color ?? null),
+        gradient: isGroup ? row.gradient : (companion?.gradient ?? null),
+        membersCount: row.members,
+        muted,
+        typing,
+        lastMessage: lastView(last, isOwnLast, Boolean(last && isOwnLast && othersReadSeq(row.id, userId) >= last.seq)),
+        unread: unreadCount(row.id, userId, row.read_seq),
+        stranger,
+        memberSince: companion?.createdAt ?? null,
+        pinned,
+      });
+    }
+
+    // Сверху закреплённые пользователем чаты в порядке закрепления, за ними
+    // «Системные уведомления», «Избранное» и Kilin (если их не закрепили сами),
+    // дальше — по свежести. Новые сборки iOS «Избранное» в списке не показывают —
+    // оно в профиле, а на его месте — «Системные уведомления».
+    const pinRank = (id: string) => {
+      const userPin = pinnedChats.indexOf(id);
+      if (userPin >= 0) return 1000 - userPin;
+      return id === ownSystemId ? 3 : id === ownSavedId ? 2 : id === supportChatId ? 1 : 0;
+    };
+    summaries.sort((a, b) => {
+      const byPin = pinRank(b.id) - pinRank(a.id);
+      if (byPin !== 0) return byPin;
+      return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
     });
-  }
-
-  // Сверху закреплённые пользователем чаты в порядке закрепления, за ними
-  // «Системные уведомления», «Избранное» и Kilin (если их не закрепили сами),
-  // дальше — по свежести. Новые сборки iOS «Избранное» в списке не показывают —
-  // оно в профиле, а на его месте — «Системные уведомления».
-  const pinRank = (id: string) => {
-    const userPin = pinnedChats.indexOf(id);
-    if (userPin >= 0) return 1000 - userPin;
-    return id === ownSystemId ? 3 : id === ownSavedId ? 2 : id === supportChatId ? 1 : 0;
-  };
-  summaries.sort((a, b) => {
-    const pinned = pinRank(b.id) - pinRank(a.id);
-    if (pinned !== 0) return pinned;
-    return (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0);
+    return { chats: summaries, folders: foldersFor(userId, new Set(rows.map((r) => r.id))) };
   });
-  return { chats: summaries, folders: foldersFor(db, userId) };
-});
+}
 
-// Возвращает сообщения чата плюс кто сейчас печатает. Прочитанными помечает
-// только по markRead: клиент просит об этом, когда чат реально на экране,
-// а не при фоновом опросе из свёрнутой вкладки.
-export const getChatMessages = transaction(async function getChatMessages(
+/* ---------- Лента ---------- */
+
+// Сообщения чата (последние limit, если задан) плюс кто печатает.
+// Прочитанными помечает только по markRead: клиент просит об этом, когда
+// чат реально на экране, а не при фоновом опросе из свёрнутого приложения.
+export async function getChatMessages(
   chatId: string,
   userId: string,
   markRead: boolean,
+  limit?: number,
 ): Promise<{
   messages: ChatMessageView[];
+  total: number;
   typing: string[];
   pinned: PinnedView[];
   scheduled: ScheduledView[];
 } | null> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) return null;
-  const delivered = takeDueScheduled(db);
+  if (!memberChat(chatId, userId)) return null;
+  announceAll(deliverDue());
+  if (markRead) {
+    // Отметка пишется, только если действительно сдвинулась.
+    const top = stmt("SELECT MAX(seq) AS seq FROM messages WHERE chat_id = ?").get(chatId) as { seq: number | null };
+    const member = memberOf(chatId, userId);
+    if (member && (top.seq ?? 0) > member.readSeq) write(() => markChatRead(chatId, userId));
+  }
 
-  const userById = new Map(db.users.map((u) => [u.id, u]));
-  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
-  const others = otherMembers(chat, userId);
-  let changed = delivered.length > 0;
+  return read(() => {
+    const chat = chatById(chatId);
+    if (!chat) return null;
+    const total = (stmt("SELECT COUNT(*) AS n FROM messages WHERE chat_id = ?").get(chatId) as { n: number }).n;
+    const rows = (
+      Number.isInteger(limit) && limit! > 0
+        ? (stmt("SELECT * FROM messages WHERE chat_id = ? ORDER BY seq DESC LIMIT ?").all(chatId, limit) as MessageRow[]).reverse()
+        : (stmt("SELECT * FROM messages WHERE chat_id = ? ORDER BY seq").all(chatId) as MessageRow[])
+    ).map(mapMessage);
 
-  const result = db.messages
-    .filter((m) => m.chatId === chatId)
-    .sort((a, b) => a.timestamp - b.timestamp)
-    .map((m) => {
-      if (markRead && m.senderId !== userId && !m.readBy.includes(userId)) {
-        m.readBy.push(userId);
-        changed = true;
-      }
-      const sender = userById.get(m.senderId);
+    const replies = messagesByIds(rows.map((m) => m.replyTo).filter((id): id is string => id !== null));
+    const pinnedMessages = messagesByIds(chat.pinnedMessageIds);
+    const users = usersByIds([
+      ...rows.map((m) => m.senderId),
+      ...[...replies.values()].map((m) => m.senderId),
+      ...[...pinnedMessages.values()].map((m) => m.senderId),
+    ]);
+    const senderName = senderNameFrom(users);
+
+    const reactions = new Map<string, { emoji: string; userId: string }[]>();
+    for (const r of stmt(
+      "SELECT message_id, user_id, emoji FROM reactions WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
+    ).all(idList(rows.map((m) => m.id))) as { message_id: string; user_id: string; emoji: string }[]) {
+      const list = reactions.get(r.message_id) ?? [];
+      list.push({ emoji: r.emoji, userId: r.user_id });
+      reactions.set(r.message_id, list);
+    }
+
+    // Для своих: прочитано, если кто-то из других участников дочитал до него.
+    // В «Избранном» читать некому — там всё сразу прочитано.
+    const othersRead = othersReadSeq(chatId, userId);
+    const messages: ChatMessageView[] = rows.map((m) => {
+      const sender = users.get(m.senderId);
+      const reply = m.replyTo ? replies.get(m.replyTo) : undefined;
       return {
         id: m.id,
         text: m.text,
         timestamp: m.timestamp,
-        sender:
-          m.senderId === SYSTEM_SENDER_ID
-            ? SYSTEM_SENDER_NAME
-            : (usernameById.get(m.senderId) ?? "Пользователь"),
+        sender: senderName(m.senderId),
         senderAvatar: sender?.avatar ?? null,
         senderEmoji: sender?.emoji ?? null,
         senderColor: sender?.color ?? null,
         senderGradient: sender?.gradient ?? null,
         isOwn: m.senderId === userId,
-        // Для своих: прочитано, если кто-то из других участников отметился.
-        // В «Избранном» читать некому — там всё сразу прочитано.
-        read:
-          m.senderId === userId && chat.kind !== "saved"
-            ? others.some((id) => m.readBy.includes(id))
-            : true,
-        reactions: summarizeReactions(m.reactions, userId),
-        reply: resolveReply(db, m.replyTo, usernameById),
+        read: m.senderId === userId && chat.kind !== "saved" ? othersRead >= m.seq : true,
+        reactions: summarizeReactions(reactions.get(m.id) ?? [], userId),
+        reply: reply
+          ? {
+              id: reply.id,
+              sender: senderName(reply.senderId),
+              text:
+                reply.text.length > REPLY_SNIPPET_LENGTH
+                  ? reply.text.slice(0, REPLY_SNIPPET_LENGTH) + "…"
+                  : reply.text || attachmentLabel(reply.attachment),
+              attachment: reply.attachment?.kind ?? null,
+            }
+          : null,
         attachment: attachmentView(chatId, m),
-        edited: m.edited === true,
-        forwardedFrom: m.forwardedFrom ?? null,
-        transcript: m.transcript ?? null,
-        albumId: m.albumId ?? null,
+        edited: m.edited,
+        forwardedFrom: m.forwardedFrom,
+        transcript: m.transcript,
+        albumId: m.albumId,
       };
     });
 
-  const now = Date.now();
-  const typing = (chat.typing ?? [])
-    .filter((t) => t.userId !== userId && t.until > now)
-    .map((t) => usernameById.get(t.userId) ?? null)
-    .filter((n): n is string => n !== null);
+    const typingIds = typingIn(chatId).filter((id) => id !== userId);
+    const typingUsers = typingIds.length > 0 ? usersByIds(typingIds) : new Map<string, User>();
+    const typing = typingIds.map((id) => typingUsers.get(id)?.username ?? null).filter((n): n is string => n !== null);
 
-  if (changed) await saveDb(db);
-  announceAll(delivered);
-  const scheduled = (db.scheduled ?? [])
-    .filter((m) => m.chatId === chatId && m.senderId === userId)
-    .sort((a, b) => a.sendAt - b.sendAt)
-    .map(scheduledView);
-  return { messages: result, typing, pinned: pinnedViews(db, chat), scheduled };
-});
+    return {
+      messages,
+      total,
+      typing,
+      pinned: pinnedViews(chat, senderName),
+      scheduled: scheduledOf(chatId, userId).map(scheduledView),
+    };
+  });
+}
 
-function summarizeReactions(
-  reactions: { emoji: string; userId: string }[],
-  userId: string,
-): ReactionSummary[] {
+function summarizeReactions(reactions: { emoji: string; userId: string }[], userId: string): ReactionSummary[] {
   const byEmoji = new Map<string, ReactionSummary>();
   for (const r of reactions) {
     const entry = byEmoji.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false };
@@ -528,47 +661,23 @@ function summarizeReactions(
   return [...byEmoji.values()];
 }
 
-function resolveReply(
-  db: { messages: Message[]; users: User[] },
-  replyTo: string | undefined,
-  usernameById: Map<string, string | null>,
-): ChatMessageView["reply"] {
-  if (!replyTo) return null;
-  const source = db.messages.find((m) => m.id === replyTo);
-  if (!source) return null;
-  return {
-    id: source.id,
-    sender: usernameById.get(source.senderId) ?? "Пользователь",
-    text:
-      source.text.length > REPLY_SNIPPET_LENGTH
-        ? source.text.slice(0, REPLY_SNIPPET_LENGTH) + "…"
-        : source.text || attachmentLabel(source.attachment),
-    attachment: source.attachment?.kind ?? null,
-  };
-}
-
-// Вложение сообщения для отдачи файлом — только участникам чата.
+// Файл вложения — только участникам чата.
 export async function getMessageMedia(
   chatId: string,
   messageId: string,
   userId: string,
-): Promise<Attachment | null> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) return null;
-  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
-  return message?.attachment ?? null;
+): Promise<{ mime: string; data: Buffer } | null> {
+  const row = stmt(`
+    SELECT md.mime, md.data FROM messages m
+    JOIN chat_members cm ON cm.chat_id = m.chat_id AND cm.user_id = ?
+    JOIN media md ON md.id = m.media_id
+    WHERE m.id = ? AND m.chat_id = ?`).get(userId, messageId, chatId) as { mime: string; data: Buffer } | undefined;
+  return row ?? null;
 }
 
-export const sendMessage = transaction(async function sendMessage(
-  chatId: string,
-  senderId: string,
-  text: string,
-  replyTo?: string,
-  attachment?: unknown,
-  forwardedFrom?: string | null,
-  options: { clientId?: string; sendAt?: number; albumId?: string } = {},
-): Promise<
+/* ---------- Отправка и действия с сообщениями ---------- */
+
+type SendResult =
   | {
       ok: true;
       kind: "sent";
@@ -583,8 +692,17 @@ export const sendMessage = transaction(async function sendMessage(
       recipients: { id: string; username: string | null; muted: boolean }[];
     }
   | { ok: true; kind: "scheduled"; scheduledId: string; sendAt: number }
-  | { ok: false; reason: string }
-> {
+  | { ok: false; reason: string };
+
+export async function sendMessage(
+  chatId: string,
+  senderId: string,
+  text: string,
+  replyTo?: string,
+  attachment?: unknown,
+  forwardedFrom?: string | null,
+  options: { clientId?: string; sendAt?: number; albumId?: string } = {},
+): Promise<SendResult> {
   const trimmed = text.trim();
   if (!trimmed && !attachment) return { ok: false, reason: "Пустое сообщение" };
   if (trimmed.length > MAX_ASSISTANT_PROMPT_LENGTH) {
@@ -594,33 +712,6 @@ export const sendMessage = transaction(async function sendMessage(
   const checked = validateAttachment(attachment);
   if (!checked.ok) return checked;
   const file = checked.value;
-
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(senderId)) {
-    return { ok: false, reason: "Чат не найден" };
-  }
-  if (chat.kind === "system") {
-    return { ok: false, reason: "В системные уведомления писать нельзя" };
-  }
-  // Длинные тексты — только для Kilin: людям лимит прежний.
-  const assistantChat = chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) && senderId !== SUPPORT_USER_ID;
-  if (!assistantChat && trimmed.length > MAX_MESSAGE_LENGTH) {
-    return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
-  }
-
-  // Личка с заблокированным: ни туда, ни обратно.
-  if (chat.kind === "dm") {
-    const other = chat.members.find((id) => id !== senderId);
-    const blocked = other ? blockReason(db, senderId, other) : null;
-    if (blocked) return { ok: false, reason: blocked };
-  }
-
-  // Ответ-оригинал должен существовать в этом же чате; иначе просто игнорируем.
-  const validReply =
-    replyTo && db.messages.some((m) => m.id === replyTo && m.chatId === chatId)
-      ? replyTo
-      : undefined;
 
   const clientId =
     typeof options.clientId === "string" && /^[A-Za-z0-9_.:-]{8,64}$/.test(options.clientId)
@@ -635,74 +726,108 @@ export const sendMessage = transaction(async function sendMessage(
       ? options.albumId
       : undefined;
 
-  // Отложенное: время в будущем — сообщение ждёт своего часа отдельно.
-  if (typeof options.sendAt === "number" && Number.isFinite(options.sendAt)) {
-    if (options.sendAt - Date.now() >= MIN_SCHEDULE_AHEAD_MS) {
-      const scheduled = scheduleMessage(db, chat, senderId, {
-        text: trimmed,
-        replyTo: validReply,
-        attachment: file,
-        sendAt: Math.round(options.sendAt),
+  try {
+    return write(() => sendInTransaction());
+  } catch (error) {
+    if (error instanceof RejectedWrite) return { ok: false, reason: error.message };
+    throw error;
+  }
+
+  function sendInTransaction(): SendResult {
+    const chat = memberChat(chatId, senderId);
+    if (!chat) return { ok: false, reason: "Чат не найден" };
+    if (chat.kind === "system") {
+      return { ok: false, reason: "В системные уведомления писать нельзя" };
+    }
+    const companion = chat.kind === "dm" ? companionOf(chatId, senderId) : null;
+    // Длинные тексты — только для Kilin: людям лимит прежний.
+    const assistantChat = chat.kind === "dm" && senderId !== SUPPORT_USER_ID && companion === SUPPORT_USER_ID;
+    const toAssistantChat = chat.kind === "dm" && (companion === SUPPORT_USER_ID || senderId === SUPPORT_USER_ID);
+    if (!toAssistantChat && trimmed.length > MAX_MESSAGE_LENGTH) {
+      return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
+    }
+
+    // Личка с заблокированным: ни туда, ни обратно.
+    if (companion) {
+      const blocked = blockReason(senderId, companion);
+      if (blocked) return { ok: false, reason: blocked };
+    }
+
+    // Ответ-оригинал должен существовать в этом же чате; иначе просто игнорируем.
+    const validReply = replyTo && messageIn(chatId, replyTo) ? replyTo : undefined;
+
+    if (clientId) {
+      const existing = stmt("SELECT id FROM messages WHERE chat_id = ? AND sender_id = ? AND client_id = ?").get(
+        chatId,
+        senderId,
         clientId,
-      });
-      if (!scheduled.ok) return scheduled;
-      await saveDb(db);
-      return { ok: true, kind: "scheduled", scheduledId: scheduled.scheduled.id, sendAt: scheduled.scheduled.sendAt };
+      ) as { id: string } | undefined;
+      if (existing) {
+        return {
+          ok: true,
+          kind: "sent",
+          messageId: existing.id,
+          duplicate: true,
+          albumFollowUp: false,
+          groupTitle: null,
+          assistantChat: false,
+          recipients: [],
+        };
+      }
     }
-  }
 
-  if (clientId) {
-    const existing = db.messages.find(
-      (m) => m.chatId === chatId && m.senderId === senderId && m.clientId === clientId,
-    );
-    if (existing) {
-      return {
-        ok: true,
-        kind: "sent",
-        messageId: existing.id,
-        duplicate: true,
-        albumFollowUp: false,
-        groupTitle: null,
-        assistantChat: false,
-        recipients: [],
-      };
+    // Отложенное: время в будущем — сообщение ждёт своего часа отдельно.
+    if (typeof options.sendAt === "number" && Number.isFinite(options.sendAt)) {
+      if (options.sendAt - Date.now() >= MIN_SCHEDULE_AHEAD_MS) {
+        const stored = storeAttachment(file);
+        const scheduled = scheduleMessage(chat, senderId, {
+          text: trimmed,
+          replyTo: validReply,
+          attachment: stored,
+          sendAt: Math.round(options.sendAt),
+          clientId,
+        });
+        if (!scheduled.ok) throw new RejectedWrite(scheduled.reason);
+        return { ok: true, kind: "scheduled", scheduledId: scheduled.scheduled.id, sendAt: scheduled.scheduled.sendAt };
+      }
     }
-  }
 
-  const albumFollowUp =
-    albumId !== undefined &&
-    db.messages.some((m) => m.chatId === chatId && m.senderId === senderId && m.albumId === albumId);
-  const messageId = randomBytes(10).toString("hex");
-  db.messages.push({
-    id: messageId,
-    chatId,
-    senderId,
-    text: trimmed,
-    timestamp: Date.now(),
-    readBy: [],
-    reactions: [],
-    replyTo: validReply,
-    attachment: file,
-    forwardedFrom: forwardedFrom ?? null,
-    clientId,
-    albumId,
-  });
-  await saveDb(db);
-  return {
-    ok: true,
-    kind: "sent",
-    messageId,
-    duplicate: false,
-    albumFollowUp,
-    groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
-    assistantChat,
-    // Остальные участники — им уходим в push. muted — персональный мьют чата.
-    recipients: recipientsOf(db, chat, senderId),
-  };
-});
+    const albumFollowUp =
+      albumId !== undefined &&
+      stmt("SELECT 1 FROM messages WHERE chat_id = ? AND sender_id = ? AND album_id = ? LIMIT 1").get(
+        chatId,
+        senderId,
+        albumId,
+      ) !== undefined;
+    const message = insertMessage({
+      chatId,
+      senderId,
+      text: trimmed,
+      replyTo: validReply,
+      attachment: storeAttachment(file),
+      forwardedFrom: forwardedFrom ?? null,
+      clientId,
+      albumId,
+    });
+    return {
+      ok: true,
+      kind: "sent",
+      messageId: message.id,
+      duplicate: false,
+      albumFollowUp,
+      groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
+      assistantChat,
+      // Остальные участники — им уходит push. muted — персональный мьют чата.
+      recipients: recipientsOf(chatId, senderId),
+    };
+  }
+}
+
+// Отказ посреди записи: транзакция откатывается (файл вложения не остаётся).
+class RejectedWrite extends Error {}
 
 // Редактирование своего сообщения (текст/подпись).
-export const editMessage = transaction(async function editMessage(
+export async function editMessage(
   chatId: string,
   messageId: string,
   userId: string,
@@ -711,137 +836,107 @@ export const editMessage = transaction(async function editMessage(
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, reason: "Текст не может быть пустым" };
 
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) {
-    return { ok: false, reason: "Чат не найден" };
-  }
-  const limit = chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID) ? MAX_ASSISTANT_PROMPT_LENGTH : MAX_MESSAGE_LENGTH;
-  if (trimmed.length > limit) {
-    return { ok: false, reason: `Не длиннее ${limit} символов` };
-  }
-  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
-  if (!message) return { ok: false, reason: "Сообщение не найдено" };
-  if (message.senderId !== userId) return { ok: false, reason: "Можно править только свои" };
-
-  message.text = trimmed;
-  message.edited = true;
-  await saveDb(db);
-  return { ok: true };
-});
+  return write(() => {
+    const chat = memberChat(chatId, userId);
+    if (!chat) return { ok: false as const, reason: "Чат не найден" };
+    const limit =
+      chat.kind === "dm" && companionOf(chatId, userId) === SUPPORT_USER_ID ? MAX_ASSISTANT_PROMPT_LENGTH : MAX_MESSAGE_LENGTH;
+    if (trimmed.length > limit) {
+      return { ok: false as const, reason: `Не длиннее ${limit} символов` };
+    }
+    const message = messageIn(chatId, messageId);
+    if (!message) return { ok: false as const, reason: "Сообщение не найдено" };
+    if (message.senderId !== userId) return { ok: false as const, reason: "Можно править только свои" };
+    stmt("UPDATE messages SET text = ?, edited = 1 WHERE id = ?").run(trimmed, messageId);
+    return { ok: true as const };
+  });
+}
 
 // Удаление своего сообщения — вместе с вложением и реакциями.
-export const deleteMessage = transaction(async function deleteMessage(
+export async function deleteMessage(
   chatId: string,
   messageId: string,
   userId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) {
-    return { ok: false, reason: "Чат не найден" };
-  }
-  const index = db.messages.findIndex((m) => m.id === messageId && m.chatId === chatId);
-  if (index < 0) return { ok: false, reason: "Сообщение не найдено" };
-  const target = db.messages[index];
-  // В чате с Kilin можно убрать и его ответ, в «Системных уведомлениях» — любое.
-  const ownOrAssistant =
-    target.senderId === userId ||
-    chat.kind === "system" ||
-    (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && chat.members.includes(SUPPORT_USER_ID));
-  if (!ownOrAssistant) {
-    return { ok: false, reason: "Можно удалять только свои" };
-  }
-
-  // Фото из альбома удаляется вместе со всем альбомом — сетка одна.
-  const removed = new Set(
-    db.messages
-      .filter(
-        (m) =>
-          m.id === messageId ||
-          (target.albumId !== undefined &&
-            m.chatId === chatId &&
-            m.senderId === target.senderId &&
-            m.albumId === target.albumId),
-      )
-      .map((m) => m.id),
-  );
-
-  // Чистим ответ-цитаты и закрепы, указывающие на удалённые сообщения.
-  db.messages = db.messages.filter((m) => !removed.has(m.id));
-  for (const m of db.messages) {
-    if (m.replyTo && removed.has(m.replyTo)) m.replyTo = undefined;
-  }
-  chat.pinnedMessageIds = (chat.pinnedMessageIds ?? []).filter((id) => !removed.has(id));
-  await saveDb(db);
-  return { ok: true };
-});
+  return write(() => {
+    const chat = memberChat(chatId, userId);
+    if (!chat) return { ok: false as const, reason: "Чат не найден" };
+    const target = messageIn(chatId, messageId);
+    if (!target) return { ok: false as const, reason: "Сообщение не найдено" };
+    // В чате с Kilin можно убрать и его ответ, в «Системных уведомлениях» — любое.
+    const ownOrAssistant =
+      target.senderId === userId ||
+      chat.kind === "system" ||
+      (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && companionOf(chatId, userId) === SUPPORT_USER_ID);
+    if (!ownOrAssistant) {
+      return { ok: false as const, reason: "Можно удалять только свои" };
+    }
+    // Фото из альбома удаляется вместе со всем альбомом — сетка одна.
+    const ids = target.albumId
+      ? (
+          stmt("SELECT id FROM messages WHERE chat_id = ? AND sender_id = ? AND album_id = ?").all(
+            chatId,
+            target.senderId,
+            target.albumId,
+          ) as { id: string }[]
+        ).map((r) => r.id)
+      : [target.id];
+    if (!ids.includes(target.id)) ids.push(target.id);
+    deleteMessages(chatId, ids);
+    return { ok: true as const };
+  });
+}
 
 // Переключение реакции: поставил — снял. Один человек — одна реакция одного вида.
-export const toggleReaction = transaction(async function toggleReaction(
+export async function toggleReaction(
   chatId: string,
   messageId: string,
   userId: string,
   emoji: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (!isAllowedEmoji(emoji)) return { ok: false, reason: "Неизвестная реакция" };
+  return write(() => {
+    if (!memberChat(chatId, userId)) return { ok: false as const, reason: "Чат не найден" };
+    if (!messageIn(chatId, messageId)) return { ok: false as const, reason: "Сообщение не найдено" };
+    const removed = stmt("DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?").run(messageId, userId, emoji);
+    if (removed.changes === 0) {
+      stmt("INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, ?)").run(messageId, userId, emoji);
+    }
+    return { ok: true as const };
+  });
+}
 
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) {
-    return { ok: false, reason: "Чат не найден" };
-  }
-
-  const message = db.messages.find((m) => m.id === messageId && m.chatId === chatId);
-  if (!message) return { ok: false, reason: "Сообщение не найдено" };
-
-  const existing = message.reactions.findIndex(
-    (r) => r.userId === userId && r.emoji === emoji,
-  );
-  if (existing >= 0) {
-    message.reactions.splice(existing, 1);
-  } else {
-    message.reactions.push({ emoji, userId });
-  }
-  await saveDb(db);
-  return { ok: true };
-});
-
-export const createDm = transaction(async function createDm(
+export async function createDm(
   userId: string,
   username: string,
 ): Promise<{ ok: true; chatId: string } | { ok: false; reason: string }> {
-  const normalized = username.trim().toLowerCase().replace(/^@/, "");
-
-  const db = await loadDb();
-  const target = db.users.find((u) => u.username === normalized);
+  const target = userByUsername(normalizeUsername(username));
   if (!target) return { ok: false, reason: "Пользователь не найден" };
   // Написать самому себе — это «Избранное».
   if (target.id === userId) {
-    if (ensureSaved(db, userId)) await saveDb(db);
-    return { ok: true, chatId: savedChatId(userId) };
+    const saved = savedChatId(userId);
+    if (!chatById(saved)) write(() => ensureOwnChats(userId, { includeSystem: false }));
+    return { ok: true, chatId: saved };
   }
 
   // Чат заводим сразу (по его id идут сообщения и звонки), но собеседнику
-  // он покажется только с первым сообщением — см. startedBy в listChats.
+  // он покажется только с первым сообщением — см. started в listChats.
   const chatId = dmChatId(userId, target.id);
-  const existing = db.chats.find((c) => c.id === chatId);
-  if (!existing) {
-    db.chats.push({
-      id: chatId,
-      kind: "dm",
-      members: [userId, target.id],
-      createdBy: userId,
-      createdAt: Date.now(),
-      startedBy: [userId],
+  const member = memberOf(chatId, userId);
+  if (!member || !member.started) {
+    write(() => {
+      if (!chatById(chatId)) {
+        insertChat(newChat(chatId, "dm", userId));
+        addMember(chatId, userId, { started: true });
+        addMember(chatId, target.id);
+      } else {
+        addMember(chatId, userId);
+        stmt("UPDATE chat_members SET started = 1 WHERE chat_id = ? AND user_id = ?").run(chatId, userId);
+      }
     });
-    await saveDb(db);
-  } else if (!(existing.startedBy ?? []).includes(userId)) {
-    existing.startedBy = [...(existing.startedBy ?? []), userId];
-    await saveDb(db);
   }
   return { ok: true, chatId };
-});
+}
 
 export type UserSearchResult = {
   username: string;
@@ -855,38 +950,45 @@ export type UserSearchResult = {
 
 const USER_SEARCH_LIMIT = 8;
 
+type SearchUserRow = { id: string; username: string; first_name: string; last_name: string };
+
 // Поиск людей для нового чата — по логину, имени и фамилии: сначала те,
 // у кого что-то из этого начинается с запроса, потом — содержит его.
-// Себя не показываем.
+// Себя не показываем. Кириллицу SQLite в нижний регистр не переводит,
+// поэтому сравнение — в JS по коротким строкам без аватаров.
 export async function searchUsers(userId: string, query: string): Promise<UserSearchResult[]> {
   const q = query.trim().toLowerCase().replace(/^@/, "");
   if (q.length < 2) return [];
 
-  const db = await loadDb();
-  const nameOf = (u: User) => fullName(u.firstName, u.lastName).toLocaleLowerCase("ru");
-  const startsWith = (u: User & { username: string }) =>
+  const nameOf = (u: SearchUserRow) => fullName(u.first_name, u.last_name).toLocaleLowerCase("ru");
+  const startsWith = (u: SearchUserRow) =>
     u.username.startsWith(q) || nameOf(u).split(" ").some((word) => word.startsWith(q));
-  const matches = db.users.filter(
-    (u): u is User & { username: string } =>
-      u.id !== userId &&
-      typeof u.username === "string" &&
-      (u.username.includes(q) || nameOf(u).includes(q)),
-  );
+  const matches: SearchUserRow[] = [];
+  for (const u of stmt(
+    "SELECT id, username, first_name, last_name FROM users WHERE username IS NOT NULL AND id <> ?",
+  ).iterate(userId) as IterableIterator<SearchUserRow>) {
+    if (u.username.includes(q) || nameOf(u).includes(q)) matches.push(u);
+  }
   matches.sort((a, b) => {
     const aStarts = startsWith(a) ? 0 : 1;
     const bStarts = startsWith(b) ? 0 : 1;
     if (aStarts !== bStarts) return aStarts - bStarts;
     return a.username.length - b.username.length || a.username.localeCompare(b.username);
   });
-  return matches.slice(0, USER_SEARCH_LIMIT).map((u) => ({
-    username: u.username,
-    fullName: fullName(u.firstName, u.lastName) || null,
-    avatar: u.avatar,
-    emoji: u.emoji,
-    color: u.color,
-    gradient: u.gradient,
-    online: u.id === SUPPORT_USER_ID || isOnline(u.lastSeenAt),
-  }));
+  const top = matches.slice(0, USER_SEARCH_LIMIT);
+  const users = usersByIds(top.map((u) => u.id));
+  return top
+    .map((row) => users.get(row.id))
+    .filter((u): u is User & { username: string } => !!u && typeof u.username === "string")
+    .map((u) => ({
+      username: u.username,
+      fullName: fullName(u.firstName, u.lastName) || null,
+      avatar: u.avatar,
+      emoji: u.emoji,
+      color: u.color,
+      gradient: u.gradient,
+      online: u.id === SUPPORT_USER_ID || isOnline(u.lastSeenAt),
+    }));
 }
 
 // ---------- Группы ----------
@@ -894,7 +996,7 @@ export async function searchUsers(userId: string, query: string): Promise<UserSe
 const MAX_GROUP_TITLE = 60;
 const MAX_GROUP_MEMBERS = 50;
 
-export const createGroup = transaction(async function createGroup(
+export async function createGroup(
   userId: string,
   title: string,
   memberNames: string[],
@@ -905,38 +1007,28 @@ export const createGroup = transaction(async function createGroup(
     return { ok: false, reason: `Название — не длиннее ${MAX_GROUP_TITLE} символов` };
   }
 
-  const db = await loadDb();
-  const byUsername = new Map(db.users.map((u) => [u.username, u]));
-  const memberIds = new Set<string>([userId]);
+  const memberIds = [userId];
   for (const raw of memberNames) {
-    const normalized = raw.trim().toLowerCase().replace(/^@/, "");
+    const normalized = normalizeUsername(raw);
     if (!normalized) continue;
-    const user = byUsername.get(normalized);
+    const user = userByUsername(normalized);
     if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
-    memberIds.add(user.id);
-    if (memberIds.size >= MAX_GROUP_MEMBERS) break;
+    if (!memberIds.includes(user.id)) memberIds.push(user.id);
+    if (memberIds.length >= MAX_GROUP_MEMBERS) break;
   }
 
-  const chat: Chat = {
-    id: `grp:${randomBytes(8).toString("hex")}`,
-    kind: "group",
-    members: [...memberIds],
-    title: trimmed,
-    avatar: null,
-    emoji: null,
-    // Дефолтный цвет из палитры, чтобы новая группа не выглядела серой.
-    color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
-    gradient: null,
-    adminIds: [userId],
-    createdBy: userId,
-    createdAt: Date.now(),
-    mutedBy: [],
-    typing: [],
-  };
-  db.chats.push(chat);
-  await saveDb(db);
-  return { ok: true, chatId: chat.id };
-});
+  const chatId = `grp:${randomBytes(8).toString("hex")}`;
+  write(() => {
+    insertChat({
+      ...newChat(chatId, "group", userId),
+      title: trimmed,
+      // Цвет из палитры, чтобы новая группа не выглядела серой.
+      color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+    });
+    for (const id of memberIds) addMember(chatId, id, { admin: id === userId });
+  });
+  return { ok: true, chatId };
+}
 
 export type ChatInfo = {
   id: string;
@@ -962,131 +1054,127 @@ export type ChatInfo = {
   }[];
 };
 
-export async function getChatInfo(
-  chatId: string,
-  userId: string,
-): Promise<ChatInfo | null> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) return null;
+export async function getChatInfo(chatId: string, userId: string): Promise<ChatInfo | null> {
+  return read(() => {
+    const chat = memberChat(chatId, userId);
+    if (!chat) return null;
+    const me = memberOf(chatId, userId);
+    const muted = me?.muted === true;
 
-  const isGroup = chat.kind === "group";
-  const userById = new Map(db.users.map((u) => [u.id, u]));
-  const adminIds = new Set(chat.adminIds ?? []);
-  const others = otherMembers(chat, userId);
+    if (chat.kind === "group") {
+      const members = membersOf(chatId);
+      const users = usersByIds(members.map((m) => m.userId));
+      return {
+        id: chat.id,
+        kind: "group" as const,
+        title: chat.title ?? "Группа",
+        avatar: chat.avatar,
+        emoji: chat.emoji,
+        color: chat.color,
+        gradient: chat.gradient,
+        membersCount: members.length,
+        muted,
+        isAdmin: me?.admin === true,
+        members: members.map((m) => {
+          const u = users.get(m.userId);
+          return {
+            id: m.userId,
+            username: u?.username ?? null,
+            fullName: u ? fullName(u.firstName, u.lastName) || null : null,
+            avatar: u?.avatar ?? null,
+            emoji: u?.emoji ?? null,
+            color: u?.color ?? null,
+            gradient: u?.gradient ?? null,
+            admin: m.admin,
+            online: m.userId === SUPPORT_USER_ID || isOnline(u?.lastSeenAt ?? 0),
+          };
+        }),
+      };
+    }
 
-  if (isGroup) {
+    if (chat.kind === "system") {
+      return {
+        id: chat.id,
+        kind: "system" as const,
+        title: SYSTEM_TITLE,
+        avatar: null,
+        emoji: SYSTEM_EMOJI,
+        color: null,
+        gradient: SYSTEM_GRADIENT,
+        membersCount: 1,
+        muted,
+        isAdmin: false,
+        members: [],
+      };
+    }
+
+    if (chat.kind === "saved") {
+      return {
+        id: chat.id,
+        kind: "saved" as const,
+        title: SAVED_TITLE,
+        avatar: null,
+        emoji: SAVED_EMOJI,
+        color: null,
+        gradient: SAVED_GRADIENT,
+        membersCount: 1,
+        muted: false,
+        isAdmin: false,
+        members: [],
+      };
+    }
+
+    // Личный чат: вся «инфа» — это профиль собеседника.
+    const companionId = companionOf(chatId, userId);
+    const companion = companionId ? userById(companionId) : null;
     return {
       id: chat.id,
-      kind: "group",
-      title: chat.title ?? "Группа",
-      avatar: chat.avatar ?? null,
-      emoji: chat.emoji ?? null,
-      color: chat.color ?? null,
-      gradient: chat.gradient ?? null,
-      membersCount: chat.members.length,
-      muted: (chat.mutedBy ?? []).includes(userId),
-      isAdmin: adminIds.has(userId),
-      members: chat.members.map((memberId) => {
-        const u = userById.get(memberId);
-        return {
-          id: memberId,
-          username: u?.username ?? null,
-          fullName: u ? fullName(u.firstName, u.lastName) || null : null,
-          avatar: u?.avatar ?? null,
-          emoji: u?.emoji ?? null,
-          color: u?.color ?? null,
-          gradient: u?.gradient ?? null,
-          admin: adminIds.has(memberId),
-          online: memberId === SUPPORT_USER_ID || isOnline(u?.lastSeenAt ?? 0),
-        };
-      }),
-    };
-  }
-
-  if (chat.kind === "system") {
-    return {
-      id: chat.id,
-      kind: "system",
-      title: SYSTEM_TITLE,
-      avatar: null,
-      emoji: SYSTEM_EMOJI,
-      color: null,
-      gradient: SYSTEM_GRADIENT,
-      membersCount: 1,
-      muted: (chat.mutedBy ?? []).includes(userId),
+      kind: "dm" as const,
+      title: companion?.username ?? "Пользователь",
+      avatar: companion?.avatar ?? null,
+      emoji: companion?.emoji ?? null,
+      color: companion?.color ?? null,
+      gradient: companion?.gradient ?? null,
+      membersCount: 2,
+      muted,
       isAdmin: false,
-      members: [],
+      members: companion
+        ? [
+            {
+              id: companion.id,
+              username: companion.username,
+              fullName: fullName(companion.firstName, companion.lastName) || null,
+              avatar: companion.avatar,
+              emoji: companion.emoji,
+              color: companion.color,
+              gradient: companion.gradient,
+              admin: false,
+              online: companion.id === SUPPORT_USER_ID || isOnline(companion.lastSeenAt),
+            },
+          ]
+        : [],
     };
-  }
-
-  if (chat.kind === "saved") {
-    return {
-      id: chat.id,
-      kind: "saved",
-      title: SAVED_TITLE,
-      avatar: null,
-      emoji: SAVED_EMOJI,
-      color: null,
-      gradient: SAVED_GRADIENT,
-      membersCount: 1,
-      muted: false,
-      isAdmin: false,
-      members: [],
-    };
-  }
-
-  // Личный чат: вся «инфа» — это профиль собеседника.
-  const companion = userById.get(others[0] ?? "");
-  return {
-    id: chat.id,
-    kind: "dm",
-    title: companion?.username ?? "Пользователь",
-    avatar: companion?.avatar ?? null,
-    emoji: companion?.emoji ?? null,
-    color: companion?.color ?? null,
-    gradient: companion?.gradient ?? null,
-    membersCount: 2,
-    muted: (chat.mutedBy ?? []).includes(userId),
-    isAdmin: false,
-    members: companion
-      ? [
-          {
-            id: companion.id,
-            username: companion.username,
-            fullName: fullName(companion.firstName, companion.lastName) || null,
-            avatar: companion.avatar,
-            emoji: companion.emoji,
-            color: companion.color,
-            gradient: companion.gradient,
-            admin: false,
-            online: companion.id === SUPPORT_USER_ID || isOnline(companion.lastSeenAt),
-          },
-        ]
-      : [],
-  };
+  });
 }
 
-function requireGroupAdmin(db: Db, chatId: string, userId: string):
-  | { chat: Chat }
-  | { error: string } {
-  const chat = db.chats.find((c) => c.id === chatId);
+function requireGroupAdmin(chatId: string, userId: string): { chat: Chat } | { error: string } {
+  const chat = chatById(chatId);
   if (!chat || chat.kind !== "group") return { error: "Группа не найдена" };
-  if (!chat.members.includes(userId)) return { error: "Вы не участник этой группы" };
-  if (!(chat.adminIds ?? []).includes(userId)) return { error: "Только админ может это сделать" };
+  const member = memberOf(chatId, userId);
+  if (!member) return { error: "Вы не участник этой группы" };
+  if (!member.admin) return { error: "Только админ может это сделать" };
   return { chat };
 }
 
 // Обновление названия и аватарки группы.
-export const updateGroup = transaction(async function updateGroup(
+export async function updateGroup(
   chatId: string,
   userId: string,
   patch: { title?: string; avatar?: string | null; emoji?: string | null; color?: string | null; gradient?: number | null },
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const found = requireGroupAdmin(db, chatId, userId);
+  const found = requireGroupAdmin(chatId, userId);
   if ("error" in found) return { ok: false, reason: found.error };
-  const chat = found.chat;
+  const next = { ...found.chat };
 
   if (patch.title !== undefined) {
     const trimmed = patch.title.trim();
@@ -1094,174 +1182,159 @@ export const updateGroup = transaction(async function updateGroup(
     if (trimmed.length > MAX_GROUP_TITLE) {
       return { ok: false, reason: `Название — не длиннее ${MAX_GROUP_TITLE} символов` };
     }
-    chat.title = trimmed;
+    next.title = trimmed;
   }
   if (patch.avatar !== undefined) {
     if (patch.avatar !== null && !isAvatarDataUrl(patch.avatar)) {
       return { ok: false, reason: "Файл аватарки слишком большой или не картинка" };
     }
-    chat.avatar = patch.avatar;
+    next.avatar = patch.avatar;
   }
   if (patch.emoji !== undefined) {
     if (patch.emoji !== null && !isAvatarEmoji(patch.emoji)) {
       return { ok: false, reason: "Такой смайлик нельзя поставить" };
     }
-    chat.emoji = patch.emoji;
+    next.emoji = patch.emoji;
   }
   if (patch.color !== undefined) {
     if (patch.color !== null && !isAvatarColor(patch.color)) {
       return { ok: false, reason: "Неизвестный цвет" };
     }
-    chat.color = patch.color;
+    next.color = patch.color;
   }
   if (patch.gradient !== undefined) {
     if (patch.gradient !== null && !isAvatarGradientIndex(patch.gradient)) {
       return { ok: false, reason: "Неизвестный градиент" };
     }
-    chat.gradient = patch.gradient;
+    next.gradient = patch.gradient;
   }
 
-  await saveDb(db);
+  write(() => {
+    stmt("UPDATE chats SET title = ?, avatar = ?, emoji = ?, color = ?, gradient = ? WHERE id = ?").run(
+      next.title,
+      next.avatar,
+      next.emoji,
+      next.color,
+      next.gradient,
+      chatId,
+    );
+  });
   return { ok: true };
-});
+}
 
-export const addGroupMembers = transaction(async function addGroupMembers(
+export async function addGroupMembers(
   chatId: string,
   userId: string,
   usernames: string[],
 ): Promise<{ ok: true; added: string[] } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const found = requireGroupAdmin(db, chatId, userId);
+  const found = requireGroupAdmin(chatId, userId);
   if ("error" in found) return { ok: false, reason: found.error };
-  const chat = found.chat;
 
-  const byUsername = new Map(db.users.map((u) => [u.username, u]));
-  const added: string[] = [];
+  const current = new Set(memberIdsOf(chatId));
+  const toAdd: { id: string; username: string }[] = [];
   for (const raw of usernames) {
-    const normalized = raw.trim().toLowerCase().replace(/^@/, "");
+    const normalized = normalizeUsername(raw);
     if (!normalized) continue;
-    const user = byUsername.get(normalized);
+    const user = userByUsername(normalized);
     if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
-    if (!chat.members.includes(user.id)) {
-      if (chat.members.length >= MAX_GROUP_MEMBERS) {
-        return { ok: false, reason: `В группе не больше ${MAX_GROUP_MEMBERS} участников` };
-      }
-      chat.members.push(user.id);
-      added.push(normalized);
+    if (current.has(user.id)) continue;
+    if (current.size >= MAX_GROUP_MEMBERS) {
+      return { ok: false, reason: `В группе не больше ${MAX_GROUP_MEMBERS} участников` };
     }
+    current.add(user.id);
+    toAdd.push({ id: user.id, username: normalized });
   }
 
-  if (added.length > 0) await saveDb(db);
-  return { ok: true, added };
-});
+  if (toAdd.length > 0) write(() => toAdd.forEach((u) => addMember(chatId, u.id)));
+  return { ok: true, added: toAdd.map((u) => u.username) };
+}
 
-export const removeGroupMember = transaction(async function removeGroupMember(
+export async function removeGroupMember(
   chatId: string,
   userId: string,
   memberId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const found = requireGroupAdmin(db, chatId, userId);
+  const found = requireGroupAdmin(chatId, userId);
   if ("error" in found) return { ok: false, reason: found.error };
-  const chat = found.chat;
-
   if (memberId === userId) return { ok: false, reason: "Себя нельзя выгнать — выйдите из группы" };
-  if (!chat.members.includes(memberId)) return { ok: false, reason: "Участник не найден" };
+  if (!memberOf(chatId, memberId)) return { ok: false, reason: "Участник не найден" };
 
-  chat.members = chat.members.filter((id) => id !== memberId);
-  chat.adminIds = (chat.adminIds ?? []).filter((id) => id !== memberId);
-  chat.typing = (chat.typing ?? []).filter((t) => t.userId !== memberId);
-  await saveDb(db);
+  write(() => removeMember(chatId, memberId));
+  clearTyping(chatId, memberId);
   return { ok: true };
-});
+}
 
-export const setGroupAdmin = transaction(async function setGroupAdmin(
+export async function setGroupAdmin(
   chatId: string,
   userId: string,
   memberId: string,
   admin: boolean,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const found = requireGroupAdmin(db, chatId, userId);
+  const found = requireGroupAdmin(chatId, userId);
   if ("error" in found) return { ok: false, reason: found.error };
-  const chat = found.chat;
-
-  if (!chat.members.includes(memberId)) return { ok: false, reason: "Участник не найден" };
-  const adminIds = new Set(chat.adminIds ?? []);
-  if (admin) {
-    adminIds.add(memberId);
-  } else {
+  if (!memberOf(chatId, memberId)) return { ok: false, reason: "Участник не найден" };
+  if (!admin && memberId === userId) {
     // Единственного админа разжаловать нельзя — группой кто-то должен управлять.
-    if (memberId === userId && adminIds.size === 1) {
+    const admins = (stmt("SELECT COUNT(*) AS n FROM chat_members WHERE chat_id = ? AND admin = 1").get(chatId) as { n: number }).n;
+    if (admins === 1) {
       return { ok: false, reason: "Нужен хотя бы один админ — сначала назначьте другого" };
     }
-    adminIds.delete(memberId);
   }
-  chat.adminIds = [...adminIds];
-  await saveDb(db);
+  write(() => {
+    stmt("UPDATE chat_members SET admin = ? WHERE chat_id = ? AND user_id = ?").run(admin ? 1 : 0, chatId, memberId);
+  });
   return { ok: true };
-});
+}
 
-export const leaveGroup = transaction(async function leaveGroup(
-  chatId: string,
-  userId: string,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || chat.kind !== "group" || !chat.members.includes(userId)) {
+export async function leaveGroup(chatId: string, userId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const chat = chatById(chatId);
+  if (!chat || chat.kind !== "group" || !memberOf(chatId, userId)) {
     return { ok: false, reason: "Группа не найдена" };
   }
-
-  chat.members = chat.members.filter((id) => id !== userId);
-  chat.adminIds = (chat.adminIds ?? []).filter((id) => id !== userId);
-  chat.typing = (chat.typing ?? []).filter((t) => t.userId !== userId);
-
-  // Последний админ вышел — передаём права первому оставшемуся.
-  if (chat.members.length > 0 && (chat.adminIds ?? []).length === 0) {
-    chat.adminIds = [chat.members[0]];
-  }
-  // Совсем опустела — группа больше не нужна.
-  if (chat.members.length === 0) {
-    db.chats = db.chats.filter((c) => c.id !== chatId);
-    db.messages = db.messages.filter((m) => m.chatId !== chatId);
-  }
-  await saveDb(db);
+  write(() => {
+    removeMember(chatId, userId);
+    const left = memberIdsOf(chatId);
+    // Совсем опустела — группа больше не нужна.
+    if (left.length === 0) {
+      deleteChat(chatId);
+      return;
+    }
+    // Последний админ вышел — передаём права самому давнему участнику.
+    if (!left.some((id) => isAdmin(chatId, id))) {
+      stmt("UPDATE chat_members SET admin = 1 WHERE chat_id = ? AND user_id = ?").run(chatId, left[0]);
+    }
+  });
+  clearTyping(chatId, userId);
   return { ok: true };
-});
+}
 
 // ---------- Мьют, typing, пересылка ----------
 
-export const setChatMuted = transaction(async function setChatMuted(
+export async function setChatMuted(
   chatId: string,
   userId: string,
   muted: boolean,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) {
-    return { ok: false, reason: "Чат не найден" };
-  }
-  const set = new Set(chat.mutedBy ?? []);
-  if (muted) set.add(userId);
-  else set.delete(userId);
-  chat.mutedBy = [...set];
-  await saveDb(db);
+  const changed = write(
+    () => stmt("UPDATE chat_members SET muted = ? WHERE chat_id = ? AND user_id = ?").run(muted ? 1 : 0, chatId, userId).changes,
+  );
+  // Ноль изменённых строк при том же значении — тоже успех, если участник есть.
+  if (changed === 0 && !memberOf(chatId, userId)) return { ok: false, reason: "Чат не найден" };
   return { ok: true };
-});
+}
 
 const TYPING_TTL_MS = 5000;
 
 // Отметка «печатаю»: метка живёт TYPING_TTL, клиент продлевает её, пока идёт ввод.
-// Метка пишется мимо базы (markTyping), JSON не переписывается.
+// Метка — в памяти процесса, база не пишется.
 export async function setTyping(chatId: string, userId: string): Promise<void> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || !chat.members.includes(userId)) return;
-  await markTyping(chatId, userId, Date.now() + TYPING_TTL_MS);
+  if (!memberOf(chatId, userId)) return;
+  markTyping(chatId, userId, Date.now() + TYPING_TTL_MS);
 }
 
-// Пересылка сообщения в другой чат: копия текста/вложения с пометкой автора.
-export const forwardMessage = transaction(async function forwardMessage(
+// Пересылка сообщения в другой чат: копия текста и вложения (тот же файл)
+// с пометкой автора.
+export async function forwardMessage(
   userId: string,
   sourceChatId: string,
   messageId: string,
@@ -1270,54 +1343,36 @@ export const forwardMessage = transaction(async function forwardMessage(
   | { ok: true; recipients: { id: string; username: string | null; muted: boolean }[] }
   | { ok: false; reason: string }
 > {
-  const db = await loadDb();
-  const source = db.chats.find((c) => c.id === sourceChatId);
-  const target = db.chats.find((c) => c.id === targetChatId);
-  if (!source || !source.members.includes(userId)) {
-    return { ok: false, reason: "Чат с сообщением не найден" };
-  }
-  if (!target || !target.members.includes(userId)) {
-    return { ok: false, reason: "Чат для пересылки не найден" };
-  }
-  if (target.kind === "system") {
-    return { ok: false, reason: "В системные уведомления писать нельзя" };
-  }
-  // Как и обычная отправка: пересылкой в личку блокировку не обойти.
-  if (target.kind === "dm") {
-    const other = target.members.find((id) => id !== userId);
-    const blocked = other ? blockReason(db, userId, other) : null;
-    if (blocked) return { ok: false, reason: blocked };
-  }
+  return write(() => {
+    if (!memberChat(sourceChatId, userId)) {
+      return { ok: false as const, reason: "Чат с сообщением не найден" };
+    }
+    const target = memberChat(targetChatId, userId);
+    if (!target) return { ok: false as const, reason: "Чат для пересылки не найден" };
+    if (target.kind === "system") {
+      return { ok: false as const, reason: "В системные уведомления писать нельзя" };
+    }
+    // Как и обычная отправка: пересылкой в личку блокировку не обойти.
+    if (target.kind === "dm") {
+      const other = companionOf(targetChatId, userId);
+      const blocked = other ? blockReason(userId, other) : null;
+      if (blocked) return { ok: false as const, reason: blocked };
+    }
 
-  const message = db.messages.find((m) => m.id === messageId && m.chatId === sourceChatId);
-  if (!message) return { ok: false, reason: "Сообщение не найдено" };
+    const message = messageIn(sourceChatId, messageId);
+    if (!message) return { ok: false as const, reason: "Сообщение не найдено" };
+    const originalAuthor =
+      message.forwardedFrom ?? (message.senderId === SYSTEM_SENDER_ID ? null : (userById(message.senderId)?.username ?? null));
 
-  const usernameById = new Map(db.users.map((u) => [u.id, u.username]));
-  const originalAuthor =
-    message.forwardedFrom ?? usernameById.get(message.senderId) ?? null;
-
-  db.messages.push({
-    id: randomBytes(10).toString("hex"),
-    chatId: targetChatId,
-    senderId: userId,
-    text: message.text,
-    timestamp: Date.now(),
-    readBy: [],
-    reactions: [],
-    attachment: message.attachment ?? null,
-    forwardedFrom: originalAuthor,
+    insertMessage({
+      chatId: targetChatId,
+      senderId: userId,
+      text: message.text,
+      attachment: message.attachment,
+      forwardedFrom: originalAuthor,
+    });
+    return { ok: true as const, recipients: recipientsOf(targetChatId, userId) };
   });
-  await saveDb(db);
-  return {
-    ok: true,
-    recipients: target.members
-      .filter((memberId) => memberId !== userId)
-      .map((memberId) => ({
-        id: memberId,
-        username: db.users.find((u) => u.id === memberId)?.username ?? null,
-        muted: (target.mutedBy ?? []).includes(memberId),
-      })),
-  };
-});
+}
 
 export type { Chat, Message, User };

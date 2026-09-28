@@ -13,7 +13,7 @@ description: Эксплуатация рабочего сервера Kilin (13-
 | Что | Где |
 |---|---|
 | Код, сборка | `/opt/kilin` (пользователь `kilin`) |
-| База | `/opt/kilin/.data/db.json` (один JSON, медиа внутри) |
+| База | `/opt/kilin/.data/kilin.db` (SQLite, файлы вложений — внутри, в таблице `media`; журнал `kilin.db-wal`) |
 | Секреты | `/opt/kilin/.env` (права 600) |
 | Копии базы | `/var/backups/kilin`, каждый день в 03:30, 14 последних |
 | Службы | `kilin-api` (Next.js, 127.0.0.1:3000), `kilin-bot`, `caddy` (HTTPS), `coturn` (TURN) |
@@ -52,7 +52,8 @@ journalctl -u kilin-api -n 100 --no-pager
 | Звонок не соединяется через мобильную сеть | `systemctl status coturn`; UDP 3478 и 49160–49999 открыты; `TURN_*` в `.env` совпадают с `/etc/turnserver.conf` |
 | Бот молчит | `journalctl -u kilin-bot -n 50`; `BOT_TOKEN`, `BOT_ADMIN_ID`, `BOT_SECRET` в `.env` |
 | Отложенные не уходят | фоновая доставка — `src/instrumentation.ts` раз в 15 с; смотреть ошибки в логе API |
-| Диск заполнен | `du -sh /opt/kilin/.data /var/backups/kilin`; база растёт с медиа |
+| Диск заполнен | `du -sh /opt/kilin/.data /var/backups/kilin`; база растёт с медиа; старые `db.json.migrated-*` после проверки переноса можно убрать |
+| После обновления «База новее кода» в логе | откатили код на версию до новой миграции схемы — вернуть свежий `main` |
 
 ## База
 
@@ -60,14 +61,22 @@ journalctl -u kilin-api -n 100 --no-pager
 
 ```bash
 systemctl stop kilin-api
-gunzip -c /var/backups/kilin/db-ДАТА.json.gz > /opt/kilin/.data/db.json
-chown kilin:kilin /opt/kilin/.data/db.json
+rm -f /opt/kilin/.data/kilin.db-wal /opt/kilin/.data/kilin.db-shm
+gunzip -c /var/backups/kilin/kilin-ДАТА.db.gz > /opt/kilin/.data/kilin.db
+chown kilin:kilin /opt/kilin/.data/kilin.db
 systemctl start kilin-api
 ```
 
-Перед любыми ручными правками `db.json` — остановить `kilin-api` и сделать
-копию: служба переписывает файл целиком при каждом изменении, и правка
-«на ходу» может потеряться или испортить JSON.
+Копия снимается средствами SQLite (`deploy/db-backup.mjs`) без остановки
+службы; `cp kilin.db` на ходу — нельзя (журнал WAL, копия может быть битой).
+Посмотреть данные — на копии: `sqlite3 /tmp/копия.db` (пакет `sqlite3`).
+Ручные правки рабочей базы — только при остановленной `kilin-api` и после
+`kilin-backup`.
+
+Переход со старой `db.json` — сам при первом запуске новой версии: перенос
+одной транзакцией, файл остаётся копией `db.json.migrated-<время>`; итог —
+`journalctl -u kilin-api | grep "\[db\]"`. Старые копии `db-*.json.gz` в
+`/var/backups/kilin` — это база до переноса.
 
 ## Ключи и настройки
 

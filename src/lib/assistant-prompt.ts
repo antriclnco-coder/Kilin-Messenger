@@ -1,4 +1,4 @@
-import type { Db, Message } from "./db";
+import type { Message } from "./db";
 import type { LlmMessage, LlmPart } from "./assistant-llm";
 import { SUPPORT_USER_ID } from "./support";
 
@@ -96,7 +96,13 @@ export function buildSystemPrompt(input: { firstName: string; username: string |
 - В опасных и незаконных просьбах коротко откажи и, если уместно, предложи безопасную альтернативу.`;
 }
 
-type ContextSource = Pick<Db, "messages">;
+// Откуда брать переписку: последние сообщения чата по порядку, оригиналы
+// ответов (их может не быть среди последних) и байты фото по id файла.
+export type ContextSource = {
+  messages: Message[];
+  replies: Map<string, Message>;
+  image: (mediaId: string) => { mime: string; data: Buffer } | null;
+};
 
 function attachmentNote(m: Message): string | null {
   const a = m.attachment;
@@ -110,19 +116,19 @@ function attachmentNote(m: Message): string | null {
     : "[голосовое сообщение — расшифровать не удалось]";
 }
 
-function imageOf(m: Message): { mediaType: string; base64: string } | null {
+function imageOf(context: ContextSource, m: Message): { mediaType: string; base64: string } | null {
   const a = m.attachment;
   if (!a || a.kind !== "image") return null;
-  const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(a.dataUrl);
-  if (!match) return null;
-  return { mediaType: match[1].toLowerCase(), base64: match[2] };
+  const file = context.image(a.mediaId);
+  if (!file || !file.mime.startsWith("image/")) return null;
+  return { mediaType: file.mime, base64: file.data.toString("base64") };
 }
 
 // Сообщения чата → диалог для модели. Идём с конца, пока не упрёмся в лимиты;
 // соседние реплики одной стороны склеиваются (так требуют некоторые API).
-export function buildContext(db: ContextSource, chatId: string, userId: string): LlmMessage[] {
-  const all = db.messages.filter((m) => m.chatId === chatId).sort((a, b) => a.timestamp - b.timestamp);
-  const byId = new Map(all.map((m) => [m.id, m]));
+export function buildContext(context: ContextSource, userId: string): LlmMessage[] {
+  const all = context.messages;
+  const byId = new Map([...context.replies, ...all.map((m) => [m.id, m] as const)]);
 
   const picked: LlmMessage[] = [];
   let chars = 0;
@@ -143,7 +149,7 @@ export function buildContext(db: ContextSource, chatId: string, userId: string):
         notes.push(`[в ответ на ${who}: «${quoted}»]`);
       }
       const note = attachmentNote(m);
-      const image = imageOf(m);
+      const image = images < MAX_CONTEXT_IMAGES ? imageOf(context, m) : null;
       if (image && images < MAX_CONTEXT_IMAGES) {
         images += 1;
         parts.push({ type: "image", image });

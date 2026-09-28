@@ -6,7 +6,7 @@ Ubuntu 26.04). Веб-версии больше нет — только API дл
 | Что | Где |
 |---|---|
 | Код | `/opt/kilin` (владелец — пользователь `kilin`) |
-| База | `/opt/kilin/.data/db.json` |
+| База | `/opt/kilin/.data/kilin.db` (SQLite; старая `db.json` переносится в неё сама при первом запуске и остаётся рядом копией `db.json.migrated-<время>`) |
 | Настройки и секреты | `/opt/kilin/.env` (права 600) |
 | Копии базы | `/var/backups/kilin`, каждый день в 03:30, 14 последних |
 | Службы | `kilin-api` (Next.js, 127.0.0.1:3000), `kilin-bot`, `caddy` (HTTPS), `coturn` (TURN для звонков) |
@@ -52,7 +52,7 @@ curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.
 
 Поменять ключи позже: снова выполнить команду выше с нужными `export`
 или поправить `/opt/kilin/.env` и `systemctl restart kilin-api kilin-bot`.
-`UPSTASH_*` и `VAPID_*` в `.env` не кладите: база теперь в файле, Web Push нет.
+`UPSTASH_*` и `VAPID_*` в `.env` не кладите: база теперь локальная (SQLite), Web Push нет.
 
 ## ИИ-ассистент Kilin
 
@@ -117,13 +117,30 @@ systemctl status kilin-api kilin-bot caddy coturn
 kilin-backup                          # копия базы прямо сейчас
 ```
 
-Восстановить базу из копии:
+Восстановить базу из копии (`kilin-ДАТА.db.gz`):
 ```bash
 systemctl stop kilin-api
-gunzip -c /var/backups/kilin/db-ДАТА.json.gz > /opt/kilin/.data/db.json
-chown kilin:kilin /opt/kilin/.data/db.json
+rm -f /opt/kilin/.data/kilin.db-wal /opt/kilin/.data/kilin.db-shm
+gunzip -c /var/backups/kilin/kilin-ДАТА.db.gz > /opt/kilin/.data/kilin.db
+chown kilin:kilin /opt/kilin/.data/kilin.db
 systemctl start kilin-api
 ```
+
+Копии снимаются средствами SQLite (`deploy/db-backup.mjs`), служба при
+этом работает. Посмотреть базу руками — только копию, не рабочий файл:
+`sqlite3 kilin-ДАТА.db` (пакет `sqlite3`).
+
+### Переход с db.json на SQLite
+
+Происходит сам при первом `update.sh` после этого изменения: перед
+обновлением `kilin-backup` сохраняет `db.json` в копии, служба при запуске
+видит пустую `kilin.db` и рядом `db.json` — переносит всё (пользователи,
+сессии — приложение останется в аккаунте, чаты, сообщения, файлы, отметки
+прочтения, папки) одной транзакцией и переименовывает файл в
+`db.json.migrated-<время>`. В журнале: `journalctl -u kilin-api | grep "\[db\]"`.
+Если перенос упал, `db.json` остаётся на месте, и следующий запуск
+попробует снова. Откат на старую версию: `git checkout` прежнего коммита,
+`mv .data/db.json.migrated-* .data/db.json`, `rm .data/kilin.db*`.
 
 ## Безопасность
 

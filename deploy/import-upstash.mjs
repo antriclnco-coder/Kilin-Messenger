@@ -4,7 +4,8 @@
 
   Вся база Kilin лежит в Redis одним JSON под ключом kilin:db. Скрипт
   забирает его и пишет в .data/db.json; старый файл, если был, сохраняется
-  рядом как db.json.before-import-<время>. Пользователи, пароли, сессии
+  рядом как db.json.before-import-<время>. При запуске служба переносит
+  db.json в SQLite (.data/kilin.db) — если та ещё пуста. Пользователи, пароли, сессии
   (iOS-приложение останется в аккаунте), чаты, сообщения и токены APNs
   переезжают как есть.
 
@@ -17,7 +18,7 @@
       sudo -u kilin -E node deploy/import-upstash.mjs
     systemctl start kilin-api
 
-  Эти переменные НЕ надо класть в .env: с ними сервер снова пойдёт в Redis.
+  Эти переменные в .env не нужны: сервер работает только с локальной SQLite.
 */
 
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";

@@ -1,6 +1,7 @@
-import { loadDb, saveDb, transaction, type Db, type User } from "./db";
+import { stmt, write, type User } from "./db";
 import { isOnline } from "./chat-store";
 import { fullName, normalizePhone } from "./phone";
+import { normalizeUsername, userByPhone, userByUsername, usersByIds } from "./rows";
 import { SUPPORT_USER_ID } from "./support";
 
 /*
@@ -27,14 +28,14 @@ export type ContactView = {
 
 const MAX_CONTACTS = 1000;
 
-export function isContact(db: Db, userId: string, contactId: string): boolean {
-  return (db.contacts ?? []).some((c) => c.userId === userId && c.contactId === contactId);
+export function isContact(userId: string, contactId: string): boolean {
+  return stmt("SELECT 1 FROM contacts WHERE user_id = ? AND contact_id = ?").get(userId, contactId) !== undefined;
 }
 
 // Номер владельца виден ему самому и тем, кого он добавил в контакты.
-export function phoneVisibleTo(db: Db, owner: User, viewerId: string): string | null {
+export function phoneVisibleTo(owner: User, viewerId: string): string | null {
   if (!owner.phone) return null;
-  if (owner.id === viewerId || isContact(db, owner.id, viewerId)) return owner.phone;
+  if (owner.id === viewerId || isContact(owner.id, viewerId)) return owner.phone;
   return null;
 }
 
@@ -42,13 +43,13 @@ export function displayFullName(user: Pick<User, "firstName" | "lastName">): str
   return fullName(user.firstName, user.lastName) || null;
 }
 
-function contactView(db: Db, viewerId: string, user: User & { username: string }): ContactView {
+function contactView(viewerId: string, user: User & { username: string }): ContactView {
   return {
     username: user.username,
     firstName: user.firstName,
     lastName: user.lastName,
     fullName: displayFullName(user),
-    phone: phoneVisibleTo(db, user, viewerId),
+    phone: phoneVisibleTo(user, viewerId),
     avatar: user.avatar,
     emoji: user.emoji,
     color: user.color,
@@ -64,63 +65,61 @@ function sortKey(view: ContactView): string {
 }
 
 export async function listContacts(userId: string): Promise<ContactView[]> {
-  const db = await loadDb();
-  const userById = new Map(db.users.map((u) => [u.id, u]));
-  return (db.contacts ?? [])
-    .filter((c) => c.userId === userId)
-    .map((c) => userById.get(c.contactId))
+  const ids = (stmt("SELECT contact_id FROM contacts WHERE user_id = ?").all(userId) as { contact_id: string }[]).map(
+    (r) => r.contact_id,
+  );
+  const users = usersByIds(ids);
+  return ids
+    .map((id) => users.get(id))
     .filter((u): u is User & { username: string } => !!u && typeof u.username === "string")
-    .map((u) => contactView(db, userId, u))
+    .map((u) => contactView(userId, u))
     .sort((a, b) => sortKey(a).localeCompare(sortKey(b), "ru"));
 }
 
 // Добавить по логину или номеру. По номеру находятся только те, кто сам
 // указал его в профиле.
-export const addContact = transaction(async function addContact(
+export async function addContact(
   userId: string,
   target: { username?: string; phone?: string },
 ): Promise<{ ok: true; contact: ContactView } | { ok: false; reason: string; status: number }> {
-  const db = await loadDb();
-  let user: User | undefined;
+  let user: User | null;
   if (target.phone !== undefined) {
     const phone = normalizePhone(target.phone);
     if (!phone) {
       return { ok: false, reason: "Номер не подходит: нужен российский, украинский или белорусский", status: 400 };
     }
-    user = db.users.find((u) => u.phone === phone);
+    user = userByPhone(phone);
     if (!user) return { ok: false, reason: "С этим номером в Kilin никого нет", status: 404 };
   } else {
-    const username = (target.username ?? "").trim().toLowerCase().replace(/^@/, "");
-    user = db.users.find((u) => u.username === username);
+    user = userByUsername(normalizeUsername(target.username ?? ""));
     if (!user) return { ok: false, reason: "Пользователь не найден", status: 404 };
   }
   if (!user.username) return { ok: false, reason: "Пользователь не найден", status: 404 };
   if (user.id === userId) return { ok: false, reason: "Себя в контакты не добавить", status: 400 };
 
-  const contacts = (db.contacts ??= []);
-  if (!isContact(db, userId, user.id)) {
-    if (contacts.filter((c) => c.userId === userId).length >= MAX_CONTACTS) {
-      return { ok: false, reason: `Контактов может быть не больше ${MAX_CONTACTS}`, status: 400 };
-    }
-    contacts.push({ userId, contactId: user.id, createdAt: Date.now() });
-    await saveDb(db);
-  }
-  return { ok: true, contact: contactView(db, userId, user as User & { username: string }) };
-});
+  const found = user;
+  const added = write(() => {
+    if (isContact(userId, found.id)) return true;
+    const count = (stmt("SELECT COUNT(*) AS n FROM contacts WHERE user_id = ?").get(userId) as { n: number }).n;
+    if (count >= MAX_CONTACTS) return false;
+    stmt("INSERT INTO contacts (user_id, contact_id, created_at) VALUES (?, ?, ?)").run(userId, found.id, Date.now());
+    return true;
+  });
+  if (!added) return { ok: false, reason: `Контактов может быть не больше ${MAX_CONTACTS}`, status: 400 };
+  return { ok: true, contact: contactView(userId, found as User & { username: string }) };
+}
 
-export const removeContact = transaction(async function removeContact(
+export async function removeContact(
   userId: string,
   username: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const db = await loadDb();
-  const normalized = username.trim().toLowerCase().replace(/^@/, "");
-  const user = db.users.find((u) => u.username === normalized);
+  const user = userByUsername(normalizeUsername(username));
   if (!user) return { ok: false, reason: "Пользователь не найден" };
-  const before = (db.contacts ?? []).length;
-  db.contacts = (db.contacts ?? []).filter((c) => !(c.userId === userId && c.contactId === user.id));
-  if (db.contacts.length !== before) await saveDb(db);
+  write(() => {
+    stmt("DELETE FROM contacts WHERE user_id = ? AND contact_id = ?").run(userId, user.id);
+  });
   return { ok: true };
-});
+}
 
 export type PublicProfile = {
   username: string;
@@ -145,8 +144,7 @@ export async function publicProfile(
   username: string,
 ): Promise<{ own: boolean; profile: PublicProfile } | null> {
   const normalized = username.trim().toLowerCase();
-  const db = await loadDb();
-  const user = db.users.find((u) => u.username === normalized);
+  const user = userByUsername(normalized);
   if (!user) return null;
   return {
     own: user.id === viewerId,
@@ -155,7 +153,7 @@ export async function publicProfile(
       firstName: user.firstName,
       lastName: user.lastName,
       fullName: displayFullName(user),
-      phone: phoneVisibleTo(db, user, viewerId),
+      phone: phoneVisibleTo(user, viewerId),
       bio: user.bio,
       avatar: user.avatar,
       emoji: user.emoji,
@@ -164,7 +162,7 @@ export async function publicProfile(
       memberSince: user.createdAt,
       online: user.id === SUPPORT_USER_ID || isOnline(user.lastSeenAt),
       lastSeenAt: user.lastSeenAt || null,
-      isContact: isContact(db, viewerId, user.id),
+      isContact: isContact(viewerId, user.id),
     },
   };
 }

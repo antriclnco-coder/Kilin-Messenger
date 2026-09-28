@@ -1,13 +1,19 @@
 /*
-  Фоновая доставка отложенных сообщений на своём сервере (служба kilin-api).
-  На Vercel постоянного процесса нет — там отложенные уходят при первом
-  обращении любого клиента к списку чатов или ленте (см. takeDueScheduled).
+  Старт службы kilin-api: база открывается сразу (и, если на сервере ещё
+  старая .data/db.json, переносится в SQLite — ошибка видна в журнале
+  при запуске, а не на первом запросе), затем фоновая доставка отложенных.
 */
 
 const INTERVAL_MS = 15_000;
 
 export async function register() {
-  if (process.env.NEXT_RUNTIME !== "nodejs" || process.env.VERCEL) return;
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  const { sql } = await import("./lib/db");
+  try {
+    sql();
+  } catch (error) {
+    console.error("[db] не удалось открыть базу", error);
+  }
   const { deliverDueScheduled } = await import("./lib/chat-extras");
   const timer = setInterval(() => {
     void deliverDueScheduled().catch(() => undefined);

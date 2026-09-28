@@ -1,6 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { loadDb, markTyping, onLocalChange, saveDb, transaction, type Message } from "./db";
+import { markTyping, onLocalChange, stmt, write } from "./db";
+import {
+  chatById,
+  deleteMessages,
+  insertMessage,
+  mapMessage,
+  markChatRead,
+  mediaById,
+  memberOf,
+  messagesByIds,
+  userById,
+  type MessageRow,
+} from "./rows";
 import { LlmError, llmConfig, streamCompletion } from "./assistant-llm";
 import { buildContext, buildSystemPrompt, plainPreview, validTimeZone } from "./assistant-prompt";
 import { pushToUser } from "./push";
@@ -147,7 +159,7 @@ function cancel(live: Live, reason: "stop" | "superseded" | "cleared"): void {
 }
 
 function startTyping(live: Live): void {
-  const mark = () => void markTyping(live.chatId, SUPPORT_USER_ID, Date.now() + TYPING_REFRESH_MS + 2000).catch(() => undefined);
+  const mark = () => markTyping(live.chatId, SUPPORT_USER_ID, Date.now() + TYPING_REFRESH_MS + 2000);
   mark();
   live.typing = setInterval(mark, TYPING_REFRESH_MS);
 }
@@ -158,7 +170,7 @@ function finish(live: Live): void {
   live.typing = null;
   if (registry.live.get(live.chatId) !== live) return;
   registry.live.delete(live.chatId);
-  void markTyping(live.chatId, SUPPORT_USER_ID, Date.now()).catch(() => undefined);
+  markTyping(live.chatId, SUPPORT_USER_ID, Date.now());
 }
 
 function fail(live: Live, message: string): void {
@@ -199,16 +211,17 @@ async function run(live: Live): Promise<void> {
       return;
     }
 
-    await markReadByAssistant(chatId, userId);
+    markReadByAssistant(chatId);
     await waitForTranscripts(chatId, userId, controller.signal);
     if (controller.signal.aborted) return;
 
-    const db = await loadDb();
-    const user = db.users.find((u) => u.id === userId);
+    const user = userById(userId);
     // Модель, выбранная в скрытом меню приложения.
-    const chosen = (db.userPrefs ?? []).find((p) => p.userId === userId)?.assistantModel;
+    const chosen = (stmt("SELECT assistant_model FROM user_prefs WHERE user_id = ?").get(userId) as
+      | { assistant_model: string | null }
+      | undefined)?.assistant_model;
     if (chosen) config.model = chosen;
-    const messages = buildContext(db, chatId, userId);
+    const messages = buildContext(contextSource(chatId), userId);
     if (!user || messages.length === 0 || messages[messages.length - 1].role !== "user") return;
     const system = buildSystemPrompt({
       firstName: user.firstName,
@@ -299,32 +312,39 @@ function minutes(seconds: number): string {
   return `${Math.ceil(total / 60)} ч.`;
 }
 
+// Последние сообщения чата для контекста (с запасом: в лимит идут только
+// реплики пользователя и Kilin) и оригиналы ответов на них.
+const CONTEXT_WINDOW = 200;
+
+function contextSource(chatId: string) {
+  const messages = (
+    stmt("SELECT * FROM messages WHERE chat_id = ? ORDER BY seq DESC LIMIT ?").all(chatId, CONTEXT_WINDOW) as MessageRow[]
+  )
+    .reverse()
+    .map(mapMessage);
+  const replies = messagesByIds(messages.map((m) => m.replyTo).filter((id): id is string => id !== null));
+  return { messages, replies, image: mediaById };
+}
+
 // Kilin «прочитал» — у сообщений пользователя появляются две галочки.
-const markReadByAssistant = transaction(async function markReadByAssistant(chatId: string, userId: string) {
-  const db = await loadDb();
-  let changed = false;
-  for (const m of db.messages) {
-    if (m.chatId === chatId && m.senderId === userId && !m.readBy.includes(SUPPORT_USER_ID)) {
-      m.readBy.push(SUPPORT_USER_ID);
-      changed = true;
-    }
-  }
-  if (changed) await saveDb(db);
-});
+function markReadByAssistant(chatId: string): void {
+  write(() => markChatRead(chatId, SUPPORT_USER_ID));
+}
 
 // Голосовое без расшифровки: iPhone расшифровывает его сразу после отправки,
 // ждём немного — иначе Kilin ответил бы, не зная, что сказано.
 async function waitForTranscripts(chatId: string, userId: string, signal: AbortSignal): Promise<void> {
   const deadline = Date.now() + TRANSCRIPT_WAIT_MS;
   for (;;) {
-    const db = await loadDb();
-    const chat = db.messages.filter((m) => m.chatId === chatId).sort((a, b) => a.timestamp - b.timestamp);
-    let lastAssistant = -1;
-    chat.forEach((m, index) => {
-      if (m.senderId === SUPPORT_USER_ID) lastAssistant = index;
-    });
-    const waiting = chat
-      .slice(lastAssistant + 1)
+    // Сообщения после последнего ответа Kilin.
+    const since = stmt(`
+      SELECT * FROM messages WHERE chat_id = @chat AND seq > COALESCE(
+        (SELECT MAX(seq) FROM messages WHERE chat_id = @chat AND sender_id = @kilin), 0)`).all({
+      chat: chatId,
+      kilin: SUPPORT_USER_ID,
+    }) as MessageRow[];
+    const waiting = since
+      .map(mapMessage)
       .some(
         (m) =>
           m.senderId === userId &&
@@ -347,30 +367,20 @@ async function waitForTranscripts(chatId: string, userId: string, signal: AbortS
   }
 }
 
-const saveReply = transaction(async function saveReply(chatId: string, text: string): Promise<string | null> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat) return null;
-  const message: Message = {
-    id: randomBytes(10).toString("hex"),
-    chatId,
-    senderId: SUPPORT_USER_ID,
-    text: text.length > MAX_REPLY_CHARS ? text.slice(0, MAX_REPLY_CHARS) + "…" : text,
-    timestamp: Date.now(),
-    readBy: [],
-    reactions: [],
-    attachment: null,
-    forwardedFrom: null,
-  };
-  db.messages.push(message);
-  await saveDb(db);
-  return message.id;
-});
+async function saveReply(chatId: string, text: string): Promise<string | null> {
+  return write(() => {
+    if (!chatById(chatId)) return null;
+    return insertMessage({
+      chatId,
+      senderId: SUPPORT_USER_ID,
+      text: text.length > MAX_REPLY_CHARS ? text.slice(0, MAX_REPLY_CHARS) + "…" : text,
+    }).id;
+  });
+}
 
 async function notify(chatId: string, userId: string, messageId: string, text: string): Promise<void> {
-  const db = await loadDb();
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (!chat || (chat.mutedBy ?? []).includes(userId)) return;
+  const member = memberOf(chatId, userId);
+  if (!member || member.muted) return;
   await pushToUser(userId, {
     title: SUPPORT_DISPLAY_NAME,
     body: plainPreview(text) || "Новое сообщение",
@@ -384,39 +394,49 @@ async function notify(chatId: string, userId: string, messageId: string, text: s
 /* ----- Действия из приложения ----- */
 
 // «Ответить заново»: последний ответ Kilin убирается, генерация — с начала.
-export const regenerateAssistant = transaction(async function regenerateAssistant(
+export async function regenerateAssistant(
   chatId: string,
   userId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const live = registry.live.get(chatId);
   if (live) cancel(live, "superseded");
-  const db = await loadDb();
-  const chat = db.messages.filter((m) => m.chatId === chatId).sort((a, b) => a.timestamp - b.timestamp);
-  if (!chat.some((m) => m.senderId === userId)) return { ok: false, reason: "Сначала напишите Kilin вопрос" };
-  const removed = new Set<string>();
-  for (let i = chat.length - 1; i >= 0 && chat[i].senderId === SUPPORT_USER_ID; i--) removed.add(chat[i].id);
-  if (removed.size > 0) {
-    db.messages = db.messages.filter((m) => !removed.has(m.id));
-    const target = db.chats.find((c) => c.id === chatId);
-    if (target) target.pinnedMessageIds = (target.pinnedMessageIds ?? []).filter((id) => !removed.has(id));
-    await saveDb(db);
-  }
+  const asked = stmt("SELECT 1 FROM messages WHERE chat_id = ? AND sender_id = ? LIMIT 1").get(chatId, userId);
+  if (!asked) return { ok: false, reason: "Сначала напишите Kilin вопрос" };
+  write(() => {
+    // Хвост ответов Kilin после последней реплики человека.
+    const tail = (
+      stmt(`
+        SELECT id FROM messages WHERE chat_id = @chat AND sender_id = @kilin AND seq > COALESCE(
+          (SELECT MAX(seq) FROM messages WHERE chat_id = @chat AND sender_id <> @kilin), 0)`).all({
+        chat: chatId,
+        kilin: SUPPORT_USER_ID,
+      }) as {
+        id: string;
+      }[]
+    ).map((r) => r.id);
+    deleteMessages(chatId, tail);
+  });
   scheduleAssistantReply(chatId, userId, 0);
   return { ok: true };
-});
+}
 
 // «Очистить переписку»: Kilin забывает разговор.
-export const clearAssistantChat = transaction(async function clearAssistantChat(chatId: string): Promise<void> {
+export async function clearAssistantChat(chatId: string): Promise<void> {
   const live = registry.live.get(chatId);
   if (live) cancel(live, "cleared");
   registry.errors.delete(chatId);
-  const db = await loadDb();
-  const removed = new Set(db.messages.filter((m) => m.chatId === chatId).map((m) => m.id));
-  db.messages = db.messages.filter((m) => m.chatId !== chatId);
-  for (const m of db.messages) if (m.replyTo && removed.has(m.replyTo)) m.replyTo = undefined;
-  const chat = db.chats.find((c) => c.id === chatId);
-  if (chat) chat.pinnedMessageIds = [];
-  db.scheduled = (db.scheduled ?? []).filter((m) => m.chatId !== chatId);
-  await saveDb(db);
+  write(() => {
+    const ids = (stmt("SELECT id FROM messages WHERE chat_id = ?").all(chatId) as { id: string }[]).map((r) => r.id);
+    deleteMessages(chatId, ids);
+    const media = (
+      stmt("SELECT media_id FROM scheduled WHERE chat_id = ? AND media_id IS NOT NULL").all(chatId) as { media_id: string }[]
+    ).map((r) => r.media_id);
+    stmt("DELETE FROM scheduled WHERE chat_id = ?").run(chatId);
+    stmt("UPDATE chats SET pinned_message_ids = '[]' WHERE id = ?").run(chatId);
+    stmt(`
+      DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM messages WHERE media_id = media.id)
+        AND NOT EXISTS (SELECT 1 FROM scheduled WHERE media_id = media.id)`).run(JSON.stringify(media));
+  });
   emit(chatId, { type: "idle" });
-});
+}
