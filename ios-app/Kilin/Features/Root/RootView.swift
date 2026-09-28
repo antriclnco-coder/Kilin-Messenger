@@ -305,6 +305,8 @@ private struct ChatsStackView: View {
             ChatListView()
                 .navigationDestination(for: ChatRoute.self) { ChatRouteView(route: $0) }
         }
+        // Чат где-то в стеке — таб-бар не нужен: он наезжал на панель ввода.
+        .hidesTabBar(app.chatPath.contains(where: \.isChat))
     }
 }
 
@@ -335,7 +337,6 @@ private struct ChatsSplitView: View {
                 }
                 .navigationDestination(for: ChatRoute.self) { ChatRouteView(route: $0) }
             }
-            .environment(\.isChatSplitDetail, true)
         }
         .navigationSplitViewStyle(.balanced)
     }
@@ -366,8 +367,26 @@ struct ChatRouteView: View {
     }
 }
 
-extension EnvironmentValues {
-    /// Экран открыт в правой колонке (iPad, Mac): таб-бар не прячем —
-    /// без него не перейти на другие вкладки.
-    @Entry var isChatSplitDetail = false
+extension View {
+    /// Прячет таб-бар, пока в стеке открыт чат. Вешается на сам
+    /// `NavigationStack`, а не на экран чата: так видимость меняется вместе
+    /// с путём (в начале перехода, а не после него) и с анимацией — таб-бар
+    /// выезжает, а не возникает рывком, когда анимация «назад» уже кончилась.
+    func hidesTabBar(_ hidden: Bool) -> some View {
+        modifier(StackTabBarVisibility(hidden: hidden))
+    }
+}
+
+private struct StackTabBarVisibility: ViewModifier {
+    var hidden: Bool
+    @State private var isHidden = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
+            .onChange(of: hidden, initial: true) { _, value in
+                guard value != isHidden else { return }
+                withAnimation(.smooth(duration: 0.3)) { isHidden = value }
+            }
+    }
 }
