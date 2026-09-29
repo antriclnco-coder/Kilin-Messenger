@@ -99,7 +99,7 @@ ChatSummary {
   lastMessage: {text, timestamp, isOwn, read, attachment: "image"|"video"|"audio"|null} | null,
   unread, stranger, memberSince, pinned,
   mentions,              // непрочитанные сообщения группы с @вашим_логином
-  channel?               // только у kind "channel": {username: string | null, role: "owner" | "admin" | "subscriber", canPost}
+  channel?               // только у kind "channel": {username: string | null, role: "owner" | "admin" | "subscriber", canPost, rights: {post, edit, delete, invite, manage}, protectedContent}
 }
 ```
 

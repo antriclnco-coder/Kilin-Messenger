@@ -307,6 +307,7 @@ export async function searchAllChats(userId: string, query: string): Promise<Glo
   for (const row of stmt(`
     SELECT m.seq, m.id, m.chat_id, m.sender_id, m.text, m.timestamp, m.att_kind, m.att_name, m.att_round, m.transcript
     FROM messages m JOIN chat_members cm ON cm.chat_id = m.chat_id AND cm.user_id = ?
+    WHERE NOT EXISTS (SELECT 1 FROM channels b WHERE b.chat_id = m.chat_id AND b.banned = 1)
     ORDER BY m.seq DESC`).iterate(userId) as IterableIterator<GlobalRow>) {
     if (++scanned > GLOBAL_SEARCH_SCAN) break;
     const haystack = [row.text, row.att_name ?? "", row.transcript ?? ""].join("\n").toLowerCase();

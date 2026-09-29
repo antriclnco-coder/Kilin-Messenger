@@ -522,6 +522,8 @@ async function main() {
     const chTaken = await call("POST", "/api/chats", { token: bob.token, body: { kind: "channel", title: "Другой", username: chName.toUpperCase() } });
     const chFree = await call("GET", `/api/channel-username?username=${chName}`, { token: bob.token });
     check("занятое имя канала не принимается (без учёта регистра)", chTaken.status === 400 && chFree.json?.available === false);
+    const chAsLogin = await call("GET", `/api/auth/username/available?u=${chName}`, { token: bob.token });
+    check("имя канала нельзя занять как логин человека", chAsLogin.status === 200 && chAsLogin.json?.available === false, JSON.stringify(chAsLogin.json));
     const chFresh = await call("GET", `/api/channel-username?username=free_${chName}`, { token: bob.token });
     check("свободное имя канала проверяется", chFresh.json?.available === true, JSON.stringify(chFresh.json));
 
@@ -530,7 +532,7 @@ async function main() {
     const mineCh = listNew.find((c) => c.id === chId);
     check(
       "в списке канал виден новой сборке (владелец, можно писать), старой — нет",
-      mineCh?.kind === "channel" && mineCh.channel?.role === "owner" && mineCh.channel?.canPost === true && !listOld.some((c) => c.id === chId),
+      mineCh?.kind === "channel" && mineCh.channel?.role === "owner" && mineCh.channel?.canPost === true && mineCh.channel?.rights?.manage === true && !listOld.some((c) => c.id === chId),
       JSON.stringify(mineCh),
     );
 

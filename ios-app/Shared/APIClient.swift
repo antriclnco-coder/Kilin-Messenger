@@ -302,8 +302,13 @@ extension APIClient {
 
     // Чаты
     func chats() async throws -> ChatsResponse {
-        // system=1 — показать «Системные уведомления» (старым сборкам сервер их не отдаёт).
-        try await send("GET", "/api/chats", query: [URLQueryItem(name: "system", value: "1")], as: ChatsResponse.self)
+        // system=1 — показать «Системные уведомления», channels=1 — каналы
+        // (старым сборкам сервер их не отдаёт: они не знают такие чаты).
+        try await send(
+            "GET", "/api/chats",
+            query: [URLQueryItem(name: "system", value: "1"), URLQueryItem(name: "channels", value: "1")],
+            as: ChatsResponse.self
+        )
     }
 
     func createDM(username: String) async throws -> String {
@@ -345,6 +350,65 @@ extension APIClient {
     }
 
     /// Поиск сообщений сразу по всем чатам.
+    // Каналы
+
+    /// Создать канал; `username` — публичное имя (без него канал частный).
+    func createChannel(title: String, description: String, username: String?, style: AvatarStyle = .empty) async throws -> String {
+        var body: [String: Any] = ["kind": "channel", "title": title, "description": description]
+        if let username, !username.isEmpty { body["username"] = username }
+        if let avatar = style.avatar { body["avatar"] = avatar }
+        if let emoji = style.emoji { body["emoji"] = emoji }
+        if let color = style.color { body["color"] = color }
+        if let gradient = style.gradient { body["gradient"] = gradient }
+        return try await send("POST", "/api/chats", body: body, as: CreateChatResponse.self).chatId
+    }
+
+    /// Свободно ли имя канала (`chatId` — свой канал при смене имени).
+    func channelUsernameAvailable(_ username: String, chatId: String? = nil) async throws -> UsernameAvailability {
+        var query = [URLQueryItem(name: "username", value: username)]
+        if let chatId { query.append(URLQueryItem(name: "chatId", value: chatId)) }
+        return try await send("GET", "/api/channel-username", query: query, as: UsernameAvailability.self)
+    }
+
+    func searchChannels(_ query: String) async throws -> [ChannelCard] {
+        try await send("GET", "/api/search/channels", query: [URLQueryItem(name: "q", value: query)], as: ChannelSearchResponse.self).channels
+    }
+
+    func channelCard(_ username: String) async throws -> ChannelCard {
+        try await send("GET", "/api/channels/\(Self.segment(username))", as: ChannelResponse.self).channel
+    }
+
+    /// Последние посты публичного канала без подписки (только чтение).
+    func channelPosts(_ username: String, limit: Int = 30) async throws -> ChannelPostsResponse {
+        try await send(
+            "GET", "/api/channels/\(Self.segment(username))/messages",
+            query: [URLQueryItem(name: "limit", value: String(limit))], as: ChannelPostsResponse.self
+        )
+    }
+
+    /// Подписаться на публичный канал. Возвращает id чата.
+    func joinChannel(_ username: String) async throws -> String {
+        try await send("POST", "/api/channels/\(Self.segment(username))", as: CreateChatResponse.self).chatId
+    }
+
+    /// Подписчики, админы или чёрный список канала — для админов, постранично.
+    func channelPeople(_ chatId: String, filter: String, offset: Int = 0, limit: Int = 50) async throws -> ChannelPeopleResponse {
+        try await send(
+            "GET", "/api/chats/\(Self.segment(chatId))/members",
+            query: [
+                URLQueryItem(name: "filter", value: filter),
+                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ],
+            as: ChannelPeopleResponse.self
+        )
+    }
+
+    /// Отметить просмотры постов канала (каждый человек — один раз на пост).
+    func markViewed(_ chatId: String, ids: [String]) async {
+        try? await send("POST", "/api/chats/\(Self.segment(chatId))/views", body: ["ids": ids])
+    }
+
     func searchAll(_ query: String) async throws -> [GlobalSearchHit] {
         try await send("GET", "/api/search", query: [URLQueryItem(name: "q", value: query)], as: GlobalSearchResponse.self).results
     }

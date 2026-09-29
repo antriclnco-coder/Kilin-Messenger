@@ -262,8 +262,8 @@ struct ComposerView: View {
             if recorder.isRecording { recorder.cancel() }
         }
         .task(id: store.timeline.last?.id) {
-            // Kilin и так ответит сам — подсказывать ответы ему незачем.
-            guard !store.isAssistant else { return }
+            // Kilin и так ответит сам — подсказывать ответы ему незачем; в канале отвечать некому.
+            guard !store.isAssistant, !store.isChannel else { return }
             await smartReplies.update(for: store.timeline, isGroup: isGroup)
         }
         .animation(Self.motion, value: store.assistant?.isBusy)

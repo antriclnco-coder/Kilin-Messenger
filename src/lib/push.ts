@@ -62,7 +62,8 @@ export function unreadTotal(userId: string): number {
   const row = stmt(`
     SELECT COUNT(*) AS n FROM chat_members cm
     JOIN messages m ON m.chat_id = cm.chat_id AND m.seq > cm.read_seq AND m.sender_id <> cm.user_id
-    WHERE cm.user_id = ? AND cm.muted = 0`).get(userId) as { n: number };
+    WHERE cm.user_id = ? AND cm.muted = 0
+      AND NOT EXISTS (SELECT 1 FROM channels b WHERE b.chat_id = cm.chat_id AND b.banned = 1)`).get(userId) as { n: number };
   return row.n;
 }
 

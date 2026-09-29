@@ -42,6 +42,8 @@ final class ChatStore {
     /// Чат с ИИ-ассистентом Kilin: ход его ответа (поток с сервера).
     let assistant: AssistantStream?
     var isAssistant: Bool { assistant != nil }
+    /// Канал (`chn:<id>`): ни «печатает», ни упоминаний, посты считают просмотры.
+    var isChannel: Bool { chatId.hasPrefix("chn:") }
     /// Сколько символов можно отправить: Kilin — длиннее, людям — как раньше.
     var maxLength: Int { isAssistant ? KilinAssistant.maxPromptLength : Palette.maxMessageLength }
 
@@ -79,6 +81,10 @@ final class ChatStore {
     /// Пока идёт запись голосового или кружка — раз в 3 с напоминаем серверу.
     @ObservationIgnored private var activityTask: Task<Void, Never>?
     @ObservationIgnored private var membersLoaded = false
+    /// Просмотры постов канала: уже отмеченные и ещё не отправленные (пачкой).
+    @ObservationIgnored private var viewedIds: Set<String> = []
+    @ObservationIgnored private var unsentViews: [String] = []
+    @ObservationIgnored private var viewsTask: Task<Void, Never>?
     @ObservationIgnored private var prepared = false
     /// Номер последнего запроса ленты: ответ более раннего запроса,
     /// пришедший позже, устарел и не должен откатывать ленту назад.
@@ -194,7 +200,41 @@ final class ChatStore {
         }
     }
 
+    /// Пост канала показан на экране: считаем просмотр (один раз за открытие
+    /// чата, сервер — один раз на человека). Отправка — пачкой через паузу.
+    func viewed(_ messageId: String) {
+        guard isChannel, isVisible, viewedIds.insert(messageId).inserted else { return }
+        unsentViews.append(messageId)
+        guard viewsTask == nil else { return }
+        viewsTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            await self?.flushViews()
+        }
+    }
+
+    private func flushViews() async {
+        viewsTask = nil
+        let ids = Array(unsentViews.prefix(100))
+        unsentViews.removeFirst(ids.count)
+        guard !ids.isEmpty else { return }
+        await api.markViewed(chatId, ids: ids)
+        if !unsentViews.isEmpty {
+            viewsTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                await self?.flushViews()
+            }
+        }
+    }
+
     func stop() {
+        viewsTask?.cancel()
+        if !unsentViews.isEmpty {
+            let ids = Array(unsentViews.prefix(100))
+            unsentViews.removeAll()
+            let chatId = chatId, api = api
+            Task { await api.markViewed(chatId, ids: ids) }
+        }
+        viewsTask = nil
         if draftSaveTask != nil { saveDraft() }
         recordingChanged(nil)
         coalescedRefresh?.cancel()

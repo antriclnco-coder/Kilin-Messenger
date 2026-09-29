@@ -36,6 +36,7 @@ import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
 import { canAddToGroup, inviteCodeOf, unreadMentions } from "./group-extras";
 import {
+  CHANNEL_RIGHT,
   channelMeta,
   hasRight,
   isBannedFromChannel,
@@ -184,7 +185,15 @@ export { isOnline } from "./privacy";
 export type ReactionSummary = { emoji: string; count: number; mine: boolean };
 
 // Сводка канала для списка чатов: публичное имя, роль и можно ли писать.
-export type ChannelSummary = { username: string | null; role: ChannelRole; canPost: boolean };
+export type ChannelSummary = {
+  username: string | null;
+  role: ChannelRole;
+  canPost: boolean;
+  // Права админа (у подписчика все false) и запрет пересылки — клиент по ним
+  // решает, что показать в меню поста, не запрашивая «О канале».
+  rights: ChannelRightsView;
+  protectedContent: boolean;
+};
 
 export type ChatSummary = {
   id: string;
@@ -480,7 +489,8 @@ export async function listChats(
       if (kind === "channel") {
         const chat = chatById(row.id);
         const meta = channelMeta(row.id);
-        if (!chat || !meta) continue;
+        // Заблокированный администрацией канал пропадает из списка.
+        if (!chat || !meta || meta.banned) continue;
         const member = memberOf(row.id, userId);
         summaries.push({
           id: row.id,
@@ -507,7 +517,9 @@ export async function listChats(
           channel: {
             username: meta.username,
             role: roleIn(chat, member) ?? "subscriber",
-            canPost: (rightsBits(chat, member) & 1) !== 0,
+            canPost: (rightsBits(chat, member) & CHANNEL_RIGHT.post) !== 0,
+            rights: rightsView(rightsBits(chat, member)),
+            protectedContent: meta.protectedContent,
           },
         });
         continue;

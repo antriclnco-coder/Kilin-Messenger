@@ -140,7 +140,8 @@ struct ShareView: View {
         // Kilin — только после согласия в приложении (App Store 5.1.2(i)):
         // иначе через «Поделиться» переписка ушла бы нейросети без него.
         // В «Системные уведомления» писать нельзя.
-        let writable = model.chats.filter { !$0.isSystem }
+        // В канал делятся только админы с правом публикации.
+        let writable = model.chats.filter { !$0.isSystem && $0.canPost }
         let chats = AssistantConsent.isGiven ? writable : writable.filter { !$0.isAssistant }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return chats }

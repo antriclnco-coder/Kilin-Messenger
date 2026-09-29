@@ -31,6 +31,8 @@ final class ChatListStore {
     private(set) var folderUnread: [String: Int] = [:]
     /// Непустые черновики по id чата.
     private(set) var drafts: [String: String] = [:]
+    /// Есть ли каналы — тогда над списком появляется фильтр «Каналы».
+    private(set) var hasChannels = false
 
     private let api: APIClient
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -207,6 +209,8 @@ final class ChatListStore {
         if nextListed != listed { listed = nextListed }
         let nextTotal = chats.reduce(0) { $0 + ($1.muted ? 0 : $1.unread) }
         if nextTotal != totalUnread { totalUnread = nextTotal }
+        let nextHasChannels = chats.contains { $0.kind == .channel }
+        if nextHasChannels != hasChannels { hasChannels = nextHasChannels }
         rebuildCounts()
     }
 

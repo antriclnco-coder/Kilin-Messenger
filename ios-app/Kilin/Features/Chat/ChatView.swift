@@ -39,6 +39,13 @@ struct ChatView: View {
 
     private var chat: ChatSummary? { app.chatList.chat(store.chatId) }
     private var isGroup: Bool { chat?.kind == .group }
+    /// Канал: посты слева от имени канала, писать — только админам, под постом — просмотры.
+    private var isChannel: Bool { chat?.kind == .channel || store.isChannel }
+    /// Права на посты канала — по сводке чата (у не-каналов их нет).
+    private var channelRights: ChannelPostRights? {
+        guard let brief = chat?.channel else { return nil }
+        return ChannelPostRights(brief)
+    }
     /// «Системные уведомления»: только чтение.
     private var isSystem: Bool { chat?.isSystem == true || store.chatId.hasPrefix("sys:") }
     private var isBlocked: Bool {
@@ -88,9 +95,16 @@ struct ChatView: View {
                                     isAssistantReply: isAssistantReply(row.message),
                                     canRegenerate: canRegenerate(row.message),
                                     isNotice: isSystem,
+                                    channel: channelRights,
                                     actions: actions
                                 )
                                 .equatable()
+                                // Пост канала на экране — это просмотр (свои не считаются).
+                                .onAppear {
+                                    if isChannel, !row.message.isOwn, !row.message.isPending {
+                                        store.viewed(row.message.id)
+                                    }
+                                }
                                 // Своё только что отправленное вылетает из кнопки,
                                 // остальные строки плавно уступают ему место.
                                 .modifier(SendFlight(launch: launch))
@@ -240,6 +254,11 @@ struct ChatView: View {
                             guard let chat else { return }
                             Task { await app.chatList.setMuted(chat.id, !chat.muted) }
                         }
+                    } else if let chat, chat.isChannel, !chat.canPost {
+                        // Подписчик: вместо поля ввода — кнопка звука.
+                        ChannelFooter(muted: chat.muted) {
+                            Task { await app.chatList.setMuted(chat.id, !chat.muted) }
+                        }
                     } else {
                         // Памятка — над полем ввода, как в веб-версии: в начале
                         // длинной ленты её было не видно.
@@ -316,7 +335,8 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $reporting) { message in
-            ReportView(chatId: store.chatId, messageId: message.id, username: message.isOwn ? nil : message.sender)
+            // Пост канала — от имени канала: жалоба уходит на пост и канал, а не на «логин» с названием.
+            ReportView(chatId: store.chatId, messageId: message.id, username: message.isOwn || isChannel ? nil : message.sender)
                 .environment(app)
                 .presentationDetents([.medium])
         }
@@ -412,7 +432,7 @@ struct ChatView: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Открыть профиль")
+            .accessibilityHint(isChannel ? "Открыть сведения о канале" : "Открыть профиль")
         }
         .sharedBackgroundVisibility(.hidden)
 
@@ -437,8 +457,8 @@ struct ChatView: View {
                     Button(chat.pinned ? "Открепить чат" : "Закрепить чат", systemImage: chat.pinned ? "pin.slash" : "pin") {
                         Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
                     }
-                    if chat.kind == .group || chat.kind == .dm {
-                        Button(chat.kind == .group ? "О группе" : "Профиль", systemImage: "info.circle") { openInfo() }
+                    if chat.kind == .group || chat.kind == .dm || chat.kind == .channel {
+                        Button(chat.kind == .group ? "О группе" : chat.kind == .channel ? "О канале" : "Профиль", systemImage: "info.circle") { openInfo() }
                     }
                     if chat.isAssistant {
                         Button("Очистить переписку", systemImage: "trash", role: .destructive) { confirmClear = true }
@@ -453,7 +473,7 @@ struct ChatView: View {
                 } primaryAction: {
                     openInfo()
                 }
-                .accessibilityLabel(chat.kind == .group ? "О группе" : "Профиль")
+                .accessibilityLabel(chat.kind == .group ? "О группе" : chat.kind == .channel ? "О канале" : "Профиль")
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -473,6 +493,8 @@ struct ChatView: View {
                 TypingLabel(text: typing)
             } else if chat.kind == .group {
                 Text(Formatters.members(chat.membersCount))
+            } else if chat.kind == .channel {
+                Text(Formatters.subscribers(chat.membersCount))
             } else if chat.isSaved {
                 Text("заметки для себя")
             } else if chat.isSystem {
@@ -507,6 +529,8 @@ struct ChatView: View {
         guard let chat else { return }
         if chat.kind == .group {
             app.chatPath.append(.groupInfo(chat.id))
+        } else if chat.kind == .channel {
+            app.chatPath.append(.channelInfo(chat.id))
         } else if chat.isPersonal || chat.isAssistant {
             app.chatPath.append(.profile(chat.name))
         }
@@ -542,6 +566,12 @@ struct ChatView: View {
                 "Уведомлений нет",
                 systemImage: "bell",
                 description: Text("Здесь появятся входы в аккаунт и другие события безопасности.")
+            )
+        } else if isChannel {
+            ContentUnavailableView(
+                "Постов пока нет",
+                systemImage: "megaphone",
+                description: Text(chat?.canPost == true ? "Опубликуйте первый пост — он появится у подписчиков." : "Здесь появятся посты канала.")
             )
         } else if let chat, chat.isSaved {
             ContentUnavailableView(

@@ -110,6 +110,11 @@ export function channelMeta(chatId: string): ChannelMeta | null {
   return row ? mapMeta(row) : null;
 }
 
+// Занято ли имя каналом: общий словарь имён — человек не займёт имя канала и наоборот.
+export function channelUsernameTaken(username: string): boolean {
+  return stmt("SELECT 1 FROM channels WHERE username = ?").get(username) !== undefined;
+}
+
 export function isChannel(chatId: string): boolean {
   return stmt("SELECT 1 FROM chats WHERE id = ? AND kind = 'channel'").get(chatId) !== undefined;
 }

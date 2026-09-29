@@ -20,6 +20,7 @@ enum ChatRoute: Hashable {
     case chat(String)
     case profile(String)
     case groupInfo(String)
+    case channelInfo(String)
 
     var isChat: Bool {
         if case .chat = self { return true }
@@ -45,8 +46,11 @@ final class AppModel {
     var pendingJump: MessageJump?
     /// Приглашение в группу по ссылке — лист «Вступить».
     var invite: InvitePreview?
+    /// Публичный канал по ссылке или из поиска — лист «Подписаться».
+    var channelCard: ChannelCard?
     /// Ссылку открыли до входа в аккаунт — покажем после.
     @ObservationIgnored private var inviteAfterSignIn: String?
+    @ObservationIgnored private var channelAfterSignIn: String?
     /// Только что выбрал имя — показать шаг «Настройте профиль».
     var needsProfileSetup = false
     /// Экран входа в режиме регистрации (шаг 1 из 3 в индикаторе).
@@ -190,6 +194,10 @@ final class AppModel {
         if let code = inviteAfterSignIn {
             inviteAfterSignIn = nil
             Task { await openInvite(code) }
+        }
+        if let username = channelAfterSignIn {
+            channelAfterSignIn = nil
+            Task { await openChannel(username: username) }
         }
     }
 
@@ -436,6 +444,17 @@ final class AppModel {
             }
             return
         }
+        // kilin://channel/<имя> — публичный канал (страница /c/<имя>).
+        if url.scheme == "kilin", url.host == "channel" {
+            let username = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !username.isEmpty else { return }
+            if phase == .signedIn {
+                Task { await openChannel(username: username) }
+            } else {
+                channelAfterSignIn = username
+            }
+            return
+        }
         if url.scheme == "kilin", url.host == "profile" {
             let username = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
             guard !username.isEmpty, username != myUsername else { return }
@@ -468,6 +487,34 @@ final class AppModel {
             } else {
                 invite = preview
             }
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    /// Публичный канал по имени: уже подписан — сразу в чат, иначе лист «Подписаться».
+    func openChannel(username: String) async {
+        do {
+            presentChannel(try await api.channelCard(username))
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    func presentChannel(_ card: ChannelCard) {
+        if card.isMember {
+            openChat(card.chatId)
+        } else {
+            channelCard = card
+        }
+    }
+
+    func joinChannel(_ card: ChannelCard) async {
+        do {
+            let chatId = try await api.joinChannel(card.username)
+            channelCard = nil
+            await chatList.refresh()
+            openChat(chatId)
         } catch {
             notice = error.localizedDescription
         }

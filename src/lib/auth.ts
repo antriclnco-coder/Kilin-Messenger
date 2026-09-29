@@ -8,7 +8,7 @@ import {
   MAX_BIO_LENGTH,
 } from "./palette";
 import { cleanName, MAX_NAME_LENGTH, normalizePhone } from "./phone";
-import { releaseOwnedChannel } from "./channels";
+import { channelUsernameTaken, releaseOwnedChannel } from "./channels";
 import { clientIp } from "./rate-limit";
 import { deleteChat, dropOrphanMedia, mapSession, userByEmail, userById, userByUsername } from "./rows";
 
@@ -418,7 +418,7 @@ export async function setUserIdentity(
   }
 
   const taken = stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, userId);
-  if (taken) return { ok: false, reason: "Это имя уже занято" };
+  if (taken || channelUsernameTaken(normalized)) return { ok: false, reason: "Это имя уже занято" };
 
   if (!userById(userId)) return { ok: false, reason: "Сессия недействительна" };
 
@@ -504,7 +504,7 @@ export async function isUsernameAvailable(username: string, selfId?: string): Pr
   if (!USERNAME_PATTERN.test(normalized) || RESERVED_USERNAMES.has(normalized)) {
     return false;
   }
-  return !stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, selfId ?? "");
+  return !stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, selfId ?? "") && !channelUsernameTaken(normalized);
 }
 
 export { SESSION_TTL_MS, USERNAME_PATTERN };

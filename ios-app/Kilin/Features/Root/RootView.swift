@@ -56,6 +56,11 @@ struct RootView: View {
                 .environment(app)
                 .presentationDetents([.medium])
         }
+        .sheet(item: $app.channelCard) { card in
+            ChannelPreviewSheet(card: card)
+                .environment(app)
+                .presentationDetents([.medium, .large])
+        }
         .overlay(alignment: .top) {
             if let notice = app.notice {
                 NoticeBanner(text: notice) { app.notice = nil }
@@ -368,6 +373,8 @@ struct ChatRouteView: View {
             ProfileView(username: username)
         case .groupInfo(let id):
             GroupInfoView(chatId: id)
+        case .channelInfo(let id):
+            ChannelInfoView(chatId: id)
         }
     }
 }
@@ -409,10 +416,17 @@ private struct InviteSheet: View {
                 Text(invite.title)
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
-                Text("Группа · \(Formatters.members(invite.membersCount))")
+                Text(invite.isChannel
+                    ? "Канал · \(Formatters.subscribers(invite.membersCount))"
+                    : "Группа · \(Formatters.members(invite.membersCount))")
                     .foregroundStyle(.secondary)
             }
-            Text("Вас пригласили в группу по ссылке.")
+            if let about = invite.description, !about.isEmpty {
+                Text(about)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+            }
+            Text(invite.isChannel ? "Вас пригласили в канал по ссылке." : "Вас пригласили в группу по ссылке.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
@@ -426,7 +440,7 @@ private struct InviteSheet: View {
                     if joining {
                         ProgressView()
                     } else {
-                        Text("Вступить в группу").fontWeight(.semibold)
+                        Text(invite.isChannel ? "Подписаться" : "Вступить в группу").fontWeight(.semibold)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 30)
