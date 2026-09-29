@@ -11,6 +11,7 @@ import {
 } from "./db";
 import { blockReason } from "./moderation";
 import {
+  chatById,
   companionOf,
   dropOrphanMedia,
   insertMessage,
@@ -25,6 +26,7 @@ import {
 import { SUPPORT_USER_ID } from "./support";
 import { scheduleAssistantReply } from "./assistant";
 import { mentionedMemberIds } from "./group-extras";
+import { hasRight } from "./channels";
 
 /*
   Дополнительные возможности чатов: отложенные сообщения, закреплённые
@@ -59,6 +61,15 @@ function snippet(text: string, length = SNIPPET_LENGTH): string {
 // Получатели нового сообщения: все участники, кроме автора. mentioned —
 // упомянут в группе по @логину: ему push приходит, даже если чат без звука.
 export function recipientsOf(chatId: string, senderId: string, text = ""): NewMessageAnnouncement["recipients"] {
+  // Канал: подписчиков тысячи, логины и упоминания не нужны — только кому и с каким мьютом.
+  if (chatById(chatId)?.kind === "channel") {
+    return (
+      stmt("SELECT user_id, muted FROM chat_members WHERE chat_id = ? AND user_id <> ?").all(chatId, senderId) as {
+        user_id: string;
+        muted: number;
+      }[]
+    ).map((m) => ({ id: m.user_id, username: null, muted: m.muted === 1 }));
+  }
   const members = membersOf(chatId).filter((m) => m.userId !== senderId);
   const users = usersByIds(members.map((m) => m.userId));
   const mentioned = mentionedMemberIds(chatId, senderId, text);
@@ -178,6 +189,8 @@ export function takeDueScheduled(now = Date.now()): NewMessageAnnouncement[] {
       const other = companionOf(chat.id, item.senderId);
       blocked = Boolean(other && blockReason(item.senderId, other));
     }
+    // Автора могли разжаловать: в канал отложенное тоже пишут только с правом публикации.
+    if (chat?.kind === "channel" && !hasRight(chat, item.senderId, "post")) blocked = true;
     if (!chat || blocked) {
       if (item.attachment) orphans.push(item.attachment.mediaId);
       continue;
@@ -200,6 +213,7 @@ export function takeDueScheduled(now = Date.now()): NewMessageAnnouncement[] {
       text: item.text,
       attachment: item.attachment ? { kind: item.attachment.kind, name: item.attachment.name, round: item.attachment.round } : null,
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
+      channelTitle: chat.kind === "channel" ? (chat.title ?? "Канал") : null,
       assistantChat:
         chat.kind === "dm" && item.senderId !== SUPPORT_USER_ID && companionOf(chat.id, item.senderId) === SUPPORT_USER_ID,
       recipients: recipientsOf(chat.id, item.senderId, item.text),
@@ -333,6 +347,9 @@ export async function setMessagePinned(
         admin: number;
       };
       if (admin.admin !== 1) return { ok: false as const, reason: "Закреплять в группе может только админ" };
+    }
+    if (chat.kind === "channel" && !hasRight(chat, userId, "edit")) {
+      return { ok: false as const, reason: "Закреплять в канале может только админ" };
     }
     if (!messageIn(chatId, messageId)) return { ok: false as const, reason: "Сообщение не найдено" };
     const list = chat.pinnedMessageIds.filter((id) => id !== messageId);

@@ -500,6 +500,217 @@ async function main() {
   check("чужие чаты в поиске не видны", Array.isArray(strangerSearch) && strangerSearch.length === 0);
   for (const user of [alice, bob, dana]) await call("POST", g2Path, { token: user.token, body: { action: "leave" } });
 
+  console.log("\nКаналы");
+  {
+    const fay = await newUser("f");
+    extraUsers.push(fay);
+    const chName = `smoke_ch_${randomBytes(3).toString("hex")}`;
+    const chBadTitle = await call("POST", "/api/chats", { token: alice.token, body: { kind: "channel", title: "  " } });
+    check("канал без названия не создаётся", chBadTitle.status === 400, `статус ${chBadTitle.status}`);
+    const chBadName = await call("POST", "/api/chats", { token: alice.token, body: { kind: "channel", title: "Х", username: "ab" } });
+    const chReserved = await call("POST", "/api/chats", { token: alice.token, body: { kind: "channel", title: "Х", username: "kilin" } });
+    check("короткое и служебное имя канала не принимаются", chBadName.status === 400 && chReserved.status === 400);
+    const chBadShape = await call("POST", "/api/chats", { token: alice.token, body: { kind: "channel", title: 42 } });
+    check("канал: поля не той формы — 400, не 500", chBadShape.status === 400, `статус ${chBadShape.status}`);
+    const chCreated = await call("POST", "/api/chats", {
+      token: alice.token,
+      body: { kind: "channel", title: "Смоук-канал", description: "Новости смоука", username: chName },
+    });
+    const chId = chCreated.json?.chatId;
+    const chPath = `/api/chats/${segment(chId ?? "")}`;
+    check("публичный канал создаётся", chCreated.status === 200 && typeof chId === "string" && chId.startsWith("chn:"), JSON.stringify(chCreated.json));
+    const chTaken = await call("POST", "/api/chats", { token: bob.token, body: { kind: "channel", title: "Другой", username: chName.toUpperCase() } });
+    const chFree = await call("GET", `/api/channel-username?username=${chName}`, { token: bob.token });
+    check("занятое имя канала не принимается (без учёта регистра)", chTaken.status === 400 && chFree.json?.available === false);
+    const chFresh = await call("GET", `/api/channel-username?username=free_${chName}`, { token: bob.token });
+    check("свободное имя канала проверяется", chFresh.json?.available === true, JSON.stringify(chFresh.json));
+
+    const listNew = (await call("GET", "/api/chats?channels=1", { token: alice.token })).json?.chats ?? [];
+    const listOld = (await call("GET", "/api/chats", { token: alice.token })).json?.chats ?? [];
+    const mineCh = listNew.find((c) => c.id === chId);
+    check(
+      "в списке канал виден новой сборке (владелец, можно писать), старой — нет",
+      mineCh?.kind === "channel" && mineCh.channel?.role === "owner" && mineCh.channel?.canPost === true && !listOld.some((c) => c.id === chId),
+      JSON.stringify(mineCh),
+    );
+
+    const post1 = await call("POST", `${chPath}/messages`, { token: alice.token, body: { text: "Первый пост" } });
+    check("владелец публикует пост", post1.status === 200, `статус ${post1.status}`);
+    const chFound = await call("GET", `/api/search/channels?q=${chName.slice(0, 9)}`, { token: bob.token });
+    check("публичный канал находится поиском", chFound.json?.channels?.some((c) => c.username === chName && c.isMember === false), JSON.stringify(chFound.json));
+    const foundRu = await call("GET", `/api/search/channels?q=${encodeURIComponent("смоук-канал")}`, { token: bob.token });
+    check("поиск каналов по названию (кириллица, без учёта регистра)", foundRu.json?.channels?.some((c) => c.username === chName), JSON.stringify(foundRu.json));
+    const card = await call("GET", `/api/channels/${chName}`, { token: bob.token });
+    check("карточка канала без подписки", card.status === 200 && card.json?.channel?.subscribers === 1 && card.json?.channel?.isMember === false, JSON.stringify(card.json));
+    const peek = await call("GET", `/api/channels/${chName}/messages`, { token: bob.token });
+    check("посты публичного канала читаются без подписки", peek.status === 200 && peek.json?.messages?.[0]?.text === "Первый пост");
+    const peekChat = await call("GET", `${chPath}/messages`, { token: bob.token });
+    check("обычная лента канала без подписки закрыта", peekChat.status === 404, `статус ${peekChat.status}`);
+    const peekMedia = await call("POST", `${chPath}/messages`, {
+      token: alice.token,
+      body: { text: "Фото поста", attachment: { kind: "image", dataUrl: PNG_1x1, name: "p.png" } },
+    });
+    const mediaId = (await call("GET", `/api/channels/${chName}/messages`, { token: bob.token })).json?.messages?.find((m) => m.attachment)?.id;
+    const mediaPeek = mediaId ? await call("GET", `${chPath}/messages/${mediaId}/media`, { token: bob.token }) : { status: 0 };
+    check("вложение поста публичного канала отдаётся без подписки", peekMedia.status === 200 && mediaPeek.status === 200, `статус ${mediaPeek.status}`);
+
+    const preSub = await call("POST", `${chPath}/messages`, { token: bob.token, body: { text: "я не участник" } });
+    check("посторонний в канал не пишет", preSub.status === 400, `статус ${preSub.status}`);
+    const join = await call("POST", `/api/channels/${chName}`, { token: bob.token });
+    check("подписка на публичный канал", join.status === 200 && join.json?.chatId === chId, JSON.stringify(join.json));
+    const bobList = (await call("GET", "/api/chats?channels=1", { token: bob.token })).json?.chats ?? [];
+    const bobCh = bobList.find((c) => c.id === chId);
+    check("подписчик видит канал без права писать, старые посты — прочитанные", bobCh?.channel?.role === "subscriber" && bobCh.channel.canPost === false && bobCh.unread === 0, JSON.stringify(bobCh));
+    const subPost = await call("POST", `${chPath}/messages`, { token: bob.token, body: { text: "подписчик пишет" } });
+    check("подписчик в канал не пишет", subPost.status === 400 && /админ/i.test(subPost.json?.error ?? ""), JSON.stringify(subPost.json));
+    const subTyping = await call("POST", `${chPath}/typing`, { token: bob.token });
+    check("«печатает» в канале — без ошибок и без следа", subTyping.status === 200);
+
+    const feed1 = (await call("GET", `${chPath}/messages?limit=50`, { token: bob.token })).json?.messages ?? [];
+    const firstPost = feed1.find((m) => m.text === "Первый пост");
+    check(
+      "пост канала — от имени канала, с просмотрами, без «прочитано»",
+      firstPost?.sender === "Смоук-канал" && firstPost.views === 0 && firstPost.read === true && firstPost.signature === null,
+      JSON.stringify(firstPost),
+    );
+    const view1 = await call("POST", `${chPath}/views`, { token: bob.token, body: { ids: [firstPost?.id] } });
+    await call("POST", `${chPath}/views`, { token: bob.token, body: { ids: [firstPost?.id] } });
+    const viewOwn = await call("POST", `${chPath}/views`, { token: alice.token, body: { ids: [firstPost?.id] } });
+    const feed2 = (await call("GET", `${chPath}/messages?limit=50`, { token: alice.token })).json?.messages ?? [];
+    check(
+      "просмотр считается один раз на человека, свой — не считается",
+      view1.status === 200 && viewOwn.status === 200 && feed2.find((m) => m.id === firstPost?.id)?.views === 1,
+      JSON.stringify(feed2.find((m) => m.id === firstPost?.id)),
+    );
+    const viewsBad = await call("POST", `${chPath}/views`, { token: bob.token, body: { ids: "все" } });
+    check("просмотры: не список — 400", viewsBad.status === 400, `статус ${viewsBad.status}`);
+    const react = await call("POST", `${chPath}/messages/${firstPost?.id}/reactions`, { token: bob.token, body: { emoji: "🔥" } });
+    check("подписчик ставит реакцию на пост", react.status === 200, `статус ${react.status}`);
+    const readersCh = await call("GET", `${chPath}/messages/${firstPost?.id}/readers`, { token: alice.token });
+    check("в канале нет «кто прочитал»", readersCh.status === 403, `статус ${readersCh.status}`);
+
+    const editOther = await call("POST", `${chPath}/messages/${firstPost?.id}/edit`, { token: bob.token, body: { text: "взлом" } });
+    const pinOther = await call("POST", `${chPath}/messages/${firstPost?.id}/pin`, { token: bob.token, body: { pinned: true } });
+    check("подписчик не правит и не закрепляет посты", editOther.status === 400 && pinOther.status === 400);
+    const subMembers = await call("GET", `${chPath}/members`, { token: bob.token });
+    const ownerMembers = await call("GET", `${chPath}/members`, { token: alice.token });
+    check(
+      "список подписчиков — только админам, постранично",
+      subMembers.status === 403 && ownerMembers.status === 200 && ownerMembers.json?.total === 1 && ownerMembers.json?.members?.[0]?.username === bob.username,
+      JSON.stringify(ownerMembers.json),
+    );
+    const info = (await call("GET", chPath, { token: bob.token })).json?.chat;
+    check(
+      "«О канале»: число подписчиков, админы (владелец), без списка подписчиков",
+      info?.kind === "channel" && info.membersCount === 2 && info.members?.length === 1 && info.members[0].role === "owner" && info.channel?.description === "Новости смоука" && info.channel?.rights?.post === false,
+      JSON.stringify(info),
+    );
+
+    const notOwnerAdmin = await call("POST", chPath, { token: bob.token, body: { action: "setAdmin", memberId: fay.username, admin: true } });
+    check("подписчик админов не назначает", notOwnerAdmin.status === 400);
+    const bobId = ownerMembers.json?.members?.[0]?.id;
+    const makeAdmin = await call("POST", chPath, { token: alice.token, body: { action: "setAdmin", memberId: bobId, admin: true, rights: { post: true } } });
+    const adminPost = await call("POST", `${chPath}/messages`, { token: bob.token, body: { text: "Пост админа" } });
+    check("админ с правом публикации пишет", makeAdmin.status === 200 && adminPost.status === 200, `статус ${adminPost.status}`);
+    const adminEditOther = await call("POST", `${chPath}/messages/${firstPost?.id}/edit`, { token: bob.token, body: { text: "чужое" } });
+    const adminDeleteOther = await call("POST", `${chPath}/messages/${firstPost?.id}/delete`, { token: bob.token });
+    check("админ без прав «править/удалять» чужие посты не трогает", adminEditOther.status === 400 && adminDeleteOther.status === 400);
+    const adminPostId = (await call("GET", `${chPath}/messages?limit=50`, { token: alice.token })).json?.messages?.find((m) => m.text === "Пост админа")?.id;
+    const ownerEdit = await call("POST", `${chPath}/messages/${adminPostId}/edit`, { token: alice.token, body: { text: "Пост админа (правка владельца)" } });
+    check("владелец правит пост админа", ownerEdit.status === 200, `статус ${ownerEdit.status}`);
+    const noRights = await call("POST", chPath, { token: alice.token, body: { action: "setAdmin", memberId: bobId, admin: true, rights: {} } });
+    check("админ без единого права не назначается", noRights.status === 400);
+    const badManage = await call("POST", chPath, { token: bob.token, body: { action: "update", title: "Захват" } });
+    check("админ без права «управлять» канал не меняет", badManage.status === 400);
+
+    const signOn = await call("POST", chPath, { token: alice.token, body: { action: "update", signatures: true, protectedContent: true } });
+    const signed = (await call("GET", `${chPath}/messages?limit=50`, { token: alice.token })).json?.messages?.find((m) => m.id === adminPostId);
+    check("подписи авторов включаются", signOn.status === 200 && signed?.signature === bob.username, JSON.stringify(signed));
+    const fwdSaved = await call("GET", "/api/chats", { token: bob.token });
+    const bobSaved = (fwdSaved.json?.chats ?? []).find((c) => c.kind === "saved");
+    const fwdProtected = bobSaved ? await call("POST", `${chPath}/messages/${adminPostId}/forward`, { token: bob.token, body: { chatId: bobSaved.id } }) : { status: 0 };
+    check("запрет пересылки постов действует", fwdProtected.status === 400, `статус ${fwdProtected.status}`);
+    await call("POST", chPath, { token: alice.token, body: { action: "update", protectedContent: false } });
+    const fwdOk = bobSaved ? await call("POST", `${chPath}/messages/${adminPostId}/forward`, { token: bob.token, body: { chatId: bobSaved.id } }) : { status: 0 };
+    const savedFeed = bobSaved ? (await call("GET", `/api/chats/${segment(bobSaved.id)}/messages`, { token: bob.token })).json?.messages ?? [] : [];
+    check("пересланный пост подписан именем канала", fwdOk.status === 200 && savedFeed.some((m) => m.forwardedFrom === "Смоук-канал"), JSON.stringify(savedFeed.map((m) => m.forwardedFrom)));
+    const fwdInto = await call("POST", `/api/chats/${segment(bobSaved?.id ?? "")}/messages/${savedFeed[0]?.id}/forward`, { token: bob.token, body: { chatId: chId } });
+    check("переслать в канал может админ с правом публикации", fwdInto.status === 200, `статус ${fwdInto.status}`);
+
+    const sched = await call("POST", `${chPath}/messages`, { token: alice.token, body: { text: "Позже", sendAt: Date.now() + 3_600_000 } });
+    check("пост можно отложить", sched.status === 200 && typeof sched.json?.scheduledId === "string", JSON.stringify(sched.json));
+
+    // Чёрный список: удалённого не пускает ни по имени, ни по ссылке.
+    await call("POST", `/api/channels/${chName}`, { token: fay.token });
+    const kick = await call("POST", chPath, { token: alice.token, body: { action: "removeMember", memberId: (await call("GET", `${chPath}/members`, { token: alice.token })).json?.members?.find((m) => m.username === fay.username)?.id } });
+    const rejoin = await call("POST", `/api/channels/${chName}`, { token: fay.token });
+    const banned = await call("GET", `${chPath}/members?filter=banned`, { token: alice.token });
+    check("удалённый подписчик не возвращается", kick.status === 200 && rejoin.status === 400 && banned.json?.total === 1, JSON.stringify(rejoin.json));
+    const fayId = banned.json?.members?.[0]?.id;
+    await call("POST", chPath, { token: alice.token, body: { action: "unbanMember", memberId: fayId } });
+    const rejoin2 = await call("POST", `/api/channels/${chName}`, { token: fay.token });
+    check("после разбана можно подписаться снова", rejoin2.status === 200, `статус ${rejoin2.status}`);
+
+    // Частный канал: только по ссылке.
+    const priv = await call("POST", "/api/chats", { token: alice.token, body: { kind: "channel", title: "Закрытый" } });
+    const privPath = `/api/chats/${segment(priv.json?.chatId ?? "")}`;
+    const privFound = await call("GET", "/api/search/channels?q=Закрытый", { token: bob.token });
+    const privLink = await call("POST", privPath, { token: alice.token, body: { action: "inviteLink" } });
+    const privBobLink = await call("POST", privPath, { token: fay.token, body: { action: "inviteLink" } });
+    const privPreview = await call("GET", `/api/invite/${privLink.json?.code}`, { token: fay.token });
+    const privJoin = await call("POST", `/api/invite/${privLink.json?.code}`, { token: fay.token });
+    check(
+      "частный канал: не в поиске, вступление по ссылке",
+      priv.status === 200 && privFound.json?.channels?.length === 0 && privLink.status === 200 && privBobLink.status === 400 &&
+        privPreview.json?.invite?.kind === "channel" && privJoin.status === 200,
+      JSON.stringify(privPreview.json),
+    );
+    const privNoPeek = await call("GET", `/api/channels/${chName}x`, { token: fay.token });
+    check("несуществующий канал — 404", privNoPeek.status === 404, `статус ${privNoPeek.status}`);
+
+    // Жалоба на канал без подписки.
+    const gus = await newUser("g");
+    extraUsers.push(gus);
+    const reportCh = await call("POST", "/api/report", { token: gus.token, body: { chatId: chId, reason: "спам" } });
+    check("пожаловаться на публичный канал можно без подписки", reportCh.status === 200, `статус ${reportCh.status}`);
+    const reportPriv = await call("POST", "/api/report", { token: gus.token, body: { chatId: priv.json?.chatId, reason: "спам" } });
+    check("на закрытый канал посторонний пожаловаться не может", reportPriv.status === 400, `статус ${reportPriv.status}`);
+
+    // Выход, передача, удаление.
+    const ownerLeave = await call("POST", chPath, { token: alice.token, body: { action: "leave" } });
+    check("владелец не может выйти из канала", ownerLeave.status === 400, JSON.stringify(ownerLeave.json));
+    const subLeave = await call("POST", chPath, { token: fay.token, body: { action: "leave" } });
+    check("подписчик выходит из канала", subLeave.status === 200);
+    const notOwnerDelete = await call("POST", chPath, { token: bob.token, body: { action: "deleteChannel" } });
+    check("удалить канал может только владелец", notOwnerDelete.status === 400);
+    const transfer = await call("POST", chPath, { token: alice.token, body: { action: "transferOwner", memberId: bobId } });
+    const afterTransfer = (await call("GET", chPath, { token: bob.token })).json?.chat;
+    check("канал передаётся другому: он становится владельцем", transfer.status === 200 && afterTransfer?.channel?.role === "owner", JSON.stringify(afterTransfer?.channel));
+    const del = await call("POST", chPath, { token: bob.token, body: { action: "deleteChannel" } });
+    const gone = await call("GET", chPath, { token: bob.token });
+    const goneName = await call("GET", `/api/channels/${chName}`, { token: bob.token });
+    check("владелец удаляет канал: он пропадает вместе с именем", del.status === 200 && gone.status === 404 && goneName.status === 404, `статус ${del.status}/${gone.status}/${goneName.status}`);
+
+    // Удаление аккаунта: подписчик уходит тихо, у владельца канал переходит админу.
+    const hal = await newUser("h");
+    const ivy = await newUser("i");
+    const jon = await newUser("j");
+    extraUsers.push(ivy); // hal и jon удаляются в самом тесте
+    const halCh = await call("POST", "/api/chats", { token: hal.token, body: { kind: "channel", title: "Канал Хала" } });
+    const halPath = `/api/chats/${segment(halCh.json?.chatId ?? "")}`;
+    const halLink = await call("POST", halPath, { token: hal.token, body: { action: "inviteLink" } });
+    await call("POST", `/api/invite/${halLink.json?.code}`, { token: ivy.token });
+    await call("POST", `/api/invite/${halLink.json?.code}`, { token: jon.token });
+    const ivyId = (await call("GET", `${halPath}/members`, { token: hal.token })).json?.members?.find((m) => m.username === ivy.username)?.id;
+    await call("POST", halPath, { token: hal.token, body: { action: "setAdmin", memberId: ivyId, admin: true } });
+    await call("DELETE", "/api/profile", { token: jon.token, body: { password: jon.password } });
+    const afterJon = (await call("GET", halPath, { token: hal.token })).json?.chat;
+    check("подписчик удалил аккаунт — канал жив, подписчиков меньше", afterJon?.kind === "channel" && afterJon.membersCount === 2, JSON.stringify(afterJon?.membersCount));
+    await call("DELETE", "/api/profile", { token: hal.token, body: { password: hal.password } });
+    const afterHal = (await call("GET", halPath, { token: ivy.token })).json?.chat;
+    check("владелец удалил аккаунт — канал перешёл админу", afterHal?.kind === "channel" && afterHal.channel?.role === "owner", JSON.stringify(afterHal?.channel));
+  }
+
   console.log("\nPush-токены");
   const token = randomBytes(32).toString("hex");
   const register = await call("POST", "/api/push/apns", {

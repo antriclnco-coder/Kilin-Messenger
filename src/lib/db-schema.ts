@@ -220,6 +220,40 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX ai_usage_user ON ai_usage(user_id, created_at);
   `,
+
+  // 5 — каналы (чат вида channel): настройки, права админов, чёрный список
+  // канала и уникальные просмотры постов. Владелец — chats.created_by, админы —
+  // chat_members.admin с правами rights (битовая маска, см. channels.ts);
+  // messages.views — счётчик просмотров, message_views — кто уже смотрел.
+  `
+  CREATE TABLE channels (
+    chat_id       TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    username      TEXT UNIQUE COLLATE NOCASE,
+    description   TEXT NOT NULL DEFAULT '',
+    signatures    INTEGER NOT NULL DEFAULT 0,
+    protected     INTEGER NOT NULL DEFAULT 0,
+    banned        INTEGER NOT NULL DEFAULT 0,
+    banned_reason TEXT,
+    -- название и описание в нижнем регистре для поиска (SQLite lower() не знает кириллицу)
+    search_text   TEXT NOT NULL DEFAULT ''
+  );
+
+  ALTER TABLE chat_members ADD COLUMN rights INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN views INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE message_views (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL,
+    UNIQUE (message_id, user_id)
+  );
+
+  CREATE TABLE channel_bans (
+    chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (chat_id, user_id)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
