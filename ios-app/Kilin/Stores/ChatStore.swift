@@ -203,7 +203,7 @@ final class ChatStore {
     /// Пост канала показан на экране: считаем просмотр (один раз за открытие
     /// чата, сервер — один раз на человека). Отправка — пачкой через паузу.
     func viewed(_ messageId: String) {
-        guard isChannel, isVisible, viewedIds.insert(messageId).inserted else { return }
+        guard isChannel, viewedIds.insert(messageId).inserted else { return }
         unsentViews.append(messageId)
         guard viewsTask == nil else { return }
         viewsTask = Task { [weak self] in
