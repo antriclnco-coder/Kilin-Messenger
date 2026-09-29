@@ -94,6 +94,11 @@ enum Formatters {
         "\(count) \(plural(count, "участник", "участника", "участников"))"
     }
 
+    /// «1 подписчик», «3 подписчика», «5 подписчиков».
+    static func subscribers(_ count: Int) -> String {
+        "\(count) \(plural(count, "подписчик", "подписчика", "подписчиков"))"
+    }
+
     /// «1 чат», «3 чата», «5 чатов»; ноль — «пусто».
     static func chatCount(_ count: Int) -> String {
         count == 0 ? "пусто" : "\(count) \(plural(count, "чат", "чата", "чатов"))"

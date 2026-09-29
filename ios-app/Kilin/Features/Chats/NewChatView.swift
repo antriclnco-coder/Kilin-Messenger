@@ -22,6 +22,22 @@ struct NewChatView: View {
                     } label: {
                         Label("Создать группу", systemImage: "person.3")
                     }
+                    NavigationLink {
+                        NewChannelView { chatId in
+                            dismiss()
+                            app.openChat(chatId)
+                        }
+                    } label: {
+                        Label("Создать канал", systemImage: "megaphone")
+                    }
+                    NavigationLink {
+                        ChannelDirectoryView { card in
+                            dismiss()
+                            app.presentChannel(card)
+                        }
+                    } label: {
+                        Label("Найти каналы", systemImage: "magnifyingglass")
+                    }
                 }
 
                 if query.count < 2 && !app.contacts.contacts.isEmpty {

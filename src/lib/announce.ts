@@ -16,6 +16,8 @@ export type NewMessageAnnouncement = {
   text: string;
   attachment: Pick<Attachment, "kind" | "name" | "round"> | null;
   groupTitle: string | null;
+  // Пост канала: уведомление приходит от имени канала.
+  channelTitle?: string | null;
   // Сообщение пользователя в чат с Kilin: push самому Kilin не нужен.
   assistantChat: boolean;
   // mentioned — упомянут по @логину в группе: push даже при выключенном звуке.
@@ -30,26 +32,32 @@ function attachmentPreview(attachment: NewMessageAnnouncement["attachment"]): st
   return "";
 }
 
+// Подписчиков у канала тысячи: уведомления уходят порциями, а не разом.
+const PUSH_BATCH = 100;
+
 export async function announceMessage(message: NewMessageAnnouncement): Promise<void> {
   if (message.assistantChat) return;
   const preview = attachmentPreview(message.attachment) || message.text.trim() || "(пусто)";
-  const title = message.senderUsername ? `@${message.senderUsername}` : "Новое сообщение";
+  const channel = message.channelTitle ?? null;
+  const title = channel ?? (message.senderUsername ? `@${message.senderUsername}` : "Новое сообщение");
+  const targets = message.recipients.filter((recipient) => !recipient.muted || recipient.mentioned);
 
-  await Promise.all(
-    message.recipients
-      .filter((recipient) => !recipient.muted || recipient.mentioned)
-      .map((recipient) =>
+  for (let start = 0; start < targets.length; start += PUSH_BATCH) {
+    await Promise.all(
+      targets.slice(start, start + PUSH_BATCH).map((recipient) =>
         pushToUser(recipient.id, {
           title,
           body: recipient.mentioned ? `Упомянул(а) вас: ${preview}` : preview,
           chatId: message.chatId,
           tag: `kilin-${message.chatId}`,
           messageId: message.messageId,
-          sender: message.senderUsername ?? undefined,
-          group: message.groupTitle,
+          // У канала нет отправителя-человека: аватарку и имя берёт заголовок.
+          sender: channel ? undefined : (message.senderUsername ?? undefined),
+          group: channel ? null : message.groupTitle,
         }),
       ),
-  ).catch(() => {
-    // Push не критичен: сообщение уже сохранено.
-  });
+    ).catch(() => {
+      // Push не критичен: сообщение уже сохранено.
+    });
+  }
 }

@@ -35,6 +35,24 @@ import {
 import { MAX_ASSISTANT_PROMPT_LENGTH } from "./assistant";
 import { blockReason } from "./moderation";
 import { canAddToGroup, inviteCodeOf, unreadMentions } from "./group-extras";
+import {
+  CHANNEL_RIGHT,
+  channelMeta,
+  hasRight,
+  isBannedFromChannel,
+  isChannel,
+  isPublicChannel,
+  MAX_CHANNEL_POST_LENGTH,
+  MAX_CHANNEL_SUBSCRIBERS,
+  postingTooFast,
+  requireRight,
+  rightsBits,
+  rightsView,
+  roleIn,
+  subscribersCount,
+  type ChannelRightsView,
+  type ChannelRole,
+} from "./channels";
 import { fullName } from "./phone";
 import { presenceFor } from "./privacy";
 import {
@@ -45,9 +63,11 @@ import {
   deleteMessages,
   insertChat,
   insertMessage,
+  isMember,
   lastMessageOf,
   mapMessage,
   markChatRead,
+  maxSeqOf,
   memberChat,
   memberIdsOf,
   memberOf,
@@ -164,9 +184,20 @@ export { isOnline } from "./privacy";
 
 export type ReactionSummary = { emoji: string; count: number; mine: boolean };
 
+// Сводка канала для списка чатов: публичное имя, роль и можно ли писать.
+export type ChannelSummary = {
+  username: string | null;
+  role: ChannelRole;
+  canPost: boolean;
+  // Права админа (у подписчика все false) и запрет пересылки — клиент по ним
+  // решает, что показать в меню поста, не запрашивая «О канале».
+  rights: ChannelRightsView;
+  protectedContent: boolean;
+};
+
 export type ChatSummary = {
   id: string;
-  kind: "dm" | "group" | "saved" | "system";
+  kind: "dm" | "group" | "channel" | "saved" | "system";
   name: string; // username собеседника или название группы
   fullName: string | null; // «Имя Фамилия» собеседника в личном чате
   online: boolean;
@@ -198,6 +229,7 @@ export type ChatSummary = {
   memberSince: number | null; // когда собеседник зарегистрировался
   pinned: boolean; // пользователь закрепил чат вверху списка
   mentions: number; // непрочитанные сообщения группы, где вас упомянули @логином
+  channel?: ChannelSummary; // только у каналов
 };
 
 export type TypingActivity = { username: string; kind: TypingKind };
@@ -221,6 +253,9 @@ export type ChatMessageView = {
   forwardedFrom: string | null; // username автора оригинала у пересланных
   transcript: string | null; // расшифровка голосового, если её уже сделали
   albumId: string | null; // общий у фото/видео, отправленных одним альбомом
+  // Только у постов канала: просмотры и подпись автора (если включены подписи).
+  views?: number;
+  signature?: string | null;
 };
 
 export type AttachmentView = {
@@ -387,9 +422,11 @@ type MembershipRow = {
 // старым сборкам этот вид чата не показываем, они приняли бы его за личку.
 export async function listChats(
   userId: string,
-  options: { includeSystem?: boolean } = {},
+  options: { includeSystem?: boolean; includeChannels?: boolean } = {},
 ): Promise<{ chats: ChatSummary[]; folders: FolderView[] }> {
   const includeSystem = options.includeSystem === true;
+  // Каналы отдаём только сборкам, которые их знают: старые не разберут вид «channel».
+  const includeChannels = options.includeChannels === true;
   // У каждого есть чат с Kilin и «Избранное». До карт имён: иначе при
   // первом заходе только что созданный Kilin звался бы «Пользователь».
   if (ownChatsMissing(userId, includeSystem)) write(() => ensureOwnChats(userId, { includeSystem }));
@@ -444,9 +481,49 @@ export async function listChats(
     for (const row of rows) {
       const kind = row.kind as ChatSummary["kind"];
       if (kind === "system" && !includeSystem) continue;
+      if (kind === "channel" && !includeChannels) continue;
       const last = lastMessageOf(row.id);
       const pinned = pinnedChats.includes(row.id);
       const muted = row.muted === 1;
+
+      if (kind === "channel") {
+        const chat = chatById(row.id);
+        const meta = channelMeta(row.id);
+        // Заблокированный администрацией канал пропадает из списка.
+        if (!chat || !meta || meta.banned) continue;
+        const member = memberOf(row.id, userId);
+        summaries.push({
+          id: row.id,
+          kind: "channel",
+          name: row.title ?? "Канал",
+          fullName: null,
+          online: false,
+          lastSeenAt: null,
+          lastSeenHidden: false,
+          avatar: row.avatar,
+          emoji: row.emoji,
+          color: row.color,
+          gradient: row.gradient,
+          membersCount: row.members,
+          muted,
+          typing: [],
+          typingActivity: [],
+          lastMessage: lastView(last, false, false),
+          unread: unreadCount(row.id, userId, row.read_seq),
+          stranger: false,
+          memberSince: null,
+          pinned,
+          mentions: 0,
+          channel: {
+            username: meta.username,
+            role: roleIn(chat, member) ?? "subscriber",
+            canPost: (rightsBits(chat, member) & CHANNEL_RIGHT.post) !== 0,
+            rights: rightsView(rightsBits(chat, member)),
+            protectedContent: meta.protectedContent,
+          },
+        });
+        continue;
+      }
 
       if (kind === "saved") {
         summaries.push({
@@ -578,6 +655,8 @@ export async function getChatMessages(
   userId: string,
   markRead: boolean,
   limit?: number,
+  // preview — посмотреть публичный канал, не вступая в него (только чтение).
+  options: { preview?: boolean } = {},
 ): Promise<{
   messages: ChatMessageView[];
   total: number;
@@ -586,9 +665,11 @@ export async function getChatMessages(
   pinned: PinnedView[];
   scheduled: ScheduledView[];
 } | null> {
-  if (!memberChat(chatId, userId)) return null;
+  const member = memberChat(chatId, userId);
+  const previewOnly = !member && options.preview === true && isPublicChannel(chatId);
+  if (!member && !previewOnly) return null;
   announceAll(deliverDue());
-  if (markRead) {
+  if (markRead && !previewOnly) {
     // Отметка пишется, только если действительно сдвинулась.
     const top = stmt("SELECT MAX(seq) AS seq FROM messages WHERE chat_id = ?").get(chatId) as { seq: number | null };
     const member = memberOf(chatId, userId);
@@ -612,7 +693,10 @@ export async function getChatMessages(
       ...[...replies.values()].map((m) => m.senderId),
       ...[...pinnedMessages.values()].map((m) => m.senderId),
     ]);
-    const senderName = senderNameFrom(users);
+    // Посты канала — от имени канала, а не того админа, кто их написал.
+    const isChannelChat = chat.kind === "channel";
+    const meta = isChannelChat ? channelMeta(chatId) : null;
+    const senderName = isChannelChat ? () => chat.title ?? "Канал" : senderNameFrom(users);
 
     const reactions = new Map<string, { emoji: string; userId: string }[]>();
     for (const r of stmt(
@@ -625,7 +709,7 @@ export async function getChatMessages(
 
     // Для своих: прочитано, если кто-то из других участников дочитал до него.
     // В «Избранном» читать некому — там всё сразу прочитано.
-    const othersRead = othersReadSeq(chatId, userId);
+    const othersRead = isChannelChat ? 0 : othersReadSeq(chatId, userId);
     const messages: ChatMessageView[] = rows.map((m) => {
       const sender = users.get(m.senderId);
       const reply = m.replyTo ? replies.get(m.replyTo) : undefined;
@@ -634,12 +718,12 @@ export async function getChatMessages(
         text: m.text,
         timestamp: m.timestamp,
         sender: senderName(m.senderId),
-        senderAvatar: sender?.avatar ?? null,
-        senderEmoji: sender?.emoji ?? null,
-        senderColor: sender?.color ?? null,
-        senderGradient: sender?.gradient ?? null,
+        senderAvatar: isChannelChat ? chat.avatar : (sender?.avatar ?? null),
+        senderEmoji: isChannelChat ? chat.emoji : (sender?.emoji ?? null),
+        senderColor: isChannelChat ? chat.color : (sender?.color ?? null),
+        senderGradient: isChannelChat ? chat.gradient : (sender?.gradient ?? null),
         isOwn: m.senderId === userId,
-        read: m.senderId === userId && chat.kind !== "saved" ? othersRead >= m.seq : true,
+        read: m.senderId === userId && chat.kind !== "saved" && !isChannelChat ? othersRead >= m.seq : true,
         reactions: summarizeReactions(reactions.get(m.id) ?? [], userId),
         reply: reply
           ? {
@@ -657,6 +741,9 @@ export async function getChatMessages(
         forwardedFrom: m.forwardedFrom,
         transcript: m.transcript,
         albumId: m.albumId,
+        ...(isChannelChat
+          ? { views: m.views, signature: meta?.signatures ? (sender?.username ?? null) : null }
+          : {}),
       };
     });
 
@@ -690,11 +777,16 @@ export async function getMessageMedia(
   messageId: string,
   userId: string,
 ): Promise<{ mime: string; data: Buffer } | null> {
+  // Участнику — вложение любого его чата; всем — вложения публичного канала
+  // (его можно смотреть без вступления). Заблокированный канал не отдаём.
   const row = stmt(`
     SELECT md.mime, md.data FROM messages m
-    JOIN chat_members cm ON cm.chat_id = m.chat_id AND cm.user_id = ?
+    LEFT JOIN chat_members cm ON cm.chat_id = m.chat_id AND cm.user_id = ?
     JOIN media md ON md.id = m.media_id
-    WHERE m.id = ? AND m.chat_id = ?`).get(userId, messageId, chatId) as { mime: string; data: Buffer } | undefined;
+    WHERE m.id = ? AND m.chat_id = ?
+      AND NOT EXISTS (SELECT 1 FROM channels b WHERE b.chat_id = m.chat_id AND b.banned = 1)
+      AND (cm.user_id IS NOT NULL
+        OR EXISTS (SELECT 1 FROM channels p WHERE p.chat_id = m.chat_id AND p.username IS NOT NULL))`).get(userId, messageId, chatId) as { mime: string; data: Buffer } | undefined;
   return row ?? null;
 }
 
@@ -710,6 +802,8 @@ type SendResult =
       // Не первое фото альбома: push уже ушёл с первым.
       albumFollowUp: boolean;
       groupTitle: string | null;
+      // Пост в канале: название канала для push (у канала нет «отправителя»).
+      channelTitle: string | null;
       // Написали Kilin — пора отвечать.
       assistantChat: boolean;
       recipients: { id: string; username: string | null; muted: boolean; mentioned?: boolean }[];
@@ -766,8 +860,16 @@ export async function sendMessage(
     // Длинные тексты — только для Kilin: людям лимит прежний.
     const assistantChat = chat.kind === "dm" && senderId !== SUPPORT_USER_ID && companion === SUPPORT_USER_ID;
     const toAssistantChat = chat.kind === "dm" && (companion === SUPPORT_USER_ID || senderId === SUPPORT_USER_ID);
-    if (!toAssistantChat && trimmed.length > MAX_MESSAGE_LENGTH) {
-      return { ok: false, reason: `Не длиннее ${MAX_MESSAGE_LENGTH} символов` };
+    const lengthLimit = chat.kind === "channel" ? MAX_CHANNEL_POST_LENGTH : MAX_MESSAGE_LENGTH;
+    if (!toAssistantChat && trimmed.length > lengthLimit) {
+      return { ok: false, reason: `Не длиннее ${lengthLimit} символов` };
+    }
+
+    // В канал пишут только владелец и админы с правом публикации.
+    if (chat.kind === "channel") {
+      const allowed = requireRight(chat, senderId, "post", "В канал пишут только админы");
+      if (!allowed.ok) return allowed;
+      if (postingTooFast(chatId, senderId)) return { ok: false, reason: "Слишком часто — подождите минуту" };
     }
 
     // Личка с заблокированным: ни туда, ни обратно.
@@ -793,6 +895,7 @@ export async function sendMessage(
           duplicate: true,
           albumFollowUp: false,
           groupTitle: null,
+          channelTitle: null,
           assistantChat: false,
           recipients: [],
         };
@@ -839,6 +942,7 @@ export async function sendMessage(
       duplicate: false,
       albumFollowUp,
       groupTitle: chat.kind === "group" ? (chat.title ?? "Группа") : null,
+      channelTitle: chat.kind === "channel" ? (chat.title ?? "Канал") : null,
       assistantChat,
       // Остальные участники — им уходит push. muted — персональный мьют чата.
       recipients: recipientsOf(chatId, senderId, trimmed),
@@ -863,13 +967,22 @@ export async function editMessage(
     const chat = memberChat(chatId, userId);
     if (!chat) return { ok: false as const, reason: "Чат не найден" };
     const limit =
-      chat.kind === "dm" && companionOf(chatId, userId) === SUPPORT_USER_ID ? MAX_ASSISTANT_PROMPT_LENGTH : MAX_MESSAGE_LENGTH;
+      chat.kind === "channel"
+        ? MAX_CHANNEL_POST_LENGTH
+        : chat.kind === "dm" && companionOf(chatId, userId) === SUPPORT_USER_ID
+          ? MAX_ASSISTANT_PROMPT_LENGTH
+          : MAX_MESSAGE_LENGTH;
     if (trimmed.length > limit) {
       return { ok: false as const, reason: `Не длиннее ${limit} символов` };
     }
     const message = messageIn(chatId, messageId);
     if (!message) return { ok: false as const, reason: "Сообщение не найдено" };
-    if (message.senderId !== userId) return { ok: false as const, reason: "Можно править только свои" };
+    // В канале чужие посты правит админ с правом «править»; свои — тот, кто ещё может публиковать.
+    const mayEdit =
+      chat.kind === "channel"
+        ? hasRight(chat, userId, "edit") || (message.senderId === userId && hasRight(chat, userId, "post"))
+        : message.senderId === userId;
+    if (!mayEdit) return { ok: false as const, reason: "Можно править только свои" };
     stmt("UPDATE messages SET text = ?, edited = 1 WHERE id = ?").run(trimmed, messageId);
     return { ok: true as const };
   });
@@ -888,9 +1001,11 @@ export async function deleteMessage(
     if (!target) return { ok: false as const, reason: "Сообщение не найдено" };
     // В чате с Kilin можно убрать и его ответ, в «Системных уведомлениях» — любое.
     const ownOrAssistant =
-      target.senderId === userId ||
-      chat.kind === "system" ||
-      (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && companionOf(chatId, userId) === SUPPORT_USER_ID);
+      chat.kind === "channel"
+        ? hasRight(chat, userId, "delete") || (target.senderId === userId && hasRight(chat, userId, "post"))
+        : target.senderId === userId ||
+          chat.kind === "system" ||
+          (target.senderId === SUPPORT_USER_ID && chat.kind === "dm" && companionOf(chatId, userId) === SUPPORT_USER_ID);
     if (!ownOrAssistant) {
       return { ok: false as const, reason: "Можно удалять только свои" };
     }
@@ -1061,9 +1176,19 @@ export async function createGroup(
   return { ok: true, chatId, skipped };
 }
 
+// Что знает о канале его экран «О канале».
+export type ChannelInfo = {
+  username: string | null;
+  description: string;
+  signatures: boolean;
+  protectedContent: boolean;
+  role: ChannelRole;
+  rights: ChannelRightsView;
+};
+
 export type ChatInfo = {
   id: string;
-  kind: "dm" | "group" | "saved" | "system";
+  kind: "dm" | "group" | "channel" | "saved" | "system";
   title: string;
   avatar: string | null;
   emoji: string | null;
@@ -1084,7 +1209,11 @@ export type ChatInfo = {
     gradient: number | null;
     admin: boolean;
     online: boolean;
+    // Только у админов канала: роль и права.
+    role?: ChannelRole;
+    rights?: ChannelRightsView;
   }[];
+  channel?: ChannelInfo; // только у каналов
 };
 
 export async function getChatInfo(chatId: string, userId: string): Promise<ChatInfo | null> {
@@ -1123,6 +1252,53 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
             online: u ? presenceFor(userId, u).online : false,
           };
         }),
+      };
+    }
+
+    if (chat.kind === "channel") {
+      const meta = channelMeta(chatId);
+      if (!meta) return null;
+      // Подписчиков не отдаём (их тысячи, список — только админам и постранично);
+      // здесь — админы: их видят все.
+      const admins = membersOf(chatId).filter((m) => m.admin);
+      const users = usersByIds(admins.map((m) => m.userId));
+      const bits = rightsBits(chat, me);
+      return {
+        id: chat.id,
+        kind: "channel" as const,
+        title: chat.title ?? "Канал",
+        avatar: chat.avatar,
+        emoji: chat.emoji,
+        color: chat.color,
+        gradient: chat.gradient,
+        membersCount: subscribersCount(chatId),
+        muted,
+        isAdmin: me?.admin === true,
+        inviteCode: hasRight(chat, userId, "invite") ? inviteCodeOf(chatId) : null,
+        members: admins.map((m) => {
+          const u = users.get(m.userId);
+          return {
+            id: m.userId,
+            username: u?.username ?? null,
+            fullName: u ? fullName(u.firstName, u.lastName) || null : null,
+            avatar: u?.avatar ?? null,
+            emoji: u?.emoji ?? null,
+            color: u?.color ?? null,
+            gradient: u?.gradient ?? null,
+            admin: true,
+            online: u ? presenceFor(userId, u).online : false,
+            role: roleIn(chat, m) ?? ("admin" as const),
+            rights: rightsView(rightsBits(chat, m)),
+          };
+        }),
+        channel: {
+          username: meta.username,
+          description: meta.description,
+          signatures: meta.signatures,
+          protectedContent: meta.protectedContent,
+          role: roleIn(chat, me) ?? "subscriber",
+          rights: rightsView(bits),
+        },
       };
     }
 
@@ -1296,6 +1472,48 @@ export async function addGroupMembers(
   return { ok: true, added: toAdd.map((u) => u.username), skipped };
 }
 
+// Добавить людей в канал: право «приглашать»; кто запретил приглашать себя
+// или в чёрном списке канала — пропускаются.
+export async function addChannelMembers(
+  chatId: string,
+  userId: string,
+  usernames: string[],
+): Promise<{ ok: true; added: string[]; skipped: string[] } | { ok: false; reason: string }> {
+  const chat = chatById(chatId);
+  if (!chat || chat.kind !== "channel" || !memberOf(chatId, userId)) return { ok: false, reason: "Канал не найден" };
+  const allowed = requireRight(chat, userId, "invite", "Добавлять людей могут только админы с таким правом");
+  if (!allowed.ok) return allowed;
+  if (usernames.length > 100) return { ok: false, reason: "За раз можно добавить не больше 100 человек" };
+
+  const toAdd: { id: string; username: string }[] = [];
+  const skipped: string[] = [];
+  let count = subscribersCount(chatId);
+  for (const raw of usernames) {
+    const normalized = normalizeUsername(raw);
+    if (!normalized) continue;
+    const user = userByUsername(normalized);
+    if (!user) return { ok: false, reason: `Пользователь @${normalized} не найден` };
+    if (isMember(chatId, user.id) || toAdd.some((u) => u.id === user.id)) continue;
+    if (!canAddToGroup(userId, user.id) || isBannedFromChannel(chatId, user.id)) {
+      skipped.push(normalized);
+      continue;
+    }
+    if (count >= MAX_CHANNEL_SUBSCRIBERS) {
+      return { ok: false, reason: `В канале не больше ${MAX_CHANNEL_SUBSCRIBERS} подписчиков` };
+    }
+    count += 1;
+    toAdd.push({ id: user.id, username: normalized });
+  }
+  if (toAdd.length === 0 && skipped.length > 0) return { ok: false, reason: skippedReason(skipped) };
+  if (toAdd.length > 0) {
+    write(() => {
+      const seq = maxSeqOf(chatId);
+      toAdd.forEach((u) => addMember(chatId, u.id, { readSeq: seq }));
+    });
+  }
+  return { ok: true, added: toAdd.map((u) => u.username), skipped };
+}
+
 export function skippedReason(skipped: string[]): string {
   const names = skipped.map((name) => `@${name}`).join(", ");
   return skipped.length === 1
@@ -1384,7 +1602,7 @@ const TYPING_TTL_MS = 5000;
 // kind: text — печатает, voice — записывает голосовое, video — кружок;
 // null — перестал (запись отменили или отправили).
 export async function setTyping(chatId: string, userId: string, kind: TypingKind | null = "text"): Promise<void> {
-  if (!memberOf(chatId, userId)) return;
+  if (!memberOf(chatId, userId) || isChannel(chatId)) return;
   if (kind === null) {
     markTyping(chatId, userId, 0);
     return;
@@ -1400,17 +1618,33 @@ export async function forwardMessage(
   messageId: string,
   targetChatId: string,
 ): Promise<
-  | { ok: true; recipients: { id: string; username: string | null; muted: boolean }[] }
+  | {
+      ok: true;
+      messageId: string;
+      // Переслали в канал: push идёт от имени канала.
+      channelTitle: string | null;
+      recipients: { id: string; username: string | null; muted: boolean }[];
+    }
   | { ok: false; reason: string }
 > {
   return write(() => {
-    if (!memberChat(sourceChatId, userId)) {
+    const source = memberChat(sourceChatId, userId);
+    if (!source) {
       return { ok: false as const, reason: "Чат с сообщением не найден" };
+    }
+    const sourceMeta = source.kind === "channel" ? channelMeta(source.id) : null;
+    if (sourceMeta?.protectedContent) {
+      return { ok: false as const, reason: "Автор канала запретил пересылку постов" };
     }
     const target = memberChat(targetChatId, userId);
     if (!target) return { ok: false as const, reason: "Чат для пересылки не найден" };
     if (target.kind === "system") {
       return { ok: false as const, reason: "В системные уведомления писать нельзя" };
+    }
+    if (target.kind === "channel") {
+      const allowed = requireRight(target, userId, "post", "В канал пишут только админы");
+      if (!allowed.ok) return allowed;
+      if (postingTooFast(targetChatId, userId)) return { ok: false as const, reason: "Слишком часто — подождите минуту" };
     }
     // Как и обычная отправка: пересылкой в личку блокировку не обойти.
     if (target.kind === "dm") {
@@ -1422,16 +1656,26 @@ export async function forwardMessage(
     const message = messageIn(sourceChatId, messageId);
     if (!message) return { ok: false as const, reason: "Сообщение не найдено" };
     const originalAuthor =
-      message.forwardedFrom ?? (message.senderId === SYSTEM_SENDER_ID ? null : (userById(message.senderId)?.username ?? null));
+      message.forwardedFrom ??
+      (source.kind === "channel"
+        ? (source.title ?? "Канал")
+        : message.senderId === SYSTEM_SENDER_ID
+          ? null
+          : (userById(message.senderId)?.username ?? null));
 
-    insertMessage({
+    const copy = insertMessage({
       chatId: targetChatId,
       senderId: userId,
       text: message.text,
       attachment: message.attachment,
       forwardedFrom: originalAuthor,
     });
-    return { ok: true as const, recipients: recipientsOf(targetChatId, userId) };
+    return {
+      ok: true as const,
+      messageId: copy.id,
+      channelTitle: target.kind === "channel" ? (target.title ?? "Канал") : null,
+      recipients: recipientsOf(targetChatId, userId),
+    };
   });
 }
 

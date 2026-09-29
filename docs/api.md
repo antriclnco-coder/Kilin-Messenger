@@ -85,7 +85,7 @@
 
 ## Чаты
 
-`GET /api/chats[?system=1]` → `{chats: [ChatSummary], folders: [{id, name, emoji, chatIds}]}`.
+`GET /api/chats[?system=1][&channels=1]` → `{chats: [ChatSummary], folders: [{id, name, emoji, chatIds}]}`.
 
 ```
 ChatSummary {
@@ -98,9 +98,14 @@ ChatSummary {
   typingActivity: [{username, kind: "text"|"voice"|"video"}],  // печатает / голосовое / кружок
   lastMessage: {text, timestamp, isOwn, read, attachment: "image"|"video"|"audio"|null} | null,
   unread, stranger, memberSince, pinned,
-  mentions               // непрочитанные сообщения группы с @вашим_логином
+  mentions,              // непрочитанные сообщения группы с @вашим_логином
+  channel?               // только у kind "channel": {username: string | null, role: "owner" | "admin" | "subscriber", canPost, rights: {post, edit, delete, invite, manage}, protectedContent}
 }
 ```
+
+`kind: "channel"` — канал (см. «Каналы»); `name` — название, `membersCount` —
+подписчики. Каналы отдаются только с `?channels=1`: старые сборки не знают
+вид `channel`, поэтому без параметра каналов в списке нет.
 
 Сервер сам заводит каждому «Избранное» и чат с Kilin. Порядок: закреплённые
 пользователем, затем «Системные уведомления», «Избранное», Kilin, остальные
@@ -124,8 +129,8 @@ ChatSummary {
 | `POST /api/chats/:id/typing` | необязательно `{kind: "text" \| "voice" \| "video" \| "stop"}` (без тела — `text`) | `{ok}`; метка живёт 5 с, `stop` снимает; иное — 400 |
 | `GET /api/chats/:id/search?q=` | до 100 символов | `{results: [{id, text, sender, isOwn, timestamp, attachment, fromEnd}]}` — новые первыми, до 50 |
 | `GET /api/search?q=` | поиск по всем своим чатам, 2–100 символов; 60 в минуту | `{results: [{chatId, chatKind, chatName, id, text, sender, isOwn, timestamp, attachment, fromEnd}]}` — новые первыми, до 50 |
-| `GET /api/invite/:code` | ссылка-приглашение; 30 в минуту | `{invite: {code, chatId, title, avatar, emoji, color, gradient, membersCount, isMember}}`; 404 — ссылка недействительна |
-| `POST /api/invite/:code` | — | `{ok, chatId}` — вступил (уже участник — тоже ok); 400 — ссылка недействительна или группа полна |
+| `GET /api/invite/:code` | ссылка-приглашение; 30 в минуту | `{invite: {kind: "group" \| "channel", description, code, chatId, title, avatar, emoji, color, gradient, membersCount, isMember}}`; `description` — только у канала; 404 — ссылка недействительна |
+| `POST /api/invite/:code` | — | `{ok, chatId}` — вступил или подписался (уже участник — тоже ok); 400 — ссылка недействительна, группа полна, вас удалили из канала |
 
 Ссылка-приглашение для людей — `https://<сервер>/join/<code>`: страница
 открывает `kilin://join/<code>` в приложении. Упоминание — `@логин` в
@@ -133,6 +138,68 @@ ChatSummary {
 даже если чат у него без звука (текст — «Упомянул(а) вас: …»).
 | `GET /api/folders` | — | `{folders}` |
 | `PUT /api/folders` | `{folders: [{id?, name (≤ 24), emoji?, chatIds}]}` — весь список, до 10 | `{ok, folders}` |
+
+## Каналы
+
+Канал — чат вида `channel` (`chn:<случайный id>`): пишут владелец и админы с
+правом публикации, остальные — подписчики (читают, ставят реакции, видят
+просмотры). Публичный канал имеет имя `@username` (латиница, цифры, `_`,
+5–32 символа, с буквы; без учёта регистра; не занято ни каналом, ни человеком,
+не служебное): его находят поиском и открывают по ссылке
+`https://<сервер>/c/<имя>` (страница открывает `kilin://channel/<имя>`).
+Частный канал — только по ссылке-приглашению (та же `/join/<код>` и
+`/api/invite/:code`, что у групп). Посты публичного канала можно читать без
+подписки. Логика — `src/lib/channels.ts`.
+
+Роли: **владелец** (создатель, все права), **админ** (права `rights` —
+`post` публиковать, `edit` править и закреплять чужие посты, `delete` удалять
+чужие, `invite` добавлять людей и делать ссылку, `manage` менять канал и
+удалять подписчиков), **подписчик**. Своё сообщение автор правит и удаляет,
+пока у него есть право `post`.
+
+`Message` в канале — от имени канала: `sender` — название канала,
+`senderAvatar/Emoji/Color/Gradient` — его внешний вид, `read` всегда `true`,
+и два поля: `views` — уникальные просмотры (каждый человек — один раз; сам
+автор не считается) и `signature` — логин автора, если в канале включены
+подписи (иначе `null`). Реакции — как везде. Текст поста — до 4000 символов.
+В каналах нет «печатает» и «кто прочитал» (403 у `readers`).
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `POST /api/chats` | `{kind: "channel", title (≤ 60), description? (≤ 255), username?, avatar?, emoji?, color?, gradient?}` — с `username` канал публичный; 10 в час, до 10 своих каналов | `{ok, chatId}` |
+| `GET /api/chats/:id` | — | для канала: `{chat: {kind: "channel", title, membersCount (подписчики), isAdmin, inviteCode (при праве invite), members: [админы и владелец: {…, role, rights}], channel: {username, description, signatures, protectedContent, role, rights: {post, edit, delete, invite, manage}}}}` — подписчиков в `members` нет |
+| `POST /api/chats/:id` | `{action: "update", title?, description?, username? (null — сделать частным), avatar?, emoji?, color?, gradient?, signatures?, protectedContent?}` | право `manage` |
+| | `{action: "addMembers", usernames}` | право `invite`; как у групп (`groupInvites`, чёрный список канала пропускается); до 100 за раз |
+| | `{action: "removeMember", memberId}` / `{action: "unbanMember", memberId}` | право `manage`: удалить подписчика — он в чёрном списке и не вернётся ни по имени, ни по ссылке; админа удаляет только владелец |
+| | `{action: "setAdmin", memberId, admin, rights?: {post, edit, delete, invite, manage}}` | только владелец; без `rights` — `post, edit, delete, invite`; хотя бы одно право |
+| | `{action: "transferOwner", memberId}` | только владелец; прежний становится админом со всеми правами |
+| | `{action: "deleteChannel"}` | только владелец; вместе с постами и именем |
+| | `{action: "leave"}` | подписчик и админ; владелец — 400 (передать или удалить) |
+| | `mute` / `unmute` / `pin` / `unpin` / `inviteLink` / `resetInviteLink` | как у групп; ссылкой управляет админ с правом `invite` |
+| `GET /api/chats/:id/members?filter=subscribers\|admins\|banned&offset=0&limit=50` | — | `{members: [{id, username, fullName, avatar, emoji, color, gradient, role, rights}], total}`; только админам, `limit` до 100 |
+| `POST /api/chats/:id/views` | `{ids: [id поста]}` до 100 | `{ok}` — отметить просмотры (только подписчик; 120 в минуту) |
+| `GET /api/channels/:username` | — | `{channel: {chatId, username, title, description, avatar, emoji, color, gradient, subscribers, isMember}}` — карточка публичного канала; 404 — нет такого |
+| `POST /api/channels/:username` | — | `{ok, chatId}` — подписаться (30 в минуту); 400 — вас удалили из канала или он полон |
+| `GET /api/channels/:username/messages?limit=30` | — | `{channel, messages, total, pinned}` — посты без подписки (до 50), только чтение: просмотры и «прочитано» не считаются; вложения отдаются по обычному `.../media` |
+| `GET /api/search/channels?q=` | 2–64 символа; 60 в минуту | `{channels: [карточка как в GET /api/channels/:username]}` — публичные каналы по имени, названию и описанию, до 20 |
+| `GET /api/channel-username?username=[&chatId=]` | — | `{available, reason}` — свободно ли имя (для своего канала — `chatId`) |
+
+- Публиковать (`POST .../messages`, в том числе отложенное `sendAt`) может
+  только владелец и админ с правом `post`, иначе 400 «В канал пишут только
+  админы»; не чаще 20 постов в минуту от одного автора.
+- Править (`edit`), удалять (`delete`) и закреплять (`pin`) чужие посты
+  можно с правами `edit`, `delete` и `edit`.
+- `protectedContent: true` — пересылать посты канала нельзя (400).
+  Пересылка из канала подписана названием канала (`forwardedFrom`).
+- Push подписчикам приходит порциями от имени канала: заголовок — название
+  канала, текст — пост; у канала без звука (`mute`) push не идёт.
+- Жалоба на канал — `POST /api/report {chatId, reason}` (публичный канал —
+  без подписки, закрытый — только участнику).
+- Заблокировать канал администрацией — `node deploy/channel-ban.mjs @имя`:
+  он пропадает из поиска и списков, посты не отдаются, писать нельзя.
+- Владелец удалил аккаунт — канал получает самый давний админ (нет админов —
+  канал удаляется); подписчик — просто выходит.
+- Предел подписчиков — `KILIN_CHANNEL_MAX_SUBSCRIBERS` (50 000).
 
 ## Сообщения
 
@@ -149,7 +216,8 @@ Message {
   reactions: [{emoji, count, mine}],
   reply: {id, sender, text, attachment} | null,
   attachment: {kind: "image"|"video"|"audio", name, url, width?, height?, round?} | null,
-  edited, forwardedFrom, transcript, albumId
+  edited, forwardedFrom, transcript, albumId,
+  views?, signature?                    // только в каналах, см. «Каналы»
 }
 pinned:    [{id, text, sender, attachment, timestamp}]   // последнее закреплённое первым
 scheduled: [{id, text, sendAt, attachment, replyTo}]     // только свои
@@ -303,6 +371,8 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 - `GET /api/health` → `{ok: true}` — для скриптов и мониторинга.
 - `GET /profile/:username` — HTML-страница, открывает
   `kilin://profile/<username>` (ссылка «Поделиться профилем»).
+- `GET /c/:username` — HTML-страница, открывает `kilin://channel/<username>`
+  (ссылка на публичный канал).
 - `POST /api/bot/reply` `{secret, username, text (≤ 1000)}` — только для
   `bot/bot.mjs` (`BOT_SECRET`): сообщение человеку в чат с Kilin от имени
   Kilin + push.

@@ -20,6 +20,27 @@ struct MessageActions {
     var readers: (Message) -> Void = { _ in }
 }
 
+/// Что человек может делать с постами канала (по своим правам): в канале
+/// все посты — от имени канала, поэтому «свои» и «чужие» решают права.
+struct ChannelPostRights: Hashable {
+    var post = false
+    var edit = false
+    var delete = false
+    /// Автор канала не запретил пересылку постов.
+    var forward = true
+
+    init(_ channel: ChannelBrief) {
+        post = channel.rights.post
+        edit = channel.rights.edit
+        delete = channel.rights.delete
+        forward = !channel.protectedContent
+    }
+
+    /// Свой пост правит и удаляет тот, кто ещё может публиковать; чужой — с правами.
+    func canEdit(_ message: Message) -> Bool { edit || (message.isOwn && post) }
+    func canDelete(_ message: Message) -> Bool { delete || (message.isOwn && post) }
+}
+
 /// Сообщение в ленте: пузырь (контент, без стекла), реакции, свайп «ответить».
 ///
 /// `Equatable` без `actions`: замыкания пересоздаются при каждой перерисовке
@@ -42,6 +63,8 @@ struct MessageRow: View, Equatable {
     var canRegenerate = false
     /// «Системные уведомления»: ответить нельзя, пожаловаться не на кого — только удалить.
     var isNotice = false
+    /// Пост канала: не «своё» и не «чужое», а посты канала — меню по правам.
+    var channel: ChannelPostRights?
     var actions: MessageActions
 
     static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
@@ -57,13 +80,15 @@ struct MessageRow: View, Equatable {
             && lhs.isAssistantReply == rhs.isAssistantReply
             && lhs.canRegenerate == rhs.canRegenerate
             && lhs.isNotice == rhs.isNotice
+            && lhs.channel == rhs.channel
     }
 
     @State private var dragOffset: CGFloat = 0
     @State private var replyTriggered = false
     @State private var heartBurst = 0
 
-    private var own: Bool { message.isOwn }
+    /// В канале все посты стоят слева, как чужие, — даже если пост написал сам админ.
+    private var own: Bool { message.isOwn && channel == nil }
     private var showAvatar: Bool { isGroup && !own }
 
     /// Порог свайпа, после которого отпускание — «ответить».
@@ -152,7 +177,7 @@ struct MessageRow: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .gesture(SwipeToReplyGesture(isEnabled: !message.isPending && !isNotice, onChange: swipeChanged, onEnd: swipeEnded))
+        .gesture(SwipeToReplyGesture(isEnabled: !message.isPending && !isNotice && (channel?.post ?? true), onChange: swipeChanged, onEnd: swipeEnded))
         .sensoryFeedback(.impact(weight: .medium), trigger: replyTriggered) { _, new in new }
     }
 
@@ -240,7 +265,7 @@ struct MessageRow: View, Equatable {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
         // Свайп VoiceOver не повторить — «Ответить» доступно действием.
-        .accessibilityAction(named: "Ответить") { if !isNotice { actions.reply(message) } }
+        .accessibilityAction(named: "Ответить") { if !isNotice && (channel?.post ?? true) { actions.reply(message) } }
         // Реакции внутри пузыря слиты с ним в один элемент — нажимаются действиями.
         .accessibilityActions {
             ForEach(message.reactions, id: \.emoji) { reaction in
@@ -527,6 +552,18 @@ struct MessageRow: View, Equatable {
 
     private func footer(tint: Color) -> some View {
         HStack(spacing: 3) {
+            // Пост канала: просмотры и подпись автора, если она включена.
+            if channel != nil {
+                if let views = message.views {
+                    Image(systemName: "eye")
+                    Text(Self.compact(views))
+                    Text("·")
+                }
+                if let signature = message.signature {
+                    Text(signature)
+                    Text("·")
+                }
+            }
             if message.edited {
                 Text("изм.")
             }
@@ -547,9 +584,19 @@ struct MessageRow: View, Equatable {
         .fixedSize()
     }
 
+    /// 1200 → «1,2K», 3 400 000 → «3,4M»: счётчик просмотров короткий.
+    static func compact(_ count: Int) -> String {
+        switch count {
+        case ..<1_000: return "\(count)"
+        case ..<1_000_000: return String(format: "%.1fK", Double(count) / 1_000).replacingOccurrences(of: ".0K", with: "K").replacingOccurrences(of: ".", with: ",")
+        default: return String(format: "%.1fM", Double(count) / 1_000_000).replacingOccurrences(of: ".0M", with: "M").replacingOccurrences(of: ".", with: ",")
+        }
+    }
+
     private var accessibilityText: String {
         var parts: [String] = []
         parts.append(own ? "Вы" : message.sender)
+        if channel != nil, let views = message.views { parts.append("просмотров: \(views)") }
         if let from = message.forwardedFrom { parts.append("переслано от \(from)") }
         if album.count > 1 {
             parts.append("альбом, \(album.count) фото и видео")
@@ -596,7 +643,7 @@ struct MessageRow: View, Equatable {
                 }
             }
             Divider()
-            if !isNotice {
+            if !isNotice && (channel?.post ?? true) {
                 Button("Ответить", systemImage: "arrowshape.turn.up.left") {
                     ChatTips.messageMenuUsed()
                     actions.reply(message)
@@ -607,12 +654,17 @@ struct MessageRow: View, Equatable {
                     UIPasteboard.general.string = message.text
                 }
             }
-            Button("Переслать", systemImage: "arrowshape.turn.up.right") {
-                ChatTips.messageMenuUsed()
-                actions.forward(message)
+            if channel?.forward ?? true {
+                Button("Переслать", systemImage: "arrowshape.turn.up.right") {
+                    ChatTips.messageMenuUsed()
+                    actions.forward(message)
+                }
             }
-            Button(isPinned ? "Открепить" : "Закрепить", systemImage: isPinned ? "pin.slash" : "pin") {
-                actions.pin(message, !isPinned)
+            // В канале закрепляют админы с правом «править», в остальных чатах — по прежним правилам.
+            if channel?.edit ?? true {
+                Button(isPinned ? "Открепить" : "Закрепить", systemImage: isPinned ? "pin.slash" : "pin") {
+                    actions.pin(message, !isPinned)
+                }
             }
             if message.attachment?.kind == .audio, message.transcript == nil {
                 Button("Расшифровать", systemImage: "text.quote") { actions.transcribe(message) }
@@ -620,7 +672,17 @@ struct MessageRow: View, Equatable {
             if own && isGroup {
                 Button("Кто прочитал", systemImage: "eye") { actions.readers(message) }
             }
-            if own {
+            if let channel {
+                if channel.canEdit(message), !message.text.isEmpty || (message.attachment != nil && !isRoundVideo) {
+                    Button("Изменить", systemImage: "pencil") { actions.edit(message) }
+                }
+                if channel.canDelete(message) {
+                    Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {
+                        actions.delete(message)
+                    }
+                }
+                Button("Пожаловаться на пост", systemImage: "exclamationmark.bubble", role: .destructive) { actions.report(message) }
+            } else if own {
                 if !message.text.isEmpty || (message.attachment != nil && !isRoundVideo) {
                     Button("Изменить", systemImage: "pencil") { actions.edit(message) }
                 }

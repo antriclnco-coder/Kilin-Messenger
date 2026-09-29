@@ -101,6 +101,12 @@ struct ChatRow: View, Equatable {
     /// Имя и значки. Чат без звука — имя чуть приглушено.
     private var title: some View {
         HStack(spacing: 4) {
+            if chat.isChannel {
+                Image(systemName: "megaphone.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Канал")
+            }
             Text(chat.displayName)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(chat.muted ? AnyShapeStyle(.primary.opacity(0.7)) : AnyShapeStyle(.primary))

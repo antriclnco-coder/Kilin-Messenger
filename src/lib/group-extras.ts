@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { channelMeta, hasRight, subscribeByInvite, subscribersCount } from "./channels";
 import { idList, stmt, write, type Attachment, type ChatKind } from "./db";
 import { isBlockedBetween } from "./moderation";
 import { fullName } from "./phone";
@@ -82,10 +83,17 @@ export async function groupInviteLink(
 ): Promise<{ ok: true; code: string } | { ok: false; reason: string }> {
   return write(() => {
     const chat = chatById(chatId);
-    if (!chat || chat.kind !== "group") return { ok: false as const, reason: "Группа не найдена" };
+    if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) {
+      return { ok: false as const, reason: "Группа не найдена" };
+    }
     const member = memberOf(chatId, userId);
     if (!member) return { ok: false as const, reason: "Вы не участник этой группы" };
-    if (!member.admin) return { ok: false as const, reason: "Ссылкой управляет только админ" };
+    if (chat.kind === "channel") {
+      // Ссылку канала создаёт админ с правом «приглашать».
+      if (!hasRight(chat, userId, "invite")) return { ok: false as const, reason: "Ссылкой управляет только админ" };
+    } else if (!member.admin) {
+      return { ok: false as const, reason: "Ссылкой управляет только админ" };
+    }
     const existing = inviteCodeOf(chatId);
     if (existing && !reset) return { ok: true as const, code: existing };
     const code = newInviteCode();
@@ -101,6 +109,9 @@ export async function groupInviteLink(
 }
 
 export type InvitePreview = {
+  // group | channel: приложение по нему рисует «Вступить в группу / подписаться».
+  kind: "group" | "channel";
+  description: string | null;
   code: string;
   chatId: string;
   title: string;
@@ -121,16 +132,20 @@ function chatIdByCode(code: string): string | null {
 export async function invitePreview(code: string, userId: string): Promise<InvitePreview | null> {
   const chatId = chatIdByCode(code);
   const chat = chatId ? chatById(chatId) : null;
-  if (!chat || chat.kind !== "group") return null;
+  if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) return null;
+  const meta = chat.kind === "channel" ? channelMeta(chat.id) : null;
+  if (chat.kind === "channel" && (!meta || meta.banned)) return null;
   return {
+    kind: chat.kind,
+    description: meta ? meta.description : null,
     code,
     chatId: chat.id,
-    title: chat.title ?? "Группа",
+    title: chat.title ?? (chat.kind === "channel" ? "Канал" : "Группа"),
     avatar: chat.avatar,
     emoji: chat.emoji,
     color: chat.color,
     gradient: chat.gradient,
-    membersCount: memberIdsOf(chat.id).length,
+    membersCount: chat.kind === "channel" ? subscribersCount(chat.id) : memberIdsOf(chat.id).length,
     isMember: memberOf(chat.id, userId) !== null,
   };
 }
@@ -142,8 +157,16 @@ export async function joinByInvite(
   return write(() => {
     const chatId = chatIdByCode(code);
     const chat = chatId ? chatById(chatId) : null;
-    if (!chat || chat.kind !== "group") {
+    if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) {
       return { ok: false as const, reason: "Ссылка недействительна — попросите у админа новую" };
+    }
+    if (chat.kind === "channel") {
+      if (channelMeta(chat.id)?.banned) {
+        return { ok: false as const, reason: "Ссылка недействительна — попросите у админа новую" };
+      }
+      if (memberOf(chat.id, userId)) return { ok: true as const, chatId: chat.id };
+      const joined = subscribeByInvite(chat.id, userId);
+      return joined.ok ? { ok: true as const, chatId: chat.id } : joined;
     }
     if (memberOf(chat.id, userId)) return { ok: true as const, chatId: chat.id };
     if (memberIdsOf(chat.id).length >= MAX_GROUP_MEMBERS) {
@@ -174,6 +197,9 @@ export async function messageReaders(
   if (!memberOf(chatId, userId)) return { ok: false, reason: "Чат не найден", status: 404 };
   const message = messageIn(chatId, messageId);
   if (!message) return { ok: false, reason: "Сообщение не найдено", status: 404 };
+  if (chatById(chatId)?.kind === "channel") {
+    return { ok: false, reason: "В каналах нет отметок «прочитано» — только просмотры", status: 403 };
+  }
   if (message.senderId !== userId) return { ok: false, reason: "Это видно только автору сообщения", status: 403 };
   const rows = stmt(
     "SELECT user_id, read_seq FROM chat_members WHERE chat_id = ? AND user_id <> ? ORDER BY rowid",
@@ -281,6 +307,7 @@ export async function searchAllChats(userId: string, query: string): Promise<Glo
   for (const row of stmt(`
     SELECT m.seq, m.id, m.chat_id, m.sender_id, m.text, m.timestamp, m.att_kind, m.att_name, m.att_round, m.transcript
     FROM messages m JOIN chat_members cm ON cm.chat_id = m.chat_id AND cm.user_id = ?
+    WHERE NOT EXISTS (SELECT 1 FROM channels b WHERE b.chat_id = m.chat_id AND b.banned = 1)
     ORDER BY m.seq DESC`).iterate(userId) as IterableIterator<GlobalRow>) {
     if (++scanned > GLOBAL_SEARCH_SCAN) break;
     const haystack = [row.text, row.att_name ?? "", row.transcript ?? ""].join("\n").toLowerCase();
@@ -327,6 +354,7 @@ function chatNames(chatIds: string[], userId: string): Map<string, { kind: ChatK
     const chat = chatById(id);
     if (!chat) continue;
     if (chat.kind === "group") result.set(id, { kind: "group", name: chat.title ?? "Группа" });
+    else if (chat.kind === "channel") result.set(id, { kind: "channel", name: chat.title ?? "Канал" });
     else if (chat.kind === "saved") result.set(id, { kind: "saved", name: SAVED_TITLE });
     else if (chat.kind === "system") result.set(id, { kind: "system", name: SYSTEM_TITLE });
     else {

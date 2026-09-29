@@ -145,7 +145,7 @@ function parseIds(raw: string | null | undefined): string[] {
 export function mapChat(row: ChatRow): Chat {
   return {
     id: row.id,
-    kind: (["dm", "group", "saved", "system"].includes(row.kind) ? row.kind : "dm") as ChatKind,
+    kind: (["dm", "group", "channel", "saved", "system"].includes(row.kind) ? row.kind : "dm") as ChatKind,
     title: row.title,
     avatar: row.avatar,
     emoji: row.emoji,
@@ -190,6 +190,7 @@ type MemberRow = {
   muted: number;
   started: number;
   read_seq: number;
+  rights: number;
 };
 
 function mapMember(row: MemberRow): Member {
@@ -200,6 +201,7 @@ function mapMember(row: MemberRow): Member {
     muted: row.muted === 1,
     started: row.started === 1,
     readSeq: row.read_seq,
+    rights: row.rights ?? 0,
   };
 }
 
@@ -228,7 +230,9 @@ export function isMember(chatId: string, userId: string): boolean {
 // Чат, в котором пользователь состоит, или null.
 export function memberChat(chatId: string, userId: string): Chat | null {
   const row = stmt(
-    "SELECT c.* FROM chats c JOIN chat_members m ON m.chat_id = c.id WHERE c.id = ? AND m.user_id = ?",
+    `SELECT c.* FROM chats c JOIN chat_members m ON m.chat_id = c.id
+     WHERE c.id = ? AND m.user_id = ?
+       AND NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.chat_id = c.id AND ch.banned = 1)`,
   ).get(chatId, userId) as ChatRow | undefined;
   return row ? mapChat(row) : null;
 }
@@ -236,14 +240,18 @@ export function memberChat(chatId: string, userId: string): Chat | null {
 export function addMember(
   chatId: string,
   userId: string,
-  flags: { admin?: boolean; muted?: boolean; started?: boolean } = {},
+  flags: { admin?: boolean; muted?: boolean; started?: boolean; rights?: number; readSeq?: number } = {},
 ): void {
-  stmt("INSERT OR IGNORE INTO chat_members (chat_id, user_id, admin, muted, started) VALUES (?, ?, ?, ?, ?)").run(
+  stmt(
+    "INSERT OR IGNORE INTO chat_members (chat_id, user_id, admin, muted, started, rights, read_seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).run(
     chatId,
     userId,
     flags.admin ? 1 : 0,
     flags.muted ? 1 : 0,
     flags.started ? 1 : 0,
+    flags.rights ?? 0,
+    flags.readSeq ?? 0,
   );
 }
 
@@ -292,6 +300,7 @@ export type MessageRow = {
   client_id: string | null;
   transcript: string | null;
   album_id: string | null;
+  views: number;
 };
 
 type AttachmentColumns = Pick<
@@ -325,6 +334,7 @@ export function mapMessage(row: MessageRow): Message {
     clientId: row.client_id,
     transcript: row.transcript,
     albumId: row.album_id,
+    views: row.views ?? 0,
   };
 }
 
@@ -400,6 +410,7 @@ export function insertMessage(fields: NewMessage): Message {
     clientId: fields.clientId ?? null,
     transcript: null,
     albumId: fields.albumId ?? null,
+    views: 0,
   };
 }
 

@@ -1,5 +1,6 @@
 import { getUserFromRequest } from "@/lib/auth";
 import {
+  addChannelMembers,
   addGroupMembers,
   getChatInfo,
   leaveGroup,
@@ -9,6 +10,16 @@ import {
   updateGroup,
 } from "@/lib/chat-store";
 import { setChatPinned } from "@/lib/chat-extras";
+import {
+  deleteChannel,
+  isChannel,
+  leaveChannel,
+  removeChannelMember,
+  setChannelAdmin,
+  transferChannel,
+  updateChannel,
+  type ChannelRightsView,
+} from "@/lib/channels";
 import { groupInviteLink } from "@/lib/group-extras";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -46,6 +57,12 @@ export async function POST(request: Request, ctx: Ctx) {
     emoji?: string | null;
     color?: string | null;
     gradient?: number | null;
+    // Только у каналов.
+    description?: string;
+    username?: string | null;
+    signatures?: boolean;
+    protectedContent?: boolean;
+    rights?: Partial<ChannelRightsView>;
   };
   try {
     body = await request.json();
@@ -54,6 +71,7 @@ export async function POST(request: Request, ctx: Ctx) {
   }
 
   const { id } = await ctx.params;
+  const channel = isChannel(id);
   let result:
     | { ok: true }
     | { ok: false; reason: string }
@@ -69,6 +87,27 @@ export async function POST(request: Request, ctx: Ctx) {
       result = await setChatPinned(id, user.id, body.action === "pin");
       break;
     case "update":
+      if (channel) {
+        if (
+          (body.title !== undefined && typeof body.title !== "string") ||
+          (body.description !== undefined && typeof body.description !== "string") ||
+          (body.username != null && typeof body.username !== "string")
+        ) {
+          return Response.json({ error: "Некорректный запрос" }, { status: 400 });
+        }
+        result = await updateChannel(id, user.id, {
+          title: body.title,
+          description: body.description,
+          username: body.username,
+          avatar: body.avatar,
+          emoji: body.emoji,
+          color: body.color,
+          gradient: body.gradient,
+          signatures: typeof body.signatures === "boolean" ? body.signatures : undefined,
+          protectedContent: typeof body.protectedContent === "boolean" ? body.protectedContent : undefined,
+        });
+        break;
+      }
       result = await updateGroup(id, user.id, {
         title: body.title,
         avatar: body.avatar,
@@ -78,22 +117,47 @@ export async function POST(request: Request, ctx: Ctx) {
       });
       break;
     case "addMembers":
+      if (channel) {
+        result = await addChannelMembers(id, user.id, Array.isArray(body.usernames) ? body.usernames.map(String) : []);
+        break;
+      }
       result = await addGroupMembers(id, user.id, body.usernames ?? []);
       break;
     case "removeMember":
+    case "unbanMember":
       if (typeof body.memberId !== "string") {
         return Response.json({ error: "Некорректный запрос" }, { status: 400 });
       }
+      if (channel) {
+        result = await removeChannelMember(id, user.id, body.memberId, body.action === "unbanMember");
+        break;
+      }
+      if (body.action === "unbanMember") return Response.json({ error: "Неизвестное действие" }, { status: 400 });
       result = await removeGroupMember(id, user.id, body.memberId);
       break;
     case "setAdmin":
       if (typeof body.memberId !== "string") {
         return Response.json({ error: "Некорректный запрос" }, { status: 400 });
       }
+      if (channel) {
+        result = await setChannelAdmin(id, user.id, body.memberId, body.admin === true, body.rights);
+        break;
+      }
       result = await setGroupAdmin(id, user.id, body.memberId, body.admin === true);
       break;
     case "leave":
-      result = await leaveGroup(id, user.id);
+      result = channel ? await leaveChannel(id, user.id) : await leaveGroup(id, user.id);
+      break;
+    // Каналы: передать владельцу другому и удалить канал (только владелец).
+    case "transferOwner":
+      if (typeof body.memberId !== "string" || !channel) {
+        return Response.json({ error: "Некорректный запрос" }, { status: 400 });
+      }
+      result = await transferChannel(id, user.id, body.memberId);
+      break;
+    case "deleteChannel":
+      if (!channel) return Response.json({ error: "Некорректный запрос" }, { status: 400 });
+      result = await deleteChannel(id, user.id);
       break;
     // Ссылка-приглашение: создать (или получить действующую) и заменить новой.
     case "inviteLink":

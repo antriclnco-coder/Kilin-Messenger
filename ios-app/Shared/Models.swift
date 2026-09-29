@@ -5,7 +5,8 @@ import Foundation
 
 enum ChatKind: String, Codable, Hashable {
     /// `system` — «Системные уведомления»: только чтение, от Kilin.
-    case dm, group, saved, system
+    /// `channel` — канал: пишут админы, остальные читают.
+    case dm, group, saved, system, channel
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -110,6 +111,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var pinned: Bool
     /// Непрочитанные сообщения группы, где вас упомянули @логином.
     var mentions: Int
+    /// Только у каналов: публичное имя, ваша роль, можно ли писать.
+    var channel: ChannelBrief?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -134,9 +137,13 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         memberSince = try c.decodeIfPresent(Double.self, forKey: .memberSince)
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         mentions = try c.decodeIfPresent(Int.self, forKey: .mentions) ?? 0
+        channel = try? c.decodeIfPresent(ChannelBrief.self, forKey: .channel)
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var isChannel: Bool { kind == .channel }
+    /// Писать можно везде, кроме каналов, где нет права публикации, и «Системных уведомлений».
+    var canPost: Bool { kind == .channel ? channel?.canPost == true : kind != .system }
     /// Чат с ИИ-ассистентом Kilin.
     var isAssistant: Bool { kind == .dm && name == KilinAssistant.username }
     var isSaved: Bool { kind == .saved }
@@ -246,6 +253,9 @@ struct Message: Codable, Identifiable, Hashable {
     /// Общий у фото и видео, отправленных одним альбомом: подряд идущие
     /// с одинаковым albumId лента показывает одной сеткой.
     var albumId: String?
+    /// Только в каналах: уникальные просмотры и подпись автора (если включены подписи).
+    var views: Int?
+    var signature: String?
 
     // Только на устройстве: неотправленные сообщения и локальный файл вложения.
     var delivery: DeliveryState = .sent
@@ -253,7 +263,7 @@ struct Message: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, text, timestamp, sender, senderAvatar, senderEmoji, senderColor, senderGradient
-        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom, transcript, albumId
+        case isOwn, read, reactions, reply, attachment, edited, forwardedFrom, transcript, albumId, views, signature
     }
 
     init(from decoder: Decoder) throws {
@@ -275,6 +285,8 @@ struct Message: Codable, Identifiable, Hashable {
         forwardedFrom = try c.decodeIfPresent(String.self, forKey: .forwardedFrom)
         transcript = try c.decodeIfPresent(String.self, forKey: .transcript)
         albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
+        views = try? c.decodeIfPresent(Int.self, forKey: .views)
+        signature = try? c.decodeIfPresent(String.self, forKey: .signature)
     }
 
     /// Черновик своего сообщения, пока сервер его не подтвердил.
@@ -316,6 +328,9 @@ struct ChatMember: Codable, Identifiable, Hashable {
     var gradient: Int?
     var admin: Bool
     var online: Bool
+    /// Только у админов канала: роль и права.
+    var role: ChannelRole?
+    var rights: ChannelRights?
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
     var displayName: String {
@@ -338,8 +353,178 @@ struct ChatInfo: Codable, Hashable {
     /// Код ссылки-приглашения: только админу и если ссылку уже создали.
     var inviteCode: String?
     var members: [ChatMember]
+    /// Только у каналов: имя, описание, настройки, ваша роль и права.
+    var channel: ChannelInfo?
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+}
+
+// MARK: Каналы
+
+/// Роль в канале.
+enum ChannelRole: String, Codable, Hashable {
+    case owner, admin, subscriber
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ChannelRole(rawValue: raw) ?? .subscriber
+    }
+
+    var title: String {
+        switch self {
+        case .owner: "Владелец"
+        case .admin: "Администратор"
+        case .subscriber: "Подписчик"
+        }
+    }
+}
+
+/// Права админа канала: публиковать, править и удалять чужие посты,
+/// приглашать людей, управлять каналом.
+struct ChannelRights: Codable, Hashable {
+    var post = false
+    var edit = false
+    var delete = false
+    var invite = false
+    var manage = false
+
+    static let all = ChannelRights(post: true, edit: true, delete: true, invite: true, manage: true)
+    /// Права нового админа по умолчанию — как на сервере.
+    static let standard = ChannelRights(post: true, edit: true, delete: true, invite: true, manage: false)
+
+    init(post: Bool = false, edit: Bool = false, delete: Bool = false, invite: Bool = false, manage: Bool = false) {
+        self.post = post
+        self.edit = edit
+        self.delete = delete
+        self.invite = invite
+        self.manage = manage
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        post = try c.decodeIfPresent(Bool.self, forKey: .post) ?? false
+        edit = try c.decodeIfPresent(Bool.self, forKey: .edit) ?? false
+        delete = try c.decodeIfPresent(Bool.self, forKey: .delete) ?? false
+        invite = try c.decodeIfPresent(Bool.self, forKey: .invite) ?? false
+        manage = try c.decodeIfPresent(Bool.self, forKey: .manage) ?? false
+    }
+
+    var isEmpty: Bool { !(post || edit || delete || invite || manage) }
+
+    /// Тело запроса `setAdmin`.
+    var body: [String: Bool] {
+        ["post": post, "edit": edit, "delete": delete, "invite": invite, "manage": manage]
+    }
+}
+
+/// Канал в списке чатов (`channel` у `ChatSummary`).
+struct ChannelBrief: Codable, Hashable {
+    var username: String?
+    var role: ChannelRole
+    var canPost: Bool
+    /// Ваши права (у подписчика все выключены) и запрет пересылки постов.
+    var rights: ChannelRights
+    var protectedContent: Bool
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        role = (try? c.decodeIfPresent(ChannelRole.self, forKey: .role)) ?? .subscriber
+        canPost = try c.decodeIfPresent(Bool.self, forKey: .canPost) ?? false
+        rights = (try? c.decodeIfPresent(ChannelRights.self, forKey: .rights)) ?? ChannelRights()
+        protectedContent = try c.decodeIfPresent(Bool.self, forKey: .protectedContent) ?? false
+    }
+}
+
+/// Экран «О канале» (`channel` у `ChatInfo`).
+struct ChannelInfo: Codable, Hashable {
+    var username: String?
+    var description: String
+    var signatures: Bool
+    /// Автор запретил пересылку постов.
+    var protectedContent: Bool
+    var role: ChannelRole
+    var rights: ChannelRights
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        signatures = try c.decodeIfPresent(Bool.self, forKey: .signatures) ?? false
+        protectedContent = try c.decodeIfPresent(Bool.self, forKey: .protectedContent) ?? false
+        role = (try? c.decodeIfPresent(ChannelRole.self, forKey: .role)) ?? .subscriber
+        rights = (try? c.decodeIfPresent(ChannelRights.self, forKey: .rights)) ?? ChannelRights()
+    }
+
+    var isOwner: Bool { role == .owner }
+    var isAdmin: Bool { role != .subscriber }
+}
+
+/// Публичная ссылка на канал — её же открывает `kilin://channel/<имя>`.
+enum ChannelLink {
+    static func url(_ username: String) -> URL {
+        AppConfig.serverURL.appending(path: "c").appending(path: username)
+    }
+}
+
+/// Карточка публичного канала: поиск, ссылка, просмотр без подписки.
+struct ChannelCard: Codable, Identifiable, Hashable {
+    var chatId: String
+    var username: String
+    var title: String
+    var description: String
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var subscribers: Int
+    var isMember: Bool
+
+    var id: String { chatId }
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        chatId = try c.decode(String.self, forKey: .chatId)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Канал"
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        gradient = try c.decodeIfPresent(Int.self, forKey: .gradient)
+        subscribers = try c.decodeIfPresent(Int.self, forKey: .subscribers) ?? 0
+        isMember = try c.decodeIfPresent(Bool.self, forKey: .isMember) ?? false
+    }
+}
+
+struct ChannelResponse: Decodable { var channel: ChannelCard }
+struct ChannelSearchResponse: Decodable { var channels: [ChannelCard] }
+/// Посты публичного канала без подписки (`GET /api/channels/<имя>/messages`).
+struct ChannelPostsResponse: Decodable {
+    var channel: ChannelCard
+    var messages: [Message]
+}
+
+/// Подписчик, админ или удалённый (чёрный список) в списке для админов.
+struct ChannelPerson: Codable, Identifiable, Hashable {
+    var id: String
+    var username: String?
+    var fullName: String?
+    var avatar: String?
+    var emoji: String?
+    var color: String?
+    var gradient: Int?
+    var role: ChannelRole?
+    var rights: ChannelRights?
+
+    var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+    var displayName: String { fullName ?? username ?? "Пользователь" }
+}
+
+struct ChannelPeopleResponse: Decodable {
+    var members: [ChannelPerson]
+    var total: Int
 }
 
 /// Кто может добавлять в группы (`groupInvites` в профиле).
@@ -615,6 +800,10 @@ struct InviteLinkResponse: Decodable { var code: String }
 
 /// Группа по ссылке-приглашению (`GET /api/invite/<код>`).
 struct InvitePreview: Codable, Identifiable, Hashable {
+    /// `group` или `channel` (старый сервер вида не присылает — группа).
+    var kind: String?
+    /// Описание канала.
+    var description: String?
     var code: String
     var chatId: String
     var title: String
@@ -626,6 +815,7 @@ struct InvitePreview: Codable, Identifiable, Hashable {
     var isMember: Bool
 
     var id: String { code }
+    var isChannel: Bool { kind == "channel" }
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
 }
 struct InviteResponse: Decodable { var invite: InvitePreview }

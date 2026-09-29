@@ -59,12 +59,12 @@ export type Session = {
   ip?: string;
 };
 
-export type ChatKind = "dm" | "group" | "saved" | "system";
+export type ChatKind = "dm" | "group" | "channel" | "saved" | "system";
 
 export type Chat = {
   id: string;
   kind: ChatKind;
-  title: string | null; // название группы
+  title: string | null; // название группы или канала
   avatar: string | null; // фото группы (data-URL)
   emoji: string | null;
   color: string | null;
@@ -83,6 +83,8 @@ export type Member = {
   muted: boolean;
   started: boolean;
   readSeq: number;
+  // Права админа канала (битовая маска, channels.ts); у остальных — 0.
+  rights: number;
 };
 
 // Вложение без самих байтов: байты — в таблице media по mediaId.
@@ -114,6 +116,8 @@ export type Message = {
   transcript: string | null; // расшифровка голосового (делает iOS на устройстве)
   // Фото и видео, отправленные вместе, — одна сетка-альбом.
   albumId: string | null;
+  // Уникальные просмотры поста канала (в остальных чатах — 0).
+  views: number;
 };
 
 // Отложенное сообщение: уйдёт в чат, когда наступит sendAt.

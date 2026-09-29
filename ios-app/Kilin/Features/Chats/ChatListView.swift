@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Быстрые фильтры над списком и свои папки (общие с веб-версией).
 enum ChatFilter: Hashable {
-    case all, unread, personal, groups
+    case all, unread, personal, groups, channels
     case folder(String)
 
     /// Строка для `@SceneStorage`: выбранная папка переживает перезапуск.
@@ -12,6 +12,7 @@ enum ChatFilter: Hashable {
         case .unread: "unread"
         case .personal: "personal"
         case .groups: "groups"
+        case .channels: "channels"
         case .folder(let id): "folder:" + id
         }
     }
@@ -21,6 +22,7 @@ enum ChatFilter: Hashable {
         case "unread": self = .unread
         case "personal": self = .personal
         case "groups": self = .groups
+        case "channels": self = .channels
         default:
             if storageKey.hasPrefix("folder:") {
                 self = .folder(String(storageKey.dropFirst("folder:".count)))
@@ -97,6 +99,7 @@ struct ChatListView: View {
         case .unread: return all.filter { $0.unread > 0 }
         case .personal: return all.filter { $0.kind == .dm }
         case .groups: return all.filter { $0.kind == .group }
+        case .channels: return all.filter { $0.kind == .channel }
         case .folder:
             guard let folder = activeFolder else { return all }
             let ids = Set(folder.chatIds)
@@ -499,7 +502,7 @@ private struct GlobalSearchRow: View {
                 Label {
                     Text(hit.chatName).lineLimit(1)
                 } icon: {
-                    Image(systemName: hit.chatKind == .group ? "person.2" : "bubble.left")
+                    Image(systemName: hit.chatKind == .group ? "person.2" : hit.chatKind == .channel ? "megaphone" : "bubble.left")
                         .foregroundStyle(.secondary)
                 }
                 .font(.subheadline.weight(.semibold))

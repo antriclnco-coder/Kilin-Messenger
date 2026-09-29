@@ -1,4 +1,5 @@
 import { getUserFromRequest } from "@/lib/auth";
+import { announceMessage } from "@/lib/announce";
 import { forwardMessage } from "@/lib/chat-store";
 import { pushToUser } from "@/lib/push";
 import { scheduleAssistantReply } from "@/lib/assistant";
@@ -32,6 +33,23 @@ export async function POST(request: Request, ctx: Ctx) {
   // Переслали Kilin — он разберёт пересланное.
   if (body.chatId === assistantChatId(user.id)) {
     scheduleAssistantReply(body.chatId, user.id);
+    return Response.json({ ok: true, chatId: body.chatId });
+  }
+
+  // Переслали в канал: обычное уведомление от имени канала, порциями.
+  if (result.channelTitle) {
+    void announceMessage({
+      chatId: body.chatId,
+      messageId: result.messageId,
+      senderId: user.id,
+      senderUsername: user.username,
+      text: "Пересланное сообщение",
+      attachment: null,
+      groupTitle: null,
+      channelTitle: result.channelTitle,
+      assistantChat: false,
+      recipients: result.recipients,
+    });
     return Response.json({ ok: true, chatId: body.chatId });
   }
 

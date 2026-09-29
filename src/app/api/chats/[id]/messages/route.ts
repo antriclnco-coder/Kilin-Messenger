@@ -101,6 +101,7 @@ export async function POST(request: Request, ctx: Ctx) {
         ? { kind: body.attachment.kind, name: body.attachment.name, round: body.attachment.round === true }
         : null,
       groupTitle: result.groupTitle,
+      channelTitle: result.channelTitle,
       assistantChat: result.assistantChat,
       recipients: result.recipients,
     });

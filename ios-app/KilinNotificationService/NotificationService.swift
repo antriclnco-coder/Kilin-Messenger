@@ -42,8 +42,8 @@ final class NotificationService: UNNotificationServiceExtension {
             if KilinAssistant.isKilin(senderName), let data = KilinAssistant.avatarPNG() {
                 return INImage(imageData: data)
             }
-            // В личном чате аватар чата — это аватар собеседника.
-            if let chat, chat.kind == .dm, let dataURL = chat.avatar, let data = DataURL.decode(dataURL) {
+            // В личном чате аватар чата — это аватар собеседника, у канала — сам канал.
+            if let chat, chat.kind == .dm || chat.kind == .channel, let dataURL = chat.avatar, let data = DataURL.decode(dataURL) {
                 return INImage(imageData: data)
             }
             return nil

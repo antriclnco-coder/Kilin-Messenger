@@ -22,6 +22,10 @@ struct ChatFilterBar: View {
                     chip(.unread, title: "Непрочитанные", count: app.chatList.unreadChats)
                     chip(.personal, title: "Личные")
                     chip(.groups, title: "Группы")
+                    // Каналов нет — и вкладки нет: у большинства людей их не будет.
+                    if app.chatList.hasChannels {
+                        chip(.channels, title: "Каналы")
+                    }
                     ForEach(app.chatList.folders) { folder in
                         chip(.folder(folder.id), title: folder.label, count: app.chatList.folderUnread[folder.id] ?? 0)
                             .contextMenu { folderMenu(folder) }

@@ -34,6 +34,8 @@ enum Palette {
     static let maxMessageLength = 1000
     static let maxBioLength = 280
     static let maxGroupTitle = 60
+    static let maxChannelTitle = 60
+    static let maxChannelDescription = 255
     static let maxAvatarDataURL = 300_000
     static let maxImageDataURL = 1_500_000
     static let maxVideoDataURL = 6_000_000

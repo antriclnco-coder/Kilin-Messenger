@@ -62,49 +62,50 @@ export type ApnsSendOptions = {
 
 export type ApnsResult = { ok: true } | { ok: false; status: number; reason: string };
 
-// Одна отправка — одно HTTP/2-соединение: на serverless долгоживущий
-// клиент всё равно не переживёт заморозку функции.
-export async function sendApns(
-  deviceToken: string,
-  payload: Record<string, unknown>,
-  options: ApnsSendOptions,
-): Promise<ApnsResult> {
-  if (!apnsConfigured()) return { ok: false, status: 0, reason: "NotConfigured" };
-  const host =
-    options.environment === "production"
-      ? "https://api.push.apple.com"
-      : "https://api.sandbox.push.apple.com";
-  const topicBase = DEFAULT_TOPIC || options.topic;
-  const topic = options.pushType === "voip" ? `${topicBase}.voip` : topicBase;
+// Одно долгоживущее HTTP/2-соединение на среду (sandbox/production): Apple
+// просит не открывать новое на каждое уведомление — частые подключения она
+// может счесть атакой. Соединение переоткрывается само после обрыва
+// (error/close/goaway) и закрывается, если им долго не пользовались.
+const IDLE_CLOSE_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+const sessions = new Map<string, http2.ClientHttp2Session>();
 
-  return new Promise<ApnsResult>((resolve) => {
+function sessionFor(host: string): http2.ClientHttp2Session {
+  const existing = sessions.get(host);
+  if (existing && !existing.closed && !existing.destroyed) return existing;
+  const client = http2.connect(host);
+  const drop = () => {
+    if (sessions.get(host) === client) sessions.delete(host);
+    if (!client.closed && !client.destroyed) client.close();
+  };
+  client.on("error", drop);
+  client.on("close", drop);
+  client.on("goaway", drop);
+  client.setTimeout(IDLE_CLOSE_MS, drop);
+  sessions.set(host, client);
+  return client;
+}
+
+type Attempt = ApnsResult | { ok: false; status: 0; reason: "ConnectionError" | "Timeout" | "StreamError"; retry: true };
+
+function sendOnce(host: string, headers: http2.OutgoingHttpHeaders, payload: Record<string, unknown>): Promise<Attempt> {
+  return new Promise<Attempt>((resolve) => {
     let settled = false;
-    const finish = (result: ApnsResult) => {
+    let request: http2.ClientHttp2Stream | null = null;
+    const finish = (result: Attempt) => {
       if (settled) return;
       settled = true;
-      client.close();
+      request?.close();
       resolve(result);
     };
-
-    const client = http2.connect(host);
-    client.on("error", () => finish({ ok: false, status: 0, reason: "ConnectionError" }));
-    client.setTimeout(10_000, () => finish({ ok: false, status: 0, reason: "Timeout" }));
-
-    const headers: http2.OutgoingHttpHeaders = {
-      ":method": "POST",
-      ":path": `/3/device/${deviceToken}`,
-      authorization: `bearer ${providerToken()}`,
-      "apns-topic": topic,
-      "apns-push-type": options.pushType,
-      "apns-priority": String(options.priority ?? 10),
-      "content-type": "application/json",
-    };
-    if (options.expiration !== undefined) headers["apns-expiration"] = String(options.expiration);
-    if (options.collapseId) headers["apns-collapse-id"] = options.collapseId.slice(0, 64);
-
-    const request = client.request(headers);
+    try {
+      request = sessionFor(host).request(headers);
+    } catch {
+      return finish({ ok: false, status: 0, reason: "ConnectionError", retry: true });
+    }
     let status = 0;
     let body = "";
+    request.setTimeout(REQUEST_TIMEOUT_MS, () => finish({ ok: false, status: 0, reason: "Timeout", retry: true }));
     request.on("response", (responseHeaders) => {
       status = Number(responseHeaders[":status"] ?? 0);
     });
@@ -120,9 +121,41 @@ export async function sendApns(
       }
       finish({ ok: false, status, reason });
     });
-    request.on("error", () => finish({ ok: false, status, reason: "StreamError" }));
+    request.on("error", () => finish(status === 0 ? { ok: false, status: 0, reason: "StreamError", retry: true } : { ok: false, status, reason: "StreamError" }));
     request.end(JSON.stringify(payload));
   });
+}
+
+export async function sendApns(
+  deviceToken: string,
+  payload: Record<string, unknown>,
+  options: ApnsSendOptions,
+): Promise<ApnsResult> {
+  if (!apnsConfigured()) return { ok: false, status: 0, reason: "NotConfigured" };
+  const host =
+    options.environment === "production"
+      ? "https://api.push.apple.com"
+      : "https://api.sandbox.push.apple.com";
+  const topicBase = DEFAULT_TOPIC || options.topic;
+  const topic = options.pushType === "voip" ? `${topicBase}.voip` : topicBase;
+
+  const headers: http2.OutgoingHttpHeaders = {
+    ":method": "POST",
+    ":path": `/3/device/${deviceToken}`,
+    authorization: `bearer ${providerToken()}`,
+    "apns-topic": topic,
+    "apns-push-type": options.pushType,
+    "apns-priority": String(options.priority ?? 10),
+    "content-type": "application/json",
+  };
+  if (options.expiration !== undefined) headers["apns-expiration"] = String(options.expiration);
+  if (options.collapseId) headers["apns-collapse-id"] = options.collapseId.slice(0, 64);
+
+  // Соединение могло оборваться, пока стояло без дела, — один повтор на новом.
+  let result = await sendOnce(host, headers, payload);
+  if (!result.ok && "retry" in result) result = await sendOnce(host, headers, payload);
+  if (!result.ok && "retry" in result) return { ok: false, status: result.status, reason: result.reason };
+  return result;
 }
 
 // Токен больше недействителен: приложение удалено или токен от другой среды.

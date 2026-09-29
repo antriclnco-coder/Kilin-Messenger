@@ -14,7 +14,8 @@ struct ForwardView: View {
     private var chats: [ChatSummary] {
         let text = query.lowercased()
         return app.chatList.chats.filter {
-            !$0.isSystem && (text.isEmpty || $0.displayName.lowercased().contains(text))
+            // В канал пересылают только админы с правом публикации.
+            !$0.isSystem && $0.canPost && (text.isEmpty || $0.displayName.lowercased().contains(text))
         }
     }
 

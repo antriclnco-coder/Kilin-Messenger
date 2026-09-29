@@ -8,6 +8,7 @@ import {
   MAX_BIO_LENGTH,
 } from "./palette";
 import { cleanName, MAX_NAME_LENGTH, normalizePhone } from "./phone";
+import { channelUsernameTaken, releaseOwnedChannel } from "./channels";
 import { clientIp } from "./rate-limit";
 import { deleteChat, dropOrphanMedia, mapSession, userByEmail, userById, userByUsername } from "./rows";
 
@@ -417,7 +418,7 @@ export async function setUserIdentity(
   }
 
   const taken = stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, userId);
-  if (taken) return { ok: false, reason: "Это имя уже занято" };
+  if (taken || channelUsernameTaken(normalized)) return { ok: false, reason: "Это имя уже занято" };
 
   if (!userById(userId)) return { ok: false, reason: "Сессия недействительна" };
 
@@ -457,6 +458,13 @@ export function removeAccount(userId: string): void {
       "SELECT c.id, c.kind FROM chats c JOIN chat_members m ON m.chat_id = c.id WHERE m.user_id = ?",
     ).all(userId) as { id: string; kind: string }[];
     for (const chat of chats) {
+      if (chat.kind === "channel") {
+        const owner = stmt("SELECT created_by FROM chats WHERE id = ?").get(chat.id) as { created_by: string | null };
+        // Подписчик просто выходит; владелец передаёт канал старшему админу (нет админов — канал удаляется).
+        stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chat.id, userId);
+        if (owner.created_by === userId) releaseOwnedChannel(chat.id, userId);
+        continue;
+      }
       if (chat.kind !== "group") {
         deleteChat(chat.id); // личные, «Избранное», «Системные уведомления»
         continue;
@@ -496,7 +504,7 @@ export async function isUsernameAvailable(username: string, selfId?: string): Pr
   if (!USERNAME_PATTERN.test(normalized) || RESERVED_USERNAMES.has(normalized)) {
     return false;
   }
-  return !stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, selfId ?? "");
+  return !stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, selfId ?? "") && !channelUsernameTaken(normalized);
 }
 
 export { SESSION_TTL_MS, USERNAME_PATTERN };

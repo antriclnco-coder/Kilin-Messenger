@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { channelMeta, isPublicChannel } from "./channels";
 import { stmt, write } from "./db";
 import { chatById, isMember, messageIn, normalizeUsername, userById, userByUsername } from "./rows";
 import { SUPPORT_USER_ID } from "./support";
@@ -67,12 +68,21 @@ export async function createReport(
 
   const reporter = userById(reporterId);
   const chat = input.chatId ? chatById(input.chatId) : null;
-  if (input.chatId && (!chat || !isMember(chat.id, reporterId))) {
+  // Жаловаться можно и на публичный канал, не подписываясь на него.
+  if (input.chatId && (!chat || (!isMember(chat.id, reporterId) && !isPublicChannel(chat.id)))) {
     return { ok: false, reason: "Чат не найден" };
   }
+  const channel = chat?.kind === "channel" ? channelMeta(chat.id) : null;
   const message = chat && input.messageId ? messageIn(chat.id, input.messageId) : null;
   const normalized = normalizeUsername(input.username ?? "");
-  const target = normalized ? userByUsername(normalized) : message ? userById(message.senderId) : null;
+  // Жалоба на канал целиком (без поста) адресована его владельцу.
+  const target = normalized
+    ? userByUsername(normalized)
+    : message
+      ? userById(message.senderId)
+      : channel && chat?.createdBy
+        ? userById(chat.createdBy)
+        : null;
 
   write(() => {
     stmt(`
@@ -95,6 +105,7 @@ export async function createReport(
       `От: @${reporter?.username ?? reporterId}`,
       target ? `На: @${target.username ?? target.id}` : null,
       chat ? `Чат: ${chat.id}` : null,
+      channel ? `Канал: ${chat?.title ?? ""}${channel.username ? ` (@${channel.username})` : ""}` : null,
       `Причина: ${reason}`,
       message ? `\nСообщение:\n${message.text || "(вложение)"}` : null,
     ]
