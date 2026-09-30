@@ -43,7 +43,11 @@ struct AssistantLiveRow: View {
             Spacer(minLength: 16)
         }
         .padding(.top, 8)
-        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)))
+        // Появляется плавно; готовое сообщение встаёт на его место сразу — без «мигания».
+        .transition(.asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)),
+            removal: .identity
+        ))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(text.isEmpty ? L("Kilin отвечает") : L("Kilin отвечает: %@", "\(text)"))
     }

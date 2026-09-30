@@ -192,13 +192,29 @@ final class AssistantStream {
         }
     }
 
+    /// Текст выходит из буфера порциями каждые ~50 мс, а не кусками по мере прихода из сети:
+    /// ответ «печатается» ровно, а не скачками. Порция растёт вместе с очередью — отставание
+    /// от сервера не копится (буфер пустеет за ~0,2 с), а `done` выводит остаток сразу.
     private func scheduleFlush() {
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled else { return }
-            self?.flush()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, let self else { return }
+                self.dripStep()
+                if self.buffer.isEmpty {
+                    self.flushTask = nil
+                    return
+                }
+            }
         }
+    }
+
+    private func dripStep() {
+        guard !buffer.isEmpty else { return }
+        let count = min(buffer.count, max(4, buffer.count / 5))
+        text += buffer.prefix(count)
+        buffer.removeFirst(count)
     }
 
     private func flush() {

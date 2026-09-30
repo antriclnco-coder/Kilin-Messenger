@@ -111,6 +111,9 @@ struct ChatView: View {
                                 // Своё только что отправленное вылетает из кнопки,
                                 // остальные строки плавно уступают ему место.
                                 .modifier(SendFlight(launch: launch))
+                                // Чужое — проявляется. У Kilin живой пузырь сменяется готовым
+                                // сообщением на том же месте: второе проявление дало бы мигание.
+                                .modifier(IncomingArrival(arrivedAt: store.isAssistant ? nil : store.arrivals[row.message.id]))
                                 .modifier(FeedLift(pulse: lift, isActive: launch == nil))
                                 .id(row.id)
                             }
@@ -121,14 +124,19 @@ struct ChatView: View {
                     }
 
                     if let assistant = store.assistant {
-                        if showsAssistantLive {
-                            AssistantLiveRow(phase: assistant.phase, text: assistant.text, theme: themes.current)
-                        }
-                        if let failure = assistant.failure {
-                            AssistantFailureRow(message: failure) {
-                                Task { await store.regenerateAssistant() }
+                        // Анимация — только у живого пузыря и ошибки, не у всей ленты.
+                        VStack(spacing: 0) {
+                            if showsAssistantLive {
+                                AssistantLiveRow(phase: assistant.phase, text: assistant.text, theme: themes.current)
+                            }
+                            if let failure = assistant.failure {
+                                AssistantFailureRow(message: failure) {
+                                    Task { await store.regenerateAssistant() }
+                                }
                             }
                         }
+                        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3), value: showsAssistantLive)
+                        .animation(.smooth(duration: 0.25), value: assistant.failure)
                     }
 
                     Color.clear.frame(height: 1).id(Self.bottomID)
@@ -644,7 +652,9 @@ struct ChatView: View {
                           let text = answer.text, !text.isEmpty else { return }
                     if answer.alert { botAlert = text } else { app.notice = text }
                 }
-            }
+            },
+            // «/команды» в сообщениях бота нажимаются — только в личной переписке с ботом.
+            runCommand: chat?.isBotChat == true ? { store.sendCommand($0) } : nil
         )
     }
 

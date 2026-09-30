@@ -196,6 +196,9 @@ struct ComposerView: View {
         .animation(Self.motion, value: smartReplies.suggestions)
         .animation(Self.motion, value: mediaError)
         .animation(Self.motion, value: launching)
+        // Подсказки «/» и «@» выезжают и сворачиваются плавно, а не появляются рывком.
+        .animation(Self.motion, value: store.commandSuggestions()?.count)
+        .animation(Self.motion, value: isGroup ? store.mentionSuggestions()?.count : nil)
         .sheet(isPresented: $showSchedule) {
             SchedulePickerSheet { date in
                 Task { await store.schedule(at: date) }

@@ -14,6 +14,8 @@ struct MarkdownText: View {
 
     /// Спойлеры сообщения открыты (нажали на любой из них).
     @State private var spoilersRevealed = false
+    /// Есть обработчик — «/команды» в тексте становятся ссылками (чат с ботом).
+    @Environment(\.onCommandTap) private var onCommandTap
 
     var body: some View {
         MarkdownBlocksView(
@@ -22,12 +24,17 @@ struct MarkdownText: View {
                 foreground: foreground,
                 linkTint: linkTint,
                 underlineLinks: linkTint == foreground,
-                revealSpoilers: spoilersRevealed
+                revealSpoilers: spoilersRevealed,
+                commandLinks: onCommandTap != nil
             ),
             depth: 0
         )
         // Спойлер — ссылка со своей схемой: нажатие открывает его, а не браузер.
         .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == MarkdownInline.commandScheme {
+                onCommandTap?(url.lastPathComponent)
+                return .handled
+            }
             guard url.scheme == MarkdownInline.spoilerScheme else { return .systemAction }
             withAnimation(.easeOut(duration: 0.2)) { spoilersRevealed = true }
             return .handled
@@ -48,6 +55,21 @@ struct MarkdownText: View {
 
     static func plain(_ text: String) -> String {
         MarkdownInline.plain(text)
+    }
+}
+
+/// Нажатие на «/команду» в тексте сообщения: приходит имя без «/» (`start` или `start@bot`).
+/// nil — команды остаются обычным текстом (все чаты, кроме чата с ботом).
+/// Обработчик передаёт строка ленты, а не экран целиком: замыкание не сравнивается,
+/// и значение из общего окружения перерисовывало бы каждый текст.
+private struct CommandTapKey: EnvironmentKey {
+    static var defaultValue: ((String) -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+    var onCommandTap: ((String) -> Void)? {
+        get { self[CommandTapKey.self] }
+        set { self[CommandTapKey.self] = newValue }
     }
 }
 
@@ -75,6 +97,8 @@ enum MarkdownInline {
 
     /// Схема ссылок, которыми помечены спойлеры `||текст||`.
     static let spoilerScheme = "kilin-spoiler"
+    /// Схема ссылок, которыми помечены «/команды»: `kilin-command://run/<имя>`.
+    static let commandScheme = "kilin-command"
     /// Чем закрыт спойлер, пока его не открыли.
     static let spoilerMask: Character = "░"
 
@@ -82,7 +106,8 @@ enum MarkdownInline {
         _ text: String,
         underlineLinks: Bool = false,
         codeBackground: Color? = nil,
-        revealSpoilers: Bool = false
+        revealSpoilers: Bool = false,
+        commandLinks: Bool = false
     ) -> AttributedString {
         var result: AttributedString
         if let hit = cache.object(forKey: text as NSString) {
@@ -91,7 +116,13 @@ enum MarkdownInline {
             result = parsed(text)
             cache.setObject(Box(result), forKey: text as NSString)
         }
-        return decorated(result, underlineLinks: underlineLinks, codeBackground: codeBackground, revealSpoilers: revealSpoilers)
+        return decorated(
+            result,
+            underlineLinks: underlineLinks,
+            codeBackground: codeBackground,
+            revealSpoilers: revealSpoilers,
+            commandLinks: commandLinks
+        )
     }
 
     private static func parsed(_ text: String) -> AttributedString {
@@ -116,8 +147,34 @@ enum MarkdownInline {
                 }
             }
         }
+        markCommands(&result)
         markSpoilers(&result)
         return result
+    }
+
+    /// `/start`, `/help@my_bot`: не после буквы, цифры, «/», «@», «.», «:» (так не задеть
+    /// «и/или», «12/05» и адреса), с буквы, до 32 знаков.
+    private static let commandPattern = try? NSRegularExpression(
+        pattern: #"(?<![\w/@.:#\\])/[A-Za-z][A-Za-z0-9_]{0,31}(?:@[A-Za-z][A-Za-z0-9_]{2,31})?(?![\w/])"#
+    )
+
+    /// «/команда» → ссылка `kilin-command://run/команда`. Ссылки и `код` не трогаем.
+    /// Без обработчика в окружении ссылка снимается в `decorated`.
+    private static func markCommands(_ result: inout AttributedString) {
+        let plain = String(result.characters)
+        guard plain.contains("/"), let pattern = commandPattern else { return }
+        for match in pattern.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
+            guard let swiftRange = Range(match.range, in: plain),
+                  let lower = AttributedString.Index(swiftRange.lowerBound, within: result),
+                  let upper = AttributedString.Index(swiftRange.upperBound, within: result),
+                  let url = URL(string: "\(commandScheme)://run/\(plain[swiftRange].dropFirst())")
+            else { continue }
+            let slice = result[lower..<upper]
+            if slice.runs.contains(where: { $0.link != nil || $0.inlinePresentationIntent?.contains(.code) == true }) {
+                continue
+            }
+            result[lower..<upper].link = url
+        }
     }
 
     private static let spoilerPattern = try? NSRegularExpression(pattern: #"\|\|(?=\S)([^\n]+?)\|\|"#)
@@ -154,9 +211,18 @@ enum MarkdownInline {
         _ source: AttributedString,
         underlineLinks: Bool,
         codeBackground: Color?,
-        revealSpoilers: Bool
+        revealSpoilers: Bool,
+        commandLinks: Bool
     ) -> AttributedString {
         var result = source
+        if !commandLinks {
+            let commandRanges = result.runs
+                .filter { $0.link?.scheme == commandScheme }
+                .map(\.range)
+            for range in commandRanges {
+                result[range].link = nil
+            }
+        }
         hideSpoilers(&result, reveal: revealSpoilers)
         // Сначала диапазоны, потом правка: не меняем строку, пока идём по ней.
         if underlineLinks {
@@ -242,13 +308,15 @@ struct MarkdownStyle {
     var linkTint: Color
     var underlineLinks: Bool
     var revealSpoilers = false
+    var commandLinks = false
 
     func inline(_ text: String) -> AttributedString {
         MarkdownInline.attributed(
             text,
             underlineLinks: underlineLinks,
             codeBackground: foreground.opacity(0.12),
-            revealSpoilers: revealSpoilers
+            revealSpoilers: revealSpoilers,
+            commandLinks: commandLinks
         )
     }
 }

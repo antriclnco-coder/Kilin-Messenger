@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Кнопки под сообщением бота: строки одинаковых по ширине кнопок, как
-/// inline-клавиатура в Telegram. Ссылки помечены стрелкой.
+/// inline-клавиатура в Telegram. Ссылки помечены стрелкой. Ширину даёт колонка
+/// сообщения (`BubbleColumn`): клавиатура не шире пузыря, к которому относится.
 struct BotButtons: View {
     var rows: [[MessageButton]]
     var tint: Color
@@ -31,14 +32,24 @@ struct BotButtons: View {
                             .background(tint.opacity(0.14), in: .rect(cornerRadius: 12))
                             .contentShape(.rect(cornerRadius: 12))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KeyboardButtonStyle())
                         .accessibilityLabel(button.text)
                         .accessibilityHint(button.link != nil ? L("Открывает ссылку") : L("Отправляет боту"))
                     }
                 }
             }
         }
-        .frame(maxWidth: 360)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Нажатие на кнопку клавиатуры: чуть темнее и меньше, отпускание — пружинкой.
+private struct KeyboardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
 }
 
@@ -78,12 +89,30 @@ struct BotEmptyState: View {
     }
 }
 
-/// Подсказки команд: до шести, нажатие подставляет «/команда » в поле ввода.
+/// Подсказки команд: нажатие сразу отправляет «/команду», как в Telegram.
+/// Больше пяти строк прокручиваются.
 struct CommandSuggestions: View {
     var commands: [BotCommand]
     var onPick: (BotCommand) -> Void
 
+    private static let rowHeight: CGFloat = 38
+    private static let visibleRows = 5
+
     var body: some View {
+        Group {
+            if commands.count > Self.visibleRows {
+                ScrollView {
+                    rows
+                }
+                .frame(height: CGFloat(Self.visibleRows) * Self.rowHeight + 8)
+            } else {
+                rows
+            }
+        }
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+
+    private var rows: some View {
         VStack(spacing: 0) {
             ForEach(commands) { command in
                 Button { onPick(command) } label: {
@@ -101,11 +130,19 @@ struct CommandSuggestions: View {
                     .padding(.vertical, 8)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(CommandRowStyle())
                 .accessibilityLabel(L("Команда %@. %@", "\(command.command)", "\(command.description)"))
             }
         }
         .padding(.vertical, 4)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+}
+
+/// Строка подсказки: при нажатии подсвечивается на всю ширину.
+private struct CommandRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

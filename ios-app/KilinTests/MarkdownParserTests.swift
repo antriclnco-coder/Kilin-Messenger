@@ -97,6 +97,18 @@ struct MarkdownParserTests {
         #expect(MarkdownInline.plain("или || или") == "или || или")
     }
 
+    @Test func commandsBecomeLinksOnlyWhenEnabled() {
+        let text = "Команды: /start и /help@tender_bot, а не и/или, 12/05 или https://a.b/c"
+        let links = MarkdownInline.attributed(text, commandLinks: true).runs.compactMap(\.link)
+        #expect(links.filter { $0.scheme == MarkdownInline.commandScheme }.map(\.lastPathComponent) == ["start", "help@tender_bot"])
+        #expect(MarkdownInline.attributed(text).runs.compactMap(\.link).allSatisfy { $0.scheme != MarkdownInline.commandScheme })
+    }
+
+    @Test func commandsStayPlainInCode() {
+        let links = MarkdownInline.attributed("`/start` и [/help](https://a.b)", commandLinks: true).runs.compactMap(\.link)
+        #expect(links.allSatisfy { $0.scheme != MarkdownInline.commandScheme })
+    }
+
     @Test func formatMenuWrapsAndUnwraps() {
         #expect(ComposerFormatMenu.wrapped("слово", marker: "**") == "**слово**")
         #expect(ComposerFormatMenu.wrapped(" слово ", marker: "||") == " ||слово|| ")

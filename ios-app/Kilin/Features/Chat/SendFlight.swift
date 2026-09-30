@@ -87,6 +87,35 @@ struct SendFlight: ViewModifier {
     static let flight = Animation.spring(duration: 0.45, bounce: 0.2)
 }
 
+/// Чужое сообщение, пришедшее в открытый чат, проявляется и слегка «всплывает» на своё место.
+/// Как и у `SendFlight`, это только отрисовка: раскладку ленты и прокрутку не трогает.
+struct IncomingArrival: ViewModifier {
+    @State private var progress: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// `arrivedAt` — когда сообщение пришло (`ChatStore.arrivals`); nil — оно уже было в ленте.
+    /// Ленивая лента пересоздаёт строки при прокрутке — повторно анимация идёт, только пока
+    /// сообщение «свежее».
+    init(arrivedAt: Date?) {
+        let isFresh = arrivedAt.map { $0.timeIntervalSinceNow > -1.5 } ?? false
+        _progress = State(initialValue: isFresh ? 0 : 1)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .visualEffect { [progress, reduceMotion] effect, _ in
+                effect
+                    .opacity(progress)
+                    .scaleEffect(reduceMotion ? 1 : 0.94 + 0.06 * progress, anchor: .bottomLeading)
+                    .offset(y: reduceMotion ? 0 : 14 * (1 - progress))
+            }
+            .onAppear {
+                guard progress < 1 else { return }
+                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.4)) { progress = 1 }
+            }
+    }
+}
+
 /// Строки ленты, подвинувшиеся вверх на высоту нового пузыря, не прыгают,
 /// а доезжают: сначала рисуются на прежнем месте, затем плавно поднимаются.
 struct FeedLift: ViewModifier {
