@@ -135,7 +135,8 @@ struct MessageRow: View, Equatable {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .animation(.easeOut(duration: 0.3), value: isHighlighted)
+                    // Рамка загорается быстро, гаснет медленно — как вспышка, а не мигание.
+                    .animation(isHighlighted ? .easeOut(duration: 0.22) : .easeInOut(duration: 0.7), value: isHighlighted)
                     // Аватар в группе — вровень с низом пузыря, а не реакций под ним.
                     .alignmentGuide(.bubbleBottom) { $0[.bottom] }
                     .contextMenu { menu }
@@ -184,15 +185,18 @@ struct MessageRow: View, Equatable {
         .padding(.top, isFirstInRun ? 8 : 2)
         .offset(x: dragOffset)
         .background(alignment: .trailing) {
-            if dragOffset < -8 {
+            if dragOffset < -1 {
+                // Значок растёт и проявляется вместе с движением пальца, а не
+                // выскакивает на пороге; на пороге — «щелчок» пружиной.
+                let progress = min(1, Double(-dragOffset) / Self.replyThreshold)
                 Image(systemName: "arrowshape.turn.up.left.circle.fill")
                     .font(.title2)
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(replyTriggered ? theme.accentColor : .secondary)
-                    .scaleEffect(replyTriggered ? 1 : 0.8)
-                    .opacity(min(1, Double(-dragOffset) / Self.replyThreshold))
+                    .scaleEffect((0.5 + 0.4 * progress) * (replyTriggered ? 1.2 : 1))
+                    .opacity(progress * progress)
                     .padding(.trailing, 6)
-                    .animation(.snappy(duration: 0.2), value: replyTriggered)
+                    .animation(ChatMotion.swipeIcon, value: replyTriggered)
                     .accessibilityHidden(true)
             }
         }
@@ -741,10 +745,9 @@ struct MessageRow: View, Equatable {
     // MARK: Свайп влево — ответить
 
     private func swipeChanged(_ translation: CGFloat) {
-        // Дальше порога тянется туже — как резинка.
+        // Дальше порога тянется всё туже и упирается в потолок — как резинка, без излома.
         let pull = -translation
-        let eased = pull <= Self.replyThreshold ? pull : Self.replyThreshold + (pull - Self.replyThreshold) * 0.3
-        dragOffset = -min(eased, Self.replyThreshold + 24)
+        dragOffset = -ChatMotion.rubberBand(pull: pull, threshold: Self.replyThreshold, limit: 28)
         let reached = pull >= Self.replyThreshold
         if reached != replyTriggered { replyTriggered = reached }
     }
@@ -755,7 +758,7 @@ struct MessageRow: View, Equatable {
             actions.reply(message)
         }
         replyTriggered = false
-        withAnimation(.snappy) { dragOffset = 0 }
+        withAnimation(ChatMotion.swipeRelease) { dragOffset = 0 }
     }
 }
 

@@ -34,6 +34,8 @@ struct ChatView: View {
     @State private var lift = FeedLift.Pulse()
     /// Верх видимой области ленты — там прилипает заголовок дня.
     @State private var topInset: CGFloat = 0
+    /// Расстояние до низа ленты: по нему выбирается длительность прокрутки вниз.
+    @State private var metrics = FeedMetrics()
 
     init(chatId: String, app: AppModel) {
         _store = State(initialValue: ChatStore(chatId: chatId, api: app.api, myUsername: app.myUsername))
@@ -156,11 +158,24 @@ struct ChatView: View {
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             // Низ видимой области — с учётом отступа под панель ввода и клавиатуру:
             // иначе при подъёме клавиатуры лента на миг считала, что она «не внизу».
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.visibleRect.maxY + geometry.contentInsets.bottom >= geometry.contentSize.height - 140
-            } action: { _, isNearBottom in
-                atBottom = isNearBottom
-                if isNearBottom { unseenCount = 0 }
+            // Граница «у низа» — с запасом в обе стороны (0 — у низа, 2 — далеко,
+            // 1 — между ними, состояние не меняется): на границе кнопка «вниз» не мигает.
+            .onScrollGeometryChange(for: Int.self) { geometry in
+                let distance = geometry.contentSize.height - (geometry.visibleRect.maxY + geometry.contentInsets.bottom)
+                if distance < ChatMotion.nearBottom { return 0 }
+                return distance > ChatMotion.farFromBottom ? 2 : 1
+            } action: { _, zone in
+                if zone == 0 {
+                    if !atBottom { atBottom = true }
+                    unseenCount = 0
+                } else if zone == 2, atBottom {
+                    atBottom = false
+                }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height - (geometry.visibleRect.maxY + geometry.contentInsets.bottom)
+            } action: { _, distance in
+                metrics.distanceToBottom = distance
             }
             // Стабильный id последней строки: подтверждение своего сообщения
             // сервером (локальный id → настоящий) не дёргает прокрутку.
@@ -211,8 +226,8 @@ struct ChatView: View {
                 scrollDownButton(proxy: proxy)
                     // Анимация — только у кнопки: на всей ленте она подхватывала
                     // подгрузку строк и отступ клавиатуры, и лента дёргалась.
-                    .animation(.snappy, value: atBottom)
-                    .animation(.snappy, value: unseenCount)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.2) : ChatMotion.button, value: atBottom)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.2) : ChatMotion.button, value: unseenCount)
             }
             // Кружок пишется — видоискатель посреди ленты, как в Telegram.
             // Касаний не ловит: палец остаётся на кнопке записи.
@@ -241,19 +256,23 @@ struct ChatView: View {
             // Kilin начал отвечать, а лента не у низа — показываем начало ответа.
             .onChange(of: store.assistant?.isBusy) { _, busy in
                 if busy == true, !atBottom {
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                    scrollToBottom(proxy)
                 }
             }
             .onChange(of: jumpTarget) { _, target in
                 guard let target, let rowId = store.rowId(for: target) else { return }
                 jumpTarget = nil
-                highlightId = target
                 Task {
-                    // Ленивая лента не знает высот далёких строк: первый переход
-                    // без анимации строит их, второй — точно доводит до места.
-                    proxy.scrollTo(rowId, anchor: .center)
-                    try? await Task.sleep(for: .milliseconds(60))
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo(rowId, anchor: .center) }
+                    // Едем к строке плавно, без первого мгновенного скачка. Ленивая
+                    // лента не знает высот далёких строк и могла остановиться чуть
+                    // мимо — вторая, короткая прокрутка доводит до центра. Рамка
+                    // загорается, когда лента приехала: на ходу её никто не видит.
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : ChatMotion.jump) {
+                        proxy.scrollTo(rowId, anchor: .center)
+                    }
+                    try? await Task.sleep(for: .milliseconds(reduceMotion ? 240 : ChatMotion.jumpWait))
+                    withAnimation(reduceMotion ? nil : ChatMotion.settle) { proxy.scrollTo(rowId, anchor: .center) }
+                    highlightId = target
                     try? await Task.sleep(for: .seconds(1.6))
                     if highlightId == target { highlightId = nil }
                 }
@@ -406,15 +425,32 @@ struct ChatView: View {
     /// и `scrollTo` останавливался на сообщение выше нового.
     /// У низа — без анимации (строки и так доезжают через `FeedLift`), только
     /// досылка, если якорь прокрутки не удержал низ. Выше — плавно, затем
-    /// точная доводка: ленивая лента уточняет высоты строк по пути.
+    /// мягкая доводка (`scrollToBottom`).
     private func settleAtBottom(_ proxy: ScrollViewProxy, animated: Bool) {
         Task {
             try? await Task.sleep(for: .milliseconds(40))
             if animated {
-                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-                try? await Task.sleep(for: .milliseconds(400))
+                scrollToBottom(proxy)
+            } else if !atBottom {
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
-            if !atBottom || animated { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        }
+    }
+
+    /// Плавно вниз: чем дальше, тем дольше (`ChatMotion.scroll`). Ленивая лента
+    /// уточняет высоты строк по пути и может остановиться чуть выше низа — тогда
+    /// после прокрутки она так же мягко доезжает. Если человек за это время
+    /// сам утащил ленту далеко вверх, доводки нет.
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        let distance = metrics.distanceToBottom
+        let animation = ChatMotion.scroll(distance: distance, reduceMotion: reduceMotion)
+        withAnimation(animation) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        Task {
+            let wait = reduceMotion ? 0.25 : ChatMotion.scrollDuration(distance: distance) + 0.06
+            try? await Task.sleep(for: .seconds(wait))
+            let rest = metrics.distanceToBottom
+            guard rest > 2, rest < ChatMotion.farFromBottom * 2 else { return }
+            withAnimation(reduceMotion ? nil : ChatMotion.settle) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
     }
 
@@ -436,12 +472,13 @@ struct ChatView: View {
     private func scrollDownButton(proxy: ScrollViewProxy) -> some View {
         if !atBottom {
             GlassIconButton(systemImage: "chevron.down", label: scrollDownLabel) {
-                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                scrollToBottom(proxy)
             }
             .overlay(alignment: .top) {
                 if unseenCount > 0 {
                     Text(unseenCount > 99 ? "99+" : "\(unseenCount)")
                         .font(.caption2.weight(.bold).monospacedDigit())
+                        .contentTransition(.numericText(value: Double(unseenCount)))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .frame(minWidth: 20, minHeight: 20)
@@ -452,7 +489,8 @@ struct ChatView: View {
             }
             .padding(.trailing, 14)
             .padding(.bottom, 10)
-            .transition(.scale.combined(with: .opacity))
+            // Вырастает из правого нижнего угла и так же уходит — не «схлопывается» в центр.
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity))
         }
     }
 

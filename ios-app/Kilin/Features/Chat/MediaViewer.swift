@@ -28,8 +28,10 @@ struct MediaViewer: View {
                 .ignoresSafeArea()
 
             content
+                // Фото чуть уменьшается, пока его тянут вниз, — закрытие читается как «отпускание».
+                .scaleEffect(1 - min(0.12, abs(dragY) / 2000))
                 .offset(y: dragY)
-                .onTapGesture { withAnimation(.snappy) { controlsVisible.toggle() } }
+                .onTapGesture { withAnimation(Self.motion) { controlsVisible.toggle() } }
 
             if controlsVisible {
                 controls
@@ -61,12 +63,12 @@ struct MediaViewer: View {
                         .onChanged { value in scale = max(1, min(5, lastScale * value.magnification)) }
                         .onEnded { _ in
                             lastScale = scale
-                            if scale < 1.05 { withAnimation(.snappy) { scale = 1; lastScale = 1 } }
+                            if scale < 1.05 { withAnimation(Self.motion) { scale = 1; lastScale = 1 } }
                         }
                 )
                 .simultaneousGesture(dismissDrag, including: scale == 1 ? .all : .subviews)
                 .onTapGesture(count: 2) {
-                    withAnimation(.snappy) {
+                    withAnimation(Self.motion) {
                         scale = scale > 1 ? 1 : 2.5
                         lastScale = scale
                     }
@@ -80,16 +82,23 @@ struct MediaViewer: View {
         }
     }
 
+    /// Приближение, показ и скрытие контролов — ровная пружина без отскока.
+    private static let motion = Animation.smooth(duration: 0.3)
+    /// Возврат фото на место после недотянутого закрытия.
+    private static let release = Animation.spring(duration: 0.38, bounce: 0.1)
+
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 20)
             .onChanged { value in
                 if abs(value.translation.height) > abs(value.translation.width) { dragY = value.translation.height }
             }
             .onEnded { value in
-                if abs(value.translation.height) > 140 {
+                // Закрываем и по расстоянию, и по «броску»: резкий короткий взмах
+                // тоже закрывает, медленное недотягивание — возвращает на место.
+                if abs(value.translation.height) > 140 || abs(value.predictedEndTranslation.height) > 420 {
                     dismiss()
                 } else {
-                    withAnimation(.snappy) { dragY = 0 }
+                    withAnimation(Self.release) { dragY = 0 }
                 }
             }
     }

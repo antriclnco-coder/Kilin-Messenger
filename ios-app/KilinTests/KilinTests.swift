@@ -373,3 +373,40 @@ struct DeviceSessionTests {
         }
     }
 }
+
+@MainActor
+@Suite("Движение чата")
+struct ChatMotionTests {
+    @Test func scrollDurationGrowsWithDistanceAndIsCapped() {
+        let near = ChatMotion.scrollDuration(distance: 0)
+        let mid = ChatMotion.scrollDuration(distance: 1500)
+        let far = ChatMotion.scrollDuration(distance: 1_000_000)
+        #expect(near >= 0.3)
+        #expect(near < mid)
+        #expect(mid < far)
+        #expect(far <= 0.8)
+        #expect(ChatMotion.scrollDuration(distance: -50) == near) // отрицательное — как ноль
+    }
+
+    @Test func rubberBandFollowsFingerUntilThreshold() {
+        #expect(ChatMotion.rubberBand(pull: 0, threshold: 56, limit: 28) == 0)
+        #expect(ChatMotion.rubberBand(pull: -10, threshold: 56, limit: 28) == 0)
+        #expect(ChatMotion.rubberBand(pull: 30, threshold: 56, limit: 28) == 30)
+        #expect(ChatMotion.rubberBand(pull: 56, threshold: 56, limit: 28) == 56)
+    }
+
+    @Test func rubberBandStiffensBeyondThresholdAndNeverExceedsCeiling() {
+        var previous: CGFloat = 56
+        for pull in stride(from: 60 as CGFloat, through: 600, by: 20) {
+            let value = ChatMotion.rubberBand(pull: pull, threshold: 56, limit: 28)
+            #expect(value > previous)          // всегда движется вслед за пальцем
+            #expect(value < 56 + 28)           // но не дальше потолка
+            #expect(value - previous < 20)     // и тянется туже пальца
+            previous = value
+        }
+    }
+
+    @Test func hysteresisBandIsNotEmpty() {
+        #expect(ChatMotion.nearBottom < ChatMotion.farFromBottom)
+    }
+}
