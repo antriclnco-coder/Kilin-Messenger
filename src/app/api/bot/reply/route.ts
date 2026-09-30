@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { getUserByUsername } from "@/lib/auth";
-import { ensureAssistantChat, sendMessage } from "@/lib/chat-store";
+import { ensureAssistantChat, MAX_MESSAGE_LENGTH, sendMessage } from "@/lib/chat-store";
 import { plainPreview } from "@/lib/assistant-prompt";
 import { pushToUser } from "@/lib/push";
 import { SUPPORT_DISPLAY_NAME, SUPPORT_USER_ID, SUPPORT_USERNAME } from "@/lib/support";
@@ -33,8 +33,8 @@ export async function POST(request: Request) {
   if (!username || !text) {
     return Response.json({ error: "Нужны username и text" }, { status: 400 });
   }
-  if (text.length > 1000) {
-    return Response.json({ error: "Ответ длиннее 1000 символов" }, { status: 400 });
+  if (text.length > MAX_MESSAGE_LENGTH) {
+    return Response.json({ error: `Ответ длиннее ${MAX_MESSAGE_LENGTH} символов` }, { status: 400 });
   }
 
   const target = await getUserByUsername(username);

@@ -11,6 +11,7 @@ import {
   type Attachment,
   type Chat,
   type Message,
+  type MessageButton,
   type User,
 } from "./db";
 import {
@@ -54,6 +55,8 @@ import {
   type ChannelRole,
 } from "./channels";
 import { fullName } from "./phone";
+import { enqueueEditedForBots, BOTFATHER_ID } from "./bot-updates";
+import { botByUserId, BOTFATHER_COMMANDS, type BotCommand } from "./bots";
 import { presenceFor } from "./privacy";
 import {
   addMember,
@@ -101,7 +104,12 @@ import {
   type ScheduledView,
 } from "./chat-extras";
 
-export const MAX_MESSAGE_LENGTH = 1000;
+export const MAX_MESSAGE_LENGTH = 4096;
+// Первичная отсечка до разбора чата: самый длинный из лимитов (пост канала).
+// Считается при вызове, а не при загрузке модуля: assistant.ts импортирует этот файл по кругу.
+const maxAnyTextLength = () => Math.max(MAX_MESSAGE_LENGTH, MAX_CHANNEL_POST_LENGTH, MAX_ASSISTANT_PROMPT_LENGTH);
+// Сколько текста сообщения уходит в превью списка чатов и в уведомление.
+export const PREVIEW_LENGTH = 200;
 const REPLY_SNIPPET_LENGTH = 120;
 const MAX_IMAGE_BYTES = 1_500_000; // лимит data-URL фото после сжатия
 const MAX_VIDEO_BYTES = 6_000_000; // лимит data-URL видео
@@ -230,6 +238,7 @@ export type ChatSummary = {
   pinned: boolean; // пользователь закрепил чат вверху списка
   mentions: number; // непрочитанные сообщения группы, где вас упомянули @логином
   channel?: ChannelSummary; // только у каналов
+  isBot?: boolean; // собеседник в личном чате — бот (поле есть только у ботов)
 };
 
 export type TypingActivity = { username: string; kind: TypingKind };
@@ -256,6 +265,9 @@ export type ChatMessageView = {
   // Только у постов канала: просмотры и подпись автора (если включены подписи).
   views?: number;
   signature?: string | null;
+  // Только у сообщений ботов: отправитель — бот; кнопки под сообщением.
+  senderIsBot?: boolean;
+  buttons?: MessageButton[][];
 };
 
 export type AttachmentView = {
@@ -278,6 +290,11 @@ function attachmentView(chatId: string, message: Message): AttachmentView | null
       : {}),
     ...(message.attachment.round ? { round: true } : {}),
   };
+}
+
+// Начало длинного текста для превью: список чатов не тянет по 4000 символов на чат.
+export function previewText(text: string): string {
+  return text.length > PREVIEW_LENGTH ? `${text.slice(0, PREVIEW_LENGTH)}…` : text;
 }
 
 function dmChatId(a: string, b: string): string {
@@ -470,7 +487,7 @@ export async function listChats(
     const lastView = (last: Message | null, isOwn: boolean, readByOthers: boolean): ChatSummary["lastMessage"] =>
       last
         ? {
-            text: last.text || attachmentLabel(last.attachment),
+            text: previewText(last.text) || attachmentLabel(last.attachment),
             timestamp: last.timestamp,
             isOwn,
             read: readByOthers,
@@ -624,6 +641,7 @@ export async function listChats(
         memberSince: companion?.createdAt ?? null,
         pinned,
         mentions: isGroup && unread > 0 ? unreadMentions(row.id, userId, myUsername, row.read_seq) : 0,
+        ...(companion?.isBot ? { isBot: true } : {}),
       });
     }
 
@@ -744,6 +762,8 @@ export async function getChatMessages(
         ...(isChannelChat
           ? { views: m.views, signature: meta?.signatures ? (sender?.username ?? null) : null }
           : {}),
+        ...(sender?.isBot ? { senderIsBot: true } : {}),
+        ...(m.buttons ? { buttons: m.buttons } : {}),
       };
     });
 
@@ -818,12 +838,12 @@ export async function sendMessage(
   replyTo?: string,
   attachment?: unknown,
   forwardedFrom?: string | null,
-  options: { clientId?: string; sendAt?: number; albumId?: string } = {},
+  options: { clientId?: string; sendAt?: number; albumId?: string; buttons?: MessageButton[][] | null } = {},
 ): Promise<SendResult> {
   const trimmed = text.trim();
   if (!trimmed && !attachment) return { ok: false, reason: "Пустое сообщение" };
-  if (trimmed.length > MAX_ASSISTANT_PROMPT_LENGTH) {
-    return { ok: false, reason: `Не длиннее ${MAX_ASSISTANT_PROMPT_LENGTH} символов` };
+  if (trimmed.length > maxAnyTextLength()) {
+    return { ok: false, reason: `Не длиннее ${maxAnyTextLength()} символов` };
   }
 
   const checked = validateAttachment(attachment);
@@ -857,7 +877,7 @@ export async function sendMessage(
       return { ok: false, reason: "В системные уведомления писать нельзя" };
     }
     const companion = chat.kind === "dm" ? companionOf(chatId, senderId) : null;
-    // Длинные тексты — только для Kilin: людям лимит прежний.
+    // Kilin принимает тексты длиннее, чем люди; пост канала — самый длинный.
     const assistantChat = chat.kind === "dm" && senderId !== SUPPORT_USER_ID && companion === SUPPORT_USER_ID;
     const toAssistantChat = chat.kind === "dm" && (companion === SUPPORT_USER_ID || senderId === SUPPORT_USER_ID);
     const lengthLimit = chat.kind === "channel" ? MAX_CHANNEL_POST_LENGTH : MAX_MESSAGE_LENGTH;
@@ -934,6 +954,7 @@ export async function sendMessage(
       forwardedFrom: forwardedFrom ?? null,
       clientId,
       albumId,
+      buttons: options.buttons ?? null,
     });
     return {
       ok: true,
@@ -984,6 +1005,7 @@ export async function editMessage(
         : message.senderId === userId;
     if (!mayEdit) return { ok: false as const, reason: "Можно править только свои" };
     stmt("UPDATE messages SET text = ?, edited = 1 WHERE id = ?").run(trimmed, messageId);
+    enqueueEditedForBots(messageId); // боты чата узнают о правке (edited_message)
     return { ok: true as const };
   });
 }
@@ -1084,6 +1106,7 @@ export type UserSearchResult = {
   color: string | null;
   gradient: number | null;
   online: boolean;
+  isBot?: boolean; // бот (поле есть только у ботов)
 };
 
 const USER_SEARCH_LIMIT = 8;
@@ -1126,6 +1149,7 @@ export async function searchUsers(userId: string, query: string): Promise<UserSe
       color: u.color,
       gradient: u.gradient,
       online: presenceFor(userId, u).online,
+      ...(u.isBot ? { isBot: true } : {}),
     }));
 }
 
@@ -1212,8 +1236,11 @@ export type ChatInfo = {
     // Только у админов канала: роль и права.
     role?: ChannelRole;
     rights?: ChannelRightsView;
+    isBot?: boolean; // участник — бот (поле есть только у ботов)
   }[];
   channel?: ChannelInfo; // только у каналов
+  // Только у личного чата с ботом: чем бот полезен и какие у него команды.
+  bot?: { description: string; commands: BotCommand[] };
 };
 
 export async function getChatInfo(chatId: string, userId: string): Promise<ChatInfo | null> {
@@ -1250,6 +1277,7 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
             gradient: u?.gradient ?? null,
             admin: m.admin,
             online: u ? presenceFor(userId, u).online : false,
+            ...(u?.isBot ? { isBot: true } : {}),
           };
         }),
       };
@@ -1363,11 +1391,22 @@ export async function getChatInfo(chatId: string, userId: string): Promise<ChatI
               gradient: companion.gradient,
               admin: false,
               online: presenceFor(userId, companion).online,
+              ...(companion.isBot ? { isBot: true } : {}),
             },
           ]
         : [],
+      ...(companion?.isBot ? { bot: botInfoOf(companion.id, companion.bio) } : {}),
     };
   });
+}
+
+// Описание и команды бота для чата с ним. BotFather — служебный бот со своим набором.
+function botInfoOf(botUserId: string, fallbackBio: string): { description: string; commands: BotCommand[] } {
+  if (botUserId === BOTFATHER_ID) {
+    return { description: fallbackBio, commands: BOTFATHER_COMMANDS };
+  }
+  const bot = botByUserId(botUserId);
+  return { description: bot?.description ?? "", commands: bot?.commands ?? [] };
 }
 
 function requireGroupAdmin(chatId: string, userId: string): { chat: Chat } | { error: string } {

@@ -44,6 +44,9 @@ bash .claude/skills/kilin-server-check/scripts/check.sh  # всё сразу н�
 - `src/lib/apns.ts` — push в iOS (HTTP/2 + ключ .p8), в том числе VoIP-push
   для входящих звонков.
 - `src/lib/moderation.ts` — блокировки и жалобы (`/api/block`, `/api/report`).
+- `src/lib/bots.ts`, `bot-api.ts`, `bot-updates.ts`, `bot-webhook.ts`, `botfather.ts` —
+  боты: их создаёт BotFather, работают они через Bot API (`/bot<токен>/<метод>`).
+  Руководство для разработчиков — `docs/bots.md` (на сервере — `/docs/bots`).
 - `src/lib/chat-extras.ts` — отложенные и закреплённые сообщения, поиск по
   чату, расшифровки голосовых, закреплённые чаты и папки.
 - `src/lib/assistant*.ts` — ИИ-ассистент Kilin (чат с `support`).

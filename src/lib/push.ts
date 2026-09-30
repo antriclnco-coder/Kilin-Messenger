@@ -118,5 +118,8 @@ export function hideSpoilers(text: string): string {
 
 // Отправка на все iOS-устройства пользователя; протухшие токены удаляем.
 export async function pushToUser(userId: string, payload: PushPayload): Promise<void> {
-  await pushToApns(userId, { ...payload, body: hideSpoilers(payload.body) }).catch(() => undefined);
+  // Тело — не длиннее 240 символов: у APNs предел полезной нагрузки 4 КБ, а сообщения бывают длинными.
+  const chars = [...hideSpoilers(payload.body)];
+  const body = chars.length > 240 ? `${chars.slice(0, 239).join("")}…` : chars.join("");
+  await pushToApns(userId, { ...payload, body }).catch(() => undefined);
 }

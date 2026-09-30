@@ -15,6 +15,10 @@ export async function GET(request: Request) {
   const available = await isUsernameAvailable(normalized, me?.id);
   return Response.json({
     available,
-    reason: available ? null : "Это имя уже занято",
+    reason: available
+      ? null
+      : normalized.endsWith("bot")
+        ? "Имена, оканчивающиеся на «bot», — для ботов"
+        : "Это имя уже занято",
   });
 }

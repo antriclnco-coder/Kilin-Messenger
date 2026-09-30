@@ -31,7 +31,9 @@ enum Palette {
     static let savedGradient = 2
 
     // Лимиты сервера.
-    static let maxMessageLength = 1000
+    static let maxMessageLength = 4096
+    /// Пост канала — до 10 000 символов.
+    static let maxChannelPostLength = 10000
     static let maxBioLength = 280
     static let maxGroupTitle = 60
     static let maxChannelTitle = 60

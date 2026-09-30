@@ -32,6 +32,7 @@ struct SettingsIcon: View {
         case "devices": return .gray
         case "appearance": return .pink
         case "kilin": return .teal
+        case "bot": return .cyan
         case "info": return .indigo
         default: return .blue
         }

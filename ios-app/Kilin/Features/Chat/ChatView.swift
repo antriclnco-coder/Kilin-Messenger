@@ -5,6 +5,7 @@ struct ChatView: View {
     @Environment(ThemeStore.self) private var themes
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var store: ChatStore
     @State private var atBottom = true
@@ -16,6 +17,8 @@ struct ChatView: View {
     @State private var deleting: Message?
     /// «Кто прочитал» своё сообщение в группе.
     @State private var readersOf: Message?
+    /// Всплывающее окно от бота (`show_alert` в answerCallbackQuery).
+    @State private var botAlert: String?
     @State private var strangerDismissed: Bool
     @State private var searching = false
     /// Сообщение, к которому надо прокрутить ленту, и подсветка после перехода.
@@ -357,6 +360,15 @@ struct ChatView: View {
                 Task { await store.delete(message) }
             }
         }
+        .task(id: chat?.isBotChat == true) {
+            if chat?.isBotChat == true { await store.loadBotInfoIfNeeded() }
+        }
+        .alert(
+            botAlert ?? "",
+            isPresented: Binding(get: { botAlert != nil }, set: { if !$0 { botAlert = nil } })
+        ) {
+            Button("OK", role: .cancel) { botAlert = nil }
+        }
         .alert(
             "Не получилось",
             isPresented: Binding(
@@ -495,6 +507,8 @@ struct ChatView: View {
                 Text(Formatters.members(chat.membersCount))
             } else if chat.kind == .channel {
                 Text(Formatters.subscribers(chat.membersCount))
+            } else if chat.isBotChat {
+                Text("бот")
             } else if chat.isSaved {
                 Text("заметки для себя")
             } else if chat.isSystem {
@@ -573,6 +587,11 @@ struct ChatView: View {
                 systemImage: "megaphone",
                 description: Text(chat?.canPost == true ? "Опубликуйте первый пост — он появится у подписчиков." : "Здесь появятся посты канала.")
             )
+        } else if let chat, chat.isBotChat {
+            BotEmptyState(name: chat.displayName, info: store.botInfo) {
+                store.draft = "/start"
+                store.sendText()
+            }
         } else if let chat, chat.isSaved {
             ContentUnavailableView(
                 "Избранное",
@@ -613,7 +632,19 @@ struct ChatView: View {
             pin: { message, value in Task { await store.setPinned(message, value) } },
             transcribe: { message in Task { await store.transcribe(message) } },
             regenerate: { _ in Task { await store.regenerateAssistant() } },
-            readers: { readersOf = $0 }
+            readers: { readersOf = $0 },
+            pressButton: { message, button in
+                // Ссылка открывается сразу, остальное — нажатие боту и подсказка в ответ.
+                if let link = button.link {
+                    openURL(link)
+                    return
+                }
+                Task {
+                    guard let answer = await store.pressButton(button, on: message),
+                          let text = answer.text, !text.isEmpty else { return }
+                    if answer.alert { botAlert = text } else { app.notice = text }
+                }
+            }
         )
     }
 

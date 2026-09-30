@@ -41,7 +41,7 @@ export const DEFAULT_ADMIN_RIGHTS = CHANNEL_RIGHT.post | CHANNEL_RIGHT.edit | CH
 
 export const MAX_CHANNEL_TITLE = 60;
 export const MAX_CHANNEL_DESCRIPTION = 255;
-export const MAX_CHANNEL_POST_LENGTH = 4000;
+export const MAX_CHANNEL_POST_LENGTH = 10000;
 export const MAX_OWNED_CHANNELS = 10;
 export const MAX_CHANNEL_SUBSCRIBERS = Number(process.env.KILIN_CHANNEL_MAX_SUBSCRIBERS) > 0
   ? Math.floor(Number(process.env.KILIN_CHANNEL_MAX_SUBSCRIBERS))
@@ -58,6 +58,7 @@ const RESERVED_USERNAMES = new Set([
   SUPPORT_USERNAME,
   "kilin",
   "kilin_official",
+  "botfather",
   "system",
   "admin",
   "administrator",

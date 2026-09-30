@@ -254,6 +254,57 @@ const MIGRATIONS: string[] = [
     UNIQUE (chat_id, user_id)
   );
   `,
+
+  // 6 — боты. Бот — обычная запись users с is_bot = 1 (без входа и сеансов),
+  // рядом — строка bots: владелец, хэш токена, описание, команды, вебхук.
+  // bot_updates — очередь событий для getUpdates и вебхука; bot_dialogs —
+  // шаг диалога человека с BotFather; messages.buttons — кнопки под
+  // сообщением бота (JSON). Служебный бот BotFather (id botfather) заводится
+  // здесь же: если это имя уже занято, прежнего владельца переименовываем.
+  `
+  ALTER TABLE users ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN buttons TEXT;
+
+  CREATE TABLE bots (
+    user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    num            INTEGER NOT NULL UNIQUE,
+    owner_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash     TEXT NOT NULL,
+    description    TEXT NOT NULL DEFAULT '',
+    commands       TEXT NOT NULL DEFAULT '[]',
+    read_all_groups INTEGER NOT NULL DEFAULT 0,
+    webhook_url    TEXT,
+    webhook_secret TEXT,
+    webhook_error  TEXT,
+    webhook_error_at INTEGER,
+    created_at     INTEGER NOT NULL
+  );
+  CREATE INDEX bots_owner ON bots(owner_id);
+
+  CREATE TABLE bot_updates (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id     TEXT NOT NULL REFERENCES bots(user_id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    payload    TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX bot_updates_bot ON bot_updates(bot_id, id);
+
+  CREATE TABLE bot_dialogs (
+    user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    step       TEXT NOT NULL,
+    data       TEXT NOT NULL DEFAULT '{}',
+    updated_at INTEGER NOT NULL
+  );
+
+  UPDATE users SET username = username || '_' || substr(id, 1, 4) WHERE username = 'botfather';
+  UPDATE channels SET username = username || '_' || substr(chat_id, 1, 4) WHERE username = 'botfather';
+  INSERT INTO users (id, email, password_hash, salt, username, first_name, last_name, created_at, last_seen_at,
+    bio, emoji, color, gradient, is_bot)
+  VALUES ('botfather', 'botfather@kilin.local', '', '', 'botfather', 'BotFather', '',
+    strftime('%s','now') * 1000, strftime('%s','now') * 1000,
+    'Создаю ботов и управляю ими. Напишите /newbot, чтобы начать.', '🤖', '#4f46e5', 1, 1);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

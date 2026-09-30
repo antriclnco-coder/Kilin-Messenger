@@ -37,12 +37,12 @@
 | `DELETE /api/auth/sessions` | — | `{ok, count}` — завершить все, кроме текущего; 403, если текущему меньше суток |
 | `DELETE /api/auth/sessions/:id` | — | `{ok}`; свой — всегда (это выход), чужой — 403, если текущему меньше суток; 404. Push-токены сеанса удаляются |
 | `GET /api/auth/username/available?u=` | — | `{available, reason: string \| null}` |
-| `POST /api/auth/username` | `{username, firstName, lastName?, phone?}`: логин `^[a-z0-9_]{3,20}$` (заняты admin, support, moderator, kilin), имя ≤ 40, номер RU/UA/BY, уникален | `{ok, username}` |
+| `POST /api/auth/username` | `{username, firstName, lastName?, phone?}`: логин `^[a-z0-9_]{3,20}$` (заняты admin, support, moderator, kilin, botfather; оканчивающиеся на `bot` — только для ботов), имя ≤ 40, номер RU/UA/BY, уникален | `{ok, username}` |
 | `GET /api/profile` | — | `{profile: {username, firstName, lastName, phone, needsSetup, bio, avatar, emoji, color, gradient, groupInvites, privacy: {lastSeen, calls, accountTtlMonths}}}` |
 | `POST /api/profile` | любые из `{firstName, lastName, phone, bio (≤ 280), avatar, emoji, color, gradient, groupInvites, privacy}`; `null` — сбросить; в `privacy` — любые из `{lastSeen, calls, accountTtlMonths}`, неизвестное значение — 400 | `{ok}` |
 | `DELETE /api/profile` | `{password}` | `{ok}` — аккаунт удалён (App Store 5.1.1(v)); 5 попыток за 15 мин |
-| `GET /api/profile/:username` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, lastSeenHidden, isContact}}`; `phone` — только если владелец добавил вас в контакты |
-| `GET /api/users/search?q=` | ≥ 2 символа; логин, имя, фамилия | `{users: [{username, fullName, avatar, emoji, color, gradient, online}]}` (до 8; 120 запросов в минуту) |
+| `GET /api/profile/:username` | — | `{own, profile: {username, firstName, lastName, fullName, phone, bio, avatar, emoji, color, gradient, memberSince, online, lastSeenAt, lastSeenHidden, isContact, isBot?, bot?: {description, commands: [{command, description}]}}}`; `phone` — только если владелец добавил вас в контакты; `isBot`/`bot` — только у ботов |
+| `GET /api/users/search?q=` | ≥ 2 символа; логин, имя, фамилия | `{users: [{username, fullName, avatar, emoji, color, gradient, online, isBot?}]}` (до 8; 120 запросов в минуту); `isBot: true` — только у ботов |
 
 `groupInvites` — кто может добавлять в группы: `everyone` (по умолчанию),
 `contacts` (только те, кого человек сам добавил в контакты), `nobody`.
@@ -98,6 +98,7 @@ ChatSummary {
   typingActivity: [{username, kind: "text"|"voice"|"video"}],  // печатает / голосовое / кружок
   lastMessage: {text, timestamp, isOwn, read, attachment: "image"|"video"|"audio"|null} | null,
   unread, stranger, memberSince, pinned,
+  isBot?,               // собеседник — бот (только у ботов)
   mentions,              // непрочитанные сообщения группы с @вашим_логином
   channel?               // только у kind "channel": {username: string | null, role: "owner" | "admin" | "subscriber", canPost, rights: {post, edit, delete, invite, manage}, protectedContent}
 }
@@ -124,7 +125,7 @@ ChatSummary {
 | Метод и путь | Тело | Ответ |
 |---|---|---|
 | `POST /api/chats` | `{username}` — личный (себе — «Избранное»); `{title, members: [username]}` — группа (до 50) | `{ok, chatId}`; у группы ещё `skipped: [username]` — кого нельзя добавить (`groupInvites`, блокировка), и `notice` — готовый текст об этом |
-| `GET /api/chats/:id` | — | `{chat: {id, kind, title, avatar, emoji, color, gradient, membersCount, muted, isAdmin, inviteCode, members: [{id, username, fullName, avatar, emoji, color, gradient, admin, online}]}}`; `inviteCode` — только админу и если ссылку уже создали |
+| `GET /api/chats/:id` | — | `{chat: {id, kind, title, avatar, emoji, color, gradient, membersCount, muted, isAdmin, inviteCode, members: [{id, username, fullName, avatar, emoji, color, gradient, admin, online, isBot?}], bot?: {description, commands: [{command, description}]}}}`; `inviteCode` — только админу и если ссылку уже создали; `bot` — только у личного чата с ботом |
 | `POST /api/chats/:id` | `{action}`: `mute`/`unmute`, `pin`/`unpin` (до 10), `update` `{title?, avatar?, emoji?, color?, gradient?}`, `addMembers` `{usernames}` → `{ok, added, skipped}` (все пропущены — 400 с объяснением), `removeMember` `{memberId}`, `setAdmin` `{memberId, admin}`, `leave`, `inviteLink` → `{ok, code}` (действующая ссылка или новая), `resetInviteLink` → `{ok, code}` (старая перестаёт работать) | `{ok}`; действия с группой — только админ |
 | `POST /api/chats/:id/typing` | необязательно `{kind: "text" \| "voice" \| "video" \| "stop"}` (без тела — `text`) | `{ok}`; метка живёт 5 с, `stop` снимает; иное — 400 |
 | `GET /api/chats/:id/search?q=` | до 100 символов | `{results: [{id, text, sender, isOwn, timestamp, attachment, fromEnd}]}` — новые первыми, до 50 |
@@ -161,7 +162,7 @@ ChatSummary {
 `senderAvatar/Emoji/Color/Gradient` — его внешний вид, `read` всегда `true`,
 и два поля: `views` — уникальные просмотры (каждый человек — один раз; сам
 автор не считается) и `signature` — логин автора, если в канале включены
-подписи (иначе `null`). Реакции — как везде. Текст поста — до 4000 символов.
+подписи (иначе `null`). Реакции — как везде. Текст поста — до 10 000 символов.
 В каналах нет «печатает» и «кто прочитал» (403 у `readers`).
 
 | Метод и путь | Тело | Ответ |
@@ -217,7 +218,8 @@ Message {
   reply: {id, sender, text, attachment} | null,
   attachment: {kind: "image"|"video"|"audio", name, url, width?, height?, round?} | null,
   edited, forwardedFrom, transcript, albumId,
-  views?, signature?                    // только в каналах, см. «Каналы»
+  views?, signature?,                   // только в каналах, см. «Каналы»
+  senderIsBot?, buttons?                // только у сообщений ботов, см. «Боты»
 }
 pinned:    [{id, text, sender, attachment, timestamp}]   // последнее закреплённое первым
 scheduled: [{id, text, sendAt, attachment, replyTo}]     // только свои
@@ -227,7 +229,8 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 `{text, replyTo?, attachment?: {kind, dataUrl, name, width?, height?, round?}, clientId?, sendAt?, albumId?}`
 → `{ok, id}` или для отложенного `{ok, scheduledId, sendAt}`.
 
-- Текст ≤ 1000 символов, в чат с Kilin — ≤ 4000.
+- Текст ≤ 4096 символов; в чат с Kilin — ≤ 8000; пост канала — ≤ 10 000. В превью списка
+  чатов (`lastMessage.text`) и в push длинный текст обрезан до начала.
 - Текст — Markdown (жирный, курсив, `код`, ~~зачёркнутый~~) плюс спойлер
   `||текст||`: приложение скрывает его до нажатия, в push он заменяется на `░`.
 - Вложение — data-URL в JSON; лимиты по длине строки: фото ≤ 1 500 000,
@@ -252,8 +255,55 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
 | `POST .../messages/:mid/transcript` | `{text}` | расшифровка голосового (≤ 4000); чужую перезаписывает только автор |
 | `GET .../messages/:mid/readers` | — | `{readers: [{username, fullName, avatar, emoji, color, gradient}], total}` — кто дочитал до своего сообщения (`total` — сколько участников могли прочитать); чужое — 403 |
 | `GET .../messages/:mid/media` | — | байты файла: Bearer, `Range` (206), `Cache-Control: immutable`, `nosniff`, CSP `sandbox` |
+| `POST .../messages/:mid/callback` | `{data}` | нажатие кнопки под сообщением бота → `{ok, answer: {text, alert, url} \| null}`; см. «Боты» |
 | `POST /api/chats/:id/scheduled/:sid` | `{action: "sendNow"}` / `{action: "reschedule", sendAt}` | отложенное |
 | `DELETE /api/chats/:id/scheduled/:sid` | — | отменить |
+
+## Боты
+
+Пользователи создают ботов через служебного бота **BotFather** (логин
+`botfather`, id `botfather`; обычный пользователь `is_bot`, найти можно
+поиском): `/newbot`, `/mybots`, `/revoke`, `/setname`, `/setdescription`,
+`/setcommands`, `/setuserpic`, `/setprivacy`, `/deletebot`. Бот — запись
+`users` с `is_bot = 1` (нельзя войти) и строка `bots`; логин оканчивается на
+`bot`, такие логины людям не выдаются. Токен `<число>:<секрет>` показывается
+один раз, в базе — SHA-256 секрета. Полное руководство для разработчиков
+(Bot API, события, кнопки, вебхуки, примеры) — `docs/bots.md`, на сервере —
+`GET /docs/bots`.
+
+**Что видит приложение:**
+
+- `isBot: true` — у собеседника в `ChatSummary`, в результатах поиска, в
+  профиле и у участников (только у ботов). Профиль бота и информация о личном
+  чате с ботом содержат `bot: {description, commands}`; команды — подсказка при
+  вводе «/». «Запустить» — обычное сообщение `/start`.
+- Сообщения бота — обычные `Message` с `senderIsBot: true` и необязательным
+  `buttons: [[{text, data?, url?}]]` (строки кнопок). `data` — то, что
+  вернётся боту, `url` — ссылка `http(s)`, которую открывает клиент.
+- `POST /api/chats/:id/messages/:mid/callback` `{data}` — нажатие кнопки:
+  боту уходит событие `callback_query`, сервер ждёт `answerCallbackQuery`
+  до ~3,5 с. Ответ `{ok, answer: {text, alert, url} | null}` — подсказка
+  (`alert: true` — окно вместо всплывающей строки). 400 — такой кнопки нет;
+  404 — чат или сообщение не найдены; 60 нажатий в минуту.
+- Бот не может писать первым (пока человек не отправил ему сообщение — обычно
+  `/start`), не слышит других ботов, ему нельзя позвонить (409). Блокировка
+  бота работает как у любого пользователя (`/api/block`).
+- Правка бота своих сообщений (`editMessageText`) не ставит `edited`.
+
+**Bot API** (для программ ботов, токен в адресе): `/bot<токен>/<метод>` (или
+`/bot/<токен>/<метод>`), ответ `{ok, result}` / `{ok: false, error_code,
+description}`. Методы: `getMe`, `getUpdates`, `setWebhook`, `deleteWebhook`,
+`getWebhookInfo`, `sendMessage`, `sendPhoto`, `sendVideo`, `sendVideoNote`,
+`sendVoice`, `sendChatAction`, `editMessageText`, `editMessageReplyMarkup`,
+`deleteMessage`, `answerCallbackQuery`, `setMyCommands`, `getMyCommands`,
+`deleteMyCommands`, `setMyName`, `setMyDescription`, `getMyDescription`,
+`getChat`, `getChatMember`, `leaveChat`, `getFile`. Файлы —
+`/file/bot<токен>/files/<file_id>`. Лимиты: 60 запросов в секунду на бота,
+30 сообщений за 10 секунд в один чат, 30 неверных токенов в минуту с адреса.
+Подробности — `docs/bots.md`.
+
+Ограничения: до 20 ботов на человека, `/newbot` — 5 в час; удаление
+аккаунта владельца удаляет и его ботов.
 
 ## Kilin (ИИ-ассистент)
 
@@ -373,6 +423,9 @@ scheduled: [{id, text, sendAt, attachment, replyTo}]     // только сво�
   `kilin://profile/<username>` (ссылка «Поделиться профилем»).
 - `GET /c/:username` — HTML-страница, открывает `kilin://channel/<username>`
   (ссылка на публичный канал).
-- `POST /api/bot/reply` `{secret, username, text (≤ 1000)}` — только для
+- `GET /docs/bots` — руководство для разработчиков ботов (страница из `docs/bots.md`).
+- `/bot<токен>/<метод>` и `/file/bot<токен>/<путь>` — Bot API для ботов (не для
+  приложения), см. раздел «Боты».
+- `POST /api/bot/reply` `{secret, username, text (≤ 4096)}` — только для
   `bot/bot.mjs` (`BOT_SECRET`): сообщение человеку в чат с Kilin от имени
   Kilin + push.

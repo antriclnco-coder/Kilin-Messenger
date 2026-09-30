@@ -98,9 +98,14 @@ struct ProfileView: View {
                     Text(emoji).font(.title3)
                 }
                 if isAssistant { VerifiedBadge() }
+                if profile?.isBot == true { BotTag() }
             }
 
-            if let profile, !isAssistant {
+            if profile?.isBot == true {
+                Text("бот")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if let profile, !isAssistant {
                 Text(Formatters.presence(online: profile.online, lastSeenAt: profile.lastSeenAt, hidden: profile.lastSeenHidden))
                     .font(.subheadline)
                     .foregroundStyle(profile.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -145,7 +150,7 @@ struct ProfileView: View {
                 actionButton("Написать", systemImage: "bubble.left.fill") {
                     Task { await app.startChat(with: username) }
                 }
-                if !isAssistant && !isBlocked {
+                if !isAssistant && !isBlocked && profile?.isBot != true {
                     actionButton("Позвонить", systemImage: "phone.fill") { call() }
                 }
                 if let dmChat {
@@ -287,7 +292,23 @@ struct ProfileView: View {
                 }
             }
 
-            if let bio = profile?.bio, !bio.isEmpty, !isAssistant {
+            if let bot = profile?.bot, profile?.isBot == true {
+                if !bot.description.isEmpty {
+                    Divider().padding(.leading, 16)
+                    infoRow("что умеет") { Text(bot.description) }
+                }
+                if !bot.commands.isEmpty {
+                    Divider().padding(.leading, 16)
+                    infoRow("команды") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(bot.commands) { command in
+                                Text("/\(command.command) — \(command.description)")
+                                    .font(.subheadline)
+                            }
+                        }
+                    }
+                }
+            } else if let bio = profile?.bio, !bio.isEmpty, !isAssistant {
                 Divider().padding(.leading, 16)
                 infoRow("о себе") { Text(bio) }
             }
