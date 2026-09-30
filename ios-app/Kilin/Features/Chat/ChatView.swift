@@ -396,6 +396,10 @@ struct ChatView: View {
                 Task { await store.delete(message) }
             }
         }
+        // Сообщения приходят без фото-аватарок (`compact=1`) — в группе их даёт список участников.
+        .task(id: isGroup) {
+            if isGroup { await store.loadMembersIfNeeded() }
+        }
         .task(id: chat?.isBotChat == true) {
             if chat?.isBotChat == true { await store.loadBotInfoIfNeeded() }
         }
@@ -462,7 +466,7 @@ struct ChatView: View {
         Task {
             try? await Task.sleep(for: .milliseconds(80))
             guard atBottom else { return }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+            withAnimation(reduceMotion ? nil : ChatMotion.settle) {
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
         }

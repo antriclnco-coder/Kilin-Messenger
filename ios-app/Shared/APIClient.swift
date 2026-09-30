@@ -436,7 +436,10 @@ extension APIClient {
 
     // Сообщения
     func messages(_ chatId: String, markRead: Bool, limit: Int) async throws -> MessagesResponse {
-        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        // compact=1: без фото-аватарок в каждом сообщении (до 300 КБ × число сообщений на
+        // каждое обновление ленты). Аватарки участников группы берёт `ChatStore` из списка
+        // участников; старый сервер параметр игнорирует и шлёт как раньше.
+        var query = [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "compact", value: "1")]
         if markRead { query.append(URLQueryItem(name: "read", value: "1")) }
         return try await send("GET", "/api/chats/\(Self.segment(chatId))/messages", query: query, as: MessagesResponse.self)
     }
