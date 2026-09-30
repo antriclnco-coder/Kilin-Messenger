@@ -423,10 +423,12 @@ struct ButtonAnswer: Decodable, Hashable {
     var alert: Bool
     var url: String?
 
+    private enum CodingKeys: String, CodingKey { case text, alert, url }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = try c.decodeIfPresent(String.self, forKey: .text)
-        alert = try c.decodeIfPresent(Bool.self, forKey: .alert) ?? false
+        alert =try c.decodeIfPresent(Bool.self, forKey: .alert) ?? false
         url = try c.decodeIfPresent(String.self, forKey: .url)
     }
 }
