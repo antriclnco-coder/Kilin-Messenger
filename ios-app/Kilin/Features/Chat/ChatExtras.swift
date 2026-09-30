@@ -21,17 +21,15 @@ struct PinnedBar: View {
                 } label: {
                     HStack(spacing: 10) {
                         indicator
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(pinned.count > 1 ? L("Закреплённое %@ из %@", "\(position + 1)", "\(pinned.count)") : L("Закреплённое сообщение"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tint)
-                            HStack(spacing: 4) {
-                                if let kind = pin.attachment { Image(systemName: kind.symbol) }
-                                Text(pin.text).lineLimit(1)
-                            }
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
+                        // Следующее закреплённое сменяет предыдущее: старый текст уезжает
+                        // вверх, новый подъезжает снизу, а не подменяется рывком.
+                        ZStack(alignment: .leading) {
+                            texts(for: pin)
+                                .id(pin.id)
+                                .transition(swapTransition)
                         }
+                        .clipped()
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: pin.id)
                         Spacer(minLength: 0)
                     }
                     .contentShape(.rect)
@@ -58,6 +56,29 @@ struct PinnedBar: View {
         }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var swapTransition: AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: .bottom).combined(with: .opacity),
+            removal: .move(edge: .top).combined(with: .opacity)
+        )
+    }
+
+    private func texts(for pin: PinnedMessage) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(pinned.count > 1 ? L("Закреплённое %@ из %@", "\(position + 1)", "\(pinned.count)") : L("Закреплённое сообщение"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+            HStack(spacing: 4) {
+                if let kind = pin.attachment { Image(systemName: kind.symbol) }
+                Text(pin.text).lineLimit(1)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.primary)
+        }
+    }
+
     /// Столбик слева: сколько закреплённых и какое из них сейчас.
     private var indicator: some View {
         VStack(spacing: 2) {
@@ -67,6 +88,7 @@ struct PinnedBar: View {
             }
         }
         .frame(width: 3, height: 32)
+        .animation(.smooth(duration: 0.25), value: position)
         .accessibilityHidden(true)
     }
 }
