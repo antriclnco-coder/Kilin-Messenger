@@ -9,6 +9,13 @@ struct CallsView: View {
         case all = "Все"
         case missed = "Пропущенные"
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .all: L("Все")
+            case .missed: L("Пропущенные")
+            }
+        }
     }
 
     private var records: [CallRecord] {
@@ -21,7 +28,7 @@ struct CallsView: View {
             List {
                 if records.isEmpty {
                     ContentUnavailableView(
-                        filter == .missed ? "Пропущенных нет" : "Звонков пока не было",
+                        filter == .missed ? L("Пропущенных нет") : L("Звонков пока не было"),
                         systemImage: "phone",
                         description: Text("Позвонить можно из профиля собеседника или долгим нажатием на чат.")
                     )
@@ -43,7 +50,7 @@ struct CallsView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Picker("Фильтр", selection: $filter) {
-                        ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(Filter.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 240)
@@ -99,14 +106,14 @@ private struct CallRecordRow: View {
             .buttonStyle(.plain)
             .foregroundStyle(.tint)
             .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("Позвонить \(record.name)")
+            .accessibilityLabel(L("Позвонить %@", "\(record.name)"))
         }
         .accessibilityElement(children: .combine)
     }
 
     private var detail: String {
-        if record.missed { return "Пропущенный" }
-        let kind = record.outgoing ? "Исходящий" : "Входящий"
+        if record.missed { return L("Пропущенный") }
+        let kind = record.outgoing ? L("Исходящий") : L("Входящий")
         return record.duration > 0 ? "\(kind), \(Formatters.duration(record.duration))" : kind
     }
 }
@@ -127,7 +134,7 @@ struct ActiveCallBar: View {
                         .foregroundStyle(.green)
                         .symbolEffect(.pulse, options: .repeating)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(calls.current?.name ?? "Звонок").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(calls.current?.name ?? L("Звонок")).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if placement != .inline {
                             CallTimerText(startedAt: calls.current?.startedAt, fallback: calls.statusText)
                                 .font(.caption)
@@ -145,7 +152,7 @@ struct ActiveCallBar: View {
             } label: {
                 Image(systemName: calls.muted ? "mic.slash.fill" : "mic.fill")
             }
-            .accessibilityLabel(calls.muted ? "Включить микрофон" : "Выключить микрофон")
+            .accessibilityLabel(calls.muted ? L("Включить микрофон") : L("Выключить микрофон"))
 
             Button {
                 calls.hangUp()

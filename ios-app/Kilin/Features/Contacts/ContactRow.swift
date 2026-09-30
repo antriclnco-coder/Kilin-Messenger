@@ -27,8 +27,8 @@ struct ContactRow: View {
     }
 
     private var subtitle: String {
-        if KilinAssistant.isKilin(contact.username) { return "ИИ-ассистент" }
+        if KilinAssistant.isKilin(contact.username) { return L("ИИ-ассистент") }
         let handle = contact.phone.map(PhoneCountry.display) ?? "@\(contact.username)"
-        return contact.online ? "\(handle) · в сети" : handle
+        return contact.online ? L("%@ · в сети", "\(handle)") : handle
     }
 }

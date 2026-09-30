@@ -19,6 +19,14 @@ struct AvatarEditorView: View {
         case emoji = "Эмодзи"
         case color = "Фон"
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .photo: L("Фото")
+            case .emoji: L("Эмодзи")
+            case .color: L("Фон")
+            }
+        }
     }
 
     private let columns = [GridItem(.adaptive(minimum: 52), spacing: 12)]
@@ -35,7 +43,7 @@ struct AvatarEditorView: View {
                         .animation(.bouncy, value: style)
 
                     Picker("Тип", selection: $mode) {
-                        ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(Mode.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
 
@@ -84,7 +92,7 @@ struct AvatarEditorView: View {
     private var photoSection: some View {
         VStack(spacing: 12) {
             PhotosPicker(selection: $photoItem, matching: .images) {
-                Label(style.avatar == nil ? "Выбрать фото" : "Другое фото", systemImage: "photo")
+                Label(style.avatar == nil ? L("Выбрать фото") : L("Другое фото"), systemImage: "photo")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
@@ -165,14 +173,14 @@ struct AvatarEditorView: View {
         processing = true
         defer { processing = false }
         guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
-            error = "Не удалось открыть фото"
+            error = L("Не удалось открыть фото")
             return
         }
         if let dataURL = await MediaEncoder.avatar(image) {
             style.avatar = dataURL
             error = nil
         } else {
-            error = "Фото слишком большое"
+            error = L("Фото слишком большое")
         }
     }
 }

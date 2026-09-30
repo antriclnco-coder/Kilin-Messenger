@@ -14,9 +14,9 @@ struct ChatSelectionBar: View {
             HStack(spacing: 10) {
                 action(readTitle, systemImage: "checkmark.message", action: onRead)
                     .disabled(!hasUnread)
-                action(allMuted ? "Со звуком" : "Без звука", systemImage: allMuted ? "bell" : "bell.slash", action: onMute)
+                action(allMuted ? L("Со звуком") : L("Без звука"), systemImage: allMuted ? "bell" : "bell.slash", action: onMute)
                     .disabled(selected.isEmpty)
-                action(allPinned ? "Открепить" : "Закрепить", systemImage: allPinned ? "pin.slash" : "pin", action: onPin)
+                action(allPinned ? L("Открепить") : L("Закрепить"), systemImage: allPinned ? "pin.slash" : "pin", action: onPin)
                     .disabled(selected.isEmpty)
             }
         }
@@ -26,7 +26,7 @@ struct ChatSelectionBar: View {
     }
 
     /// Ничего не выбрано — «Прочитать все», как в Telegram.
-    private var readTitle: String { selected.isEmpty ? "Прочитать все" : "Прочитать" }
+    private var readTitle: String { selected.isEmpty ? L("Прочитать все") : L("Прочитать") }
     private var allMuted: Bool { !selected.isEmpty && selected.allSatisfy(\.muted) }
     private var allPinned: Bool { !selected.isEmpty && selected.allSatisfy(\.pinned) }
 

@@ -54,6 +54,7 @@ import {
   type ChannelRightsView,
   type ChannelRole,
 } from "./channels";
+import type { Lang } from "./i18n";
 import { fullName } from "./phone";
 import { enqueueEditedForBots, BOTFATHER_ID } from "./bot-updates";
 import { botByUserId, BOTFATHER_COMMANDS, type BotCommand } from "./bots";
@@ -381,7 +382,7 @@ function newChat(id: string, kind: Chat["kind"], createdBy: string | null): Omit
 }
 
 // Личный чат с Kilin и «Избранное» у каждого (Kilin — и для бота). Внутри write().
-function ensureOwnChats(userId: string, options: { includeSystem: boolean }): void {
+function ensureOwnChats(userId: string, options: { includeSystem: boolean; lang?: Lang }): void {
   ensureSupportUser();
   if (userId === SUPPORT_USER_ID) return;
   const supportChat = dmChatId(userId, SUPPORT_USER_ID);
@@ -395,7 +396,7 @@ function ensureOwnChats(userId: string, options: { includeSystem: boolean }): vo
     insertChat(newChat(saved, "saved", userId));
     addMember(saved, userId);
   }
-  if (options.includeSystem) ensureSystemChat(userId);
+  if (options.includeSystem) ensureSystemChat(userId, options.lang);
 }
 
 // Что-то из служебных чатов ещё не заведено — тогда нужна запись.
@@ -439,14 +440,14 @@ type MembershipRow = {
 // старым сборкам этот вид чата не показываем, они приняли бы его за личку.
 export async function listChats(
   userId: string,
-  options: { includeSystem?: boolean; includeChannels?: boolean } = {},
+  options: { includeSystem?: boolean; includeChannels?: boolean; lang?: Lang } = {},
 ): Promise<{ chats: ChatSummary[]; folders: FolderView[] }> {
   const includeSystem = options.includeSystem === true;
   // Каналы отдаём только сборкам, которые их знают: старые не разберут вид «channel».
   const includeChannels = options.includeChannels === true;
   // У каждого есть чат с Kilin и «Избранное». До карт имён: иначе при
   // первом заходе только что созданный Kilin звался бы «Пользователь».
-  if (ownChatsMissing(userId, includeSystem)) write(() => ensureOwnChats(userId, { includeSystem }));
+  if (ownChatsMissing(userId, includeSystem)) write(() => ensureOwnChats(userId, { includeSystem, lang: options.lang }));
   // Наступившие отложенные сообщения уходят при любом обращении к списку.
   announceAll(deliverDue());
 

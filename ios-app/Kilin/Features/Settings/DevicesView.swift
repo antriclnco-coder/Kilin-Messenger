@@ -71,7 +71,7 @@ struct DevicesView: View {
         .task { await load() }
         .refreshable { await load() }
         .confirmationDialog(
-            "Завершить все другие сеансы?",
+            L("Завершить все другие сеансы?"),
             isPresented: $confirmAll,
             titleVisibility: .visible
         ) {
@@ -80,14 +80,14 @@ struct DevicesView: View {
             Text("На других устройствах придётся войти заново.")
         }
         .confirmationDialog(
-            "Завершить сеанс?",
+            L("Завершить сеанс?"),
             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
             titleVisibility: .visible,
             presenting: pending
         ) { session in
             Button("Завершить сеанс", role: .destructive) { Task { await terminate(session) } }
         } message: { session in
-            Text("\(session.title) выйдет из аккаунта.")
+            Text(L("%@ выйдет из аккаунта.", "\(session.title)"))
         }
     }
 
@@ -121,7 +121,7 @@ struct DevicesView: View {
         do {
             try await app.api.terminateOtherSessions()
             withAnimation { sessions.removeAll { !$0.current } }
-            app.notice = "Другие сеансы завершены"
+            app.notice = L("Другие сеансы завершены")
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -164,12 +164,12 @@ private struct SessionRow: View {
     }
 
     private var activity: String {
-        if session.current { return "в сети" }
+        if session.current { return L("в сети") }
         let last = Date(timeIntervalSince1970: session.lastActiveAt / 1000)
         var parts: [String] = []
         if let ip = session.ip { parts.append(ip) }
         parts.append(Date.now.timeIntervalSince(last) < 120
-            ? "в сети"
+            ? L("в сети")
             : last.formatted(.relative(presentation: .named)))
         return parts.joined(separator: " · ")
     }

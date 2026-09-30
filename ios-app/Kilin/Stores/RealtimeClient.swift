@@ -57,7 +57,7 @@ final class RealtimeClient {
 
     private func listen() async throws {
         guard Keychain.sessionToken != nil else {
-            throw APIError(kind: .notConfigured, message: "Нет входа")
+            throw APIError(kind: .notConfigured, message: L("Нет входа"))
         }
         var request = api.authorizedRequest(api.url("/api/events"))
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -68,7 +68,7 @@ final class RealtimeClient {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             if status == 401 { api.onUnauthorized?() }
-            throw APIError(kind: .server, message: "Поток событий: \(status)", status: status)
+            throw APIError(kind: .server, message: L("Поток событий: %@", "\(status)"), status: status)
         }
 
         // Пустые строки AsyncLineSequence пропускает, поэтому событие

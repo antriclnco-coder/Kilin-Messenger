@@ -31,7 +31,7 @@ struct ForwardView: View {
                     } label: {
                         HStack(spacing: 12) {
                             ChatAvatar(chat: chat, size: 40)
-                            Text(chat.isSaved ? "Избранное" : chat.displayName)
+                            Text(chat.isSaved ? L("Избранное") : chat.displayName)
                             Spacer()
                             if sending == chat.id { ProgressView() }
                         }
@@ -43,7 +43,7 @@ struct ForwardView: View {
             }
             .navigationTitle("Переслать")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Кому")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Кому"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена", systemImage: "xmark") { dismiss() }
@@ -57,7 +57,7 @@ struct ForwardView: View {
         defer { sending = nil }
         do {
             try await store.forward(message, to: chat.id)
-            app.notice = chat.isSaved ? "Сохранено в Избранное" : "Переслано: \(chat.displayName)"
+            app.notice = chat.isSaved ? L("Сохранено в Избранное") : L("Переслано: %@", "\(chat.displayName)")
             await app.chatList.refresh()
             dismiss()
         } catch {
@@ -88,6 +88,18 @@ struct ReportView: View {
         case adult = "Непристойный контент"
         case other = "Другое"
         var id: String { rawValue }
+
+        /// Название для человека; в жалобу уходит `rawValue` — модераторы читают её по-русски.
+        var title: String {
+            switch self {
+            case .spam: L("Спам")
+            case .abuse: L("Оскорбления или травля")
+            case .fraud: L("Мошенничество")
+            case .violence: L("Насилие или угрозы")
+            case .adult: L("Непристойный контент")
+            case .other: L("Другое")
+            }
+        }
     }
 
     var body: some View {
@@ -95,7 +107,7 @@ struct ReportView: View {
             Form {
                 Section("Причина") {
                     Picker("Причина", selection: $reason) {
-                        ForEach(Reason.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(Reason.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
@@ -104,10 +116,10 @@ struct ReportView: View {
                     TextField("Подробности (необязательно)", text: $details, axis: .vertical)
                         .lineLimit(2...5)
                     if let username, username != KilinAssistant.username {
-                        Toggle("Заблокировать @\(username)", isOn: $alsoBlock)
+                        Toggle(L("Заблокировать @%@", "\(username)"), isOn: $alsoBlock)
                     }
                 } footer: {
-                    Text(error ?? "Модераторы Kilin рассмотрят жалобу в течение суток.")
+                    Text(error ?? L("Модераторы Kilin рассмотрят жалобу в течение суток."))
                         .foregroundStyle(error == nil ? Color.secondary : Color.red)
                 }
             }
@@ -137,7 +149,7 @@ struct ReportView: View {
                 reason: text.isEmpty ? reason.rawValue : "\(reason.rawValue): \(text)"
             )
             if alsoBlock, let username { await app.setBlocked(username, true) }
-            app.notice = "Жалоба отправлена. Спасибо!"
+            app.notice = L("Жалоба отправлена. Спасибо!")
             dismiss()
         } catch {
             self.error = error.localizedDescription

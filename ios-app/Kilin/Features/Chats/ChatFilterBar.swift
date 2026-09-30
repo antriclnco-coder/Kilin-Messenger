@@ -17,14 +17,14 @@ struct ChatFilterBar: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    chip(.all, title: "Все")
+                    chip(.all, title: L("Все"))
                     // Счётчики готовит `ChatListStore` — капсулы не перебирают чаты.
-                    chip(.unread, title: "Непрочитанные", count: app.chatList.unreadChats)
-                    chip(.personal, title: "Личные")
-                    chip(.groups, title: "Группы")
+                    chip(.unread, title: L("Непрочитанные"), count: app.chatList.unreadChats)
+                    chip(.personal, title: L("Личные"))
+                    chip(.groups, title: L("Группы"))
                     // Каналов нет — и вкладки нет: у большинства людей их не будет.
                     if app.chatList.hasChannels {
-                        chip(.channels, title: "Каналы")
+                        chip(.channels, title: L("Каналы"))
                     }
                     ForEach(app.chatList.folders) { folder in
                         chip(.folder(folder.id), title: folder.label, count: app.chatList.folderUnread[folder.id] ?? 0)
@@ -42,7 +42,7 @@ struct ChatFilterBar: View {
         }
         .sensoryFeedback(.selection, trigger: selection)
         .confirmationDialog(
-            "Удалить папку «\(deleting?.name ?? "")»?",
+            L("Удалить папку «%@»?", deleting?.name ?? ""),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible,
             presenting: deleting
@@ -92,7 +92,7 @@ struct ChatFilterBar: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(empty ? "Создать папку" : "Настроить папки")
+        .accessibilityLabel(empty ? L("Создать папку") : L("Настроить папки"))
     }
 }
 
@@ -141,6 +141,6 @@ struct FilterChip: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityValue(count > 0 ? "непрочитанных: \(count)" : "")
+        .accessibilityValue(count > 0 ? L("непрочитанных: %@", "\(count)") : "")
     }
 }

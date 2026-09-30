@@ -13,7 +13,7 @@ struct AboutView: View {
                     KilinLogo(size: 64)
                     Text("Kilin")
                         .font(.title2.weight(.semibold))
-                    Text("Версия \(AppConfig.appVersion)")
+                    Text(L("Версия %@", "\(AppConfig.appVersion)"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }

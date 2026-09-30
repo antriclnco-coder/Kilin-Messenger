@@ -11,11 +11,11 @@ enum ComposerFormatMenu {
 
         var title: String {
             switch self {
-            case .bold: "Жирный"
-            case .italic: "Курсив"
-            case .strikethrough: "Зачёркнутый"
-            case .code: "Моноширинный"
-            case .spoiler: "Спойлер"
+            case .bold: L("Жирный")
+            case .italic: L("Курсив")
+            case .strikethrough: L("Зачёркнутый")
+            case .code: L("Моноширинный")
+            case .spoiler: L("Спойлер")
             }
         }
 
@@ -41,7 +41,7 @@ enum ComposerFormatMenu {
     }
 
     static func menu(for textView: UITextView, range: NSRange) -> UIMenu {
-        UIMenu(title: "Формат", image: UIImage(systemName: "textformat"), children: Style.allCases.map { style in
+        UIMenu(title: L("Формат"), image: UIImage(systemName: "textformat"), children: Style.allCases.map { style in
             UIAction(title: style.title, image: UIImage(systemName: style.systemImage)) { [weak textView] _ in
                 guard let textView else { return }
                 apply(style, to: textView, range: range)

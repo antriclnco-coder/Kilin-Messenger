@@ -57,7 +57,7 @@ struct VoiceMessageView: View {
                             .padding(.vertical, 1)
                             .background(tint.opacity(0.16), in: .capsule)
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Скорость \(player.rate.formatted())")
+                            .accessibilityLabel(L("Скорость %@", "\(player.rate.formatted())"))
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
@@ -92,7 +92,7 @@ struct VoiceMessageView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(failed ? "Повторить загрузку" : (isPlaying ? "Пауза" : "Воспроизвести голосовое"))
+        .accessibilityLabel(failed ? L("Повторить загрузку") : (isPlaying ? L("Пауза") : L("Воспроизвести голосовое")))
     }
 
     private var timeLabel: String {

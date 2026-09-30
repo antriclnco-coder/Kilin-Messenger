@@ -10,7 +10,7 @@ struct ChatListStatus: View {
     var body: some View {
         Group {
             if let count = selectedCount {
-                Text(count == 0 ? "Выберите чаты" : "Выбрано: \(count)")
+                Text(count == 0 ? L("Выберите чаты") : L("Выбрано: %@", "\(count)"))
                     .contentTransition(.numericText())
             } else if offline {
                 HStack(spacing: 6) {

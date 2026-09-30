@@ -56,7 +56,7 @@ final class MediaStore: @unchecked Sendable {
     func file(for message: Message) async throws -> URL {
         if let local = message.localAttachmentURL { return local }
         guard let attachment = message.attachment, !attachment.url.isEmpty else {
-            throw APIError(kind: .notFound, message: "Файл не найден")
+            throw APIError(kind: .notFound, message: L("Файл не найден"))
         }
         if let cached = existingFile(messageId: message.id) { return cached }
 

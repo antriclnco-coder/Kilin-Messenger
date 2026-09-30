@@ -90,9 +90,9 @@ struct CallScreen: View {
 
     private func qualityBadge(_ quality: CallManager.Quality, active: Bool) -> some View {
         let (text, symbol, color): (String, String, Color) = switch quality {
-        case .good: ("Хорошая связь", "wifi", .green)
-        case .weak: ("Слабая связь", "wifi.exclamationmark", .yellow)
-        case .lost: ("Нет связи", "wifi.slash", .red)
+        case .good: (L("Хорошая связь"), "wifi", .green)
+        case .weak: (L("Слабая связь"), "wifi.exclamationmark", .yellow)
+        case .lost: (L("Нет связи"), "wifi.slash", .red)
         }
         return Label(text, systemImage: symbol)
             .font(.caption.weight(.semibold))
@@ -108,20 +108,20 @@ struct CallScreen: View {
         GlassEffectContainer(spacing: 24) {
             HStack(spacing: 28) {
                 if calls.phase == .ringing(incoming: true) {
-                    roundButton("phone.down.fill", label: "Отклонить", tint: .red) { calls.hangUp() }
-                    roundButton("phone.fill", label: "Ответить", tint: .green) { calls.answer() }
+                    roundButton("phone.down.fill", label: L("Отклонить"), tint: .red) { calls.hangUp() }
+                    roundButton("phone.fill", label: L("Ответить"), tint: .green) { calls.answer() }
                 } else {
-                    roundButton(calls.muted ? "mic.slash.fill" : "mic.fill", label: calls.muted ? "Включить микрофон" : "Выключить микрофон", tint: calls.muted ? .white : nil) {
+                    roundButton(calls.muted ? "mic.slash.fill" : "mic.fill", label: calls.muted ? L("Включить микрофон") : L("Выключить микрофон"), tint: calls.muted ? .white : nil) {
                         calls.toggleMute()
                     }
-                    roundButton(calls.speaker ? "speaker.wave.3.fill" : "speaker.fill", label: "Динамик", tint: calls.speaker ? .white : nil) {
+                    roundButton(calls.speaker ? "speaker.wave.3.fill" : "speaker.fill", label: L("Динамик"), tint: calls.speaker ? .white : nil) {
                         calls.toggleSpeaker()
                     }
                     RoutePicker()
                         .frame(width: 72, height: 72)
                         .glassEffect(.clear.interactive(), in: .circle)
                         .accessibilityLabel("Аудиовыход")
-                    roundButton("phone.down.fill", label: "Завершить", tint: .red) { calls.hangUp() }
+                    roundButton("phone.down.fill", label: L("Завершить"), tint: .red) { calls.hangUp() }
                 }
             }
         }

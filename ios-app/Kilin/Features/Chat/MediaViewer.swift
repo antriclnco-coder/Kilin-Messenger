@@ -98,7 +98,7 @@ struct MediaViewer: View {
         VStack {
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 12) {
-                    viewerButton("xmark", label: "Закрыть") { dismiss() }
+                    viewerButton("xmark", label: L("Закрыть")) { dismiss() }
                     Spacer()
                     if let position {
                         Text(position)
@@ -119,7 +119,7 @@ struct MediaViewer: View {
                         .glassEffect(.clear.interactive(), in: .circle)
                         .accessibilityLabel("Поделиться")
 
-                        viewerButton(saved ? "checkmark" : "arrow.down.to.line", label: "Сохранить в Фото") {
+                        viewerButton(saved ? "checkmark" : "arrow.down.to.line", label: L("Сохранить в Фото")) {
                             save(fileURL)
                         }
                     }
@@ -206,7 +206,7 @@ struct MediaPager: View {
                     MediaViewer(
                         message: item,
                         isActive: selection == item.id,
-                        position: "\(index + 1) из \(items.count)"
+                        position: L("%@ из %@", "\(index + 1)", "\(items.count)")
                     )
                     .tag(item.id)
                 }

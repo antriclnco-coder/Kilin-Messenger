@@ -127,9 +127,9 @@ final class CallManager: NSObject {
     var statusText: String {
         switch phase {
         case .idle: ""
-        case .ringing(let incoming): incoming ? "Входящий звонок" : "Вызов…"
-        case .connecting: "Соединение…"
-        case .active: quality == .lost ? "Переподключение…" : (quality == .weak ? "Слабая связь" : "Идёт разговор")
+        case .ringing(let incoming): incoming ? L("Входящий звонок") : L("Вызов…")
+        case .connecting: L("Соединение…")
+        case .active: quality == .lost ? L("Переподключение…") : (quality == .weak ? L("Слабая связь") : L("Идёт разговор"))
         case .ended(let reason): reason
         }
     }
@@ -177,7 +177,7 @@ final class CallManager: NSObject {
     }
 
     /// Имя, когда собеседника нет в списке чатов и сервер его не прислал.
-    private static let unknownCaller = "Входящий звонок"
+    private static let unknownCaller = L("Входящий звонок")
 
     // MARK: Входящий по VoIP-push
 
@@ -252,7 +252,7 @@ final class CallManager: NSObject {
         action.isVideo = false
         controller.request(CXTransaction(action: action)) { [weak self] error in
             guard let error else { return }
-            Task { @MainActor in self?.cleanup(reason: "Не удалось начать звонок: \(error.localizedDescription)") }
+            Task { @MainActor in self?.cleanup(reason: L("Не удалось начать звонок: %@", "\(error.localizedDescription)")) }
         }
     }
 
@@ -399,7 +399,7 @@ final class CallManager: NSObject {
                 guard self.current?.uuid == current.uuid else { action.fail(); return }
                 guard let call = poll.call, call.status != .ended, let offer = call.offer else {
                     action.fail()
-                    cleanup(reason: "Звонок завершён")
+                    cleanup(reason: L("Звонок завершён"))
                     return
                 }
                 bufferedIce.append(contentsOf: poll.ice)
@@ -496,7 +496,7 @@ final class CallManager: NSObject {
         guard self.current?.uuid == current.uuid, isInCall else { return }
 
         guard let call = poll.call, current.callId == nil || call.id == current.callId else {
-            remoteEnded(reason: "Звонок завершён", cxReason: .remoteEnded)
+            remoteEnded(reason: L("Звонок завершён"), cxReason: .remoteEnded)
             return
         }
 
@@ -508,15 +508,15 @@ final class CallManager: NSObject {
             let reason: String
             let cxReason: CXCallEndedReason
             if call.lost {
-                reason = "Связь потеряна"; cxReason = .failed
+                reason = L("Связь потеряна"); cxReason = .failed
             } else if call.unanswered == true {
-                reason = current.outgoing ? "Нет ответа" : "Пропущенный звонок"; cxReason = .unanswered
+                reason = current.outgoing ? L("Нет ответа") : L("Пропущенный звонок"); cxReason = .unanswered
             } else if current.outgoing && !appliedAnswer && call.endedBy == "to" {
-                reason = "Звонок отклонён"; cxReason = .remoteEnded
+                reason = L("Звонок отклонён"); cxReason = .remoteEnded
             } else if !current.outgoing && !current.answered {
-                reason = "Пропущенный звонок"; cxReason = .unanswered
+                reason = L("Пропущенный звонок"); cxReason = .unanswered
             } else {
-                reason = "Звонок завершён"; cxReason = .remoteEnded
+                reason = L("Звонок завершён"); cxReason = .remoteEnded
             }
             remoteEnded(reason: reason, cxReason: cxReason)
             return
@@ -668,13 +668,13 @@ final class CallManager: NSObject {
         switch phase {
         case .ringing(incoming: false):
             if let since = ringingSince, now.timeIntervalSince(since) > Limits.outgoingRing {
-                fail(reason: "Нет ответа", signal: "cancel", cxReason: .unanswered)
+                fail(reason: L("Нет ответа"), signal: "cancel", cxReason: .unanswered)
             }
         case .connecting:
             guard let since = negotiationStartedAt else { return }
             let elapsed = now.timeIntervalSince(since)
             if elapsed > Limits.connect {
-                fail(reason: "Не удалось соединиться", signal: "end", cxReason: .failed)
+                fail(reason: L("Не удалось соединиться"), signal: "end", cxReason: .failed)
             } else if elapsed > 10, peerState != .connected {
                 recover()
             }
@@ -682,7 +682,7 @@ final class CallManager: NSObject {
             guard let since = disconnectedSince else { return }
             let elapsed = now.timeIntervalSince(since)
             if elapsed > Limits.giveUp {
-                fail(reason: "Связь потеряна", signal: "end", cxReason: .failed)
+                fail(reason: L("Связь потеряна"), signal: "end", cxReason: .failed)
             } else if elapsed > Limits.reconnectAfter {
                 recover()
             }
@@ -778,7 +778,7 @@ final class CallManager: NSObject {
             duration: duration
         ))
 
-        phase = .ended(reason ?? "Звонок завершён")
+        phase = .ended(reason ?? L("Звонок завершён"))
         updateProximity()
         let uuid = finished.uuid
         Task { [weak self] in

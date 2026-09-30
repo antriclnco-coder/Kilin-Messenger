@@ -25,13 +25,13 @@ struct ThemeEditorView: View {
                 }
 
                 Section {
-                    ColorStops(colors: $theme.outgoing, label: "Цвет")
+                    ColorStops(colors: $theme.outgoing, label: L("Цвет"))
                     if theme.outgoing.count > 1 {
                         LabeledContent("Направление") {
                             Slider(value: $theme.outgoingAngle, in: 0...360, step: 15)
                                 .frame(maxWidth: 200)
                         }
-                        .accessibilityValue("\(Int(theme.outgoingAngle)) градусов")
+                        .accessibilityValue(L("%@ градусов", "\(Int(theme.outgoingAngle))"))
                     }
                     presets
                 } header: {
@@ -43,7 +43,7 @@ struct ThemeEditorView: View {
                 Section("Сообщения собеседника") {
                     Toggle("Стандартный (белый)", isOn: incomingIsSystem)
                     if theme.incoming != nil {
-                        ColorPicker("Цвет", selection: incomingColor, supportsOpacity: false)
+                        ColorPicker(L("Цвет"), selection: incomingColor, supportsOpacity: false)
                     }
                 }
 
@@ -57,24 +57,24 @@ struct ThemeEditorView: View {
                     .labelsHidden()
 
                     if theme.wallpaper != .system {
-                        ColorStops(colors: $theme.wallpaperColors, label: "Цвет", maxCount: theme.wallpaper == .solid ? 1 : ChatTheme.maxStops)
+                        ColorStops(colors: $theme.wallpaperColors, label: L("Цвет"), maxCount: theme.wallpaper == .solid ? 1 : ChatTheme.maxStops)
                     }
                 }
 
                 Section {
-                    ColorPicker("Акцент", selection: accentColor, supportsOpacity: false)
+                    ColorPicker(L("Акцент"), selection: accentColor, supportsOpacity: false)
                     LabeledContent("Скругление") {
                         Slider(value: $theme.bubbleRadius, in: ChatTheme.radiusRange, step: 1)
                             .frame(maxWidth: 200)
                     }
-                    .accessibilityValue("\(Int(theme.bubbleRadius)) точек")
+                    .accessibilityValue(L("%@ точек", "\(Int(theme.bubbleRadius))"))
                 } header: {
                     Text("Детали")
                 } footer: {
                     Text("Акцент — кнопка отправки, ссылки, счётчики непрочитанных.")
                 }
             }
-            .navigationTitle(isNew ? "Новая тема" : "Изменить тему")
+            .navigationTitle(isNew ? L("Новая тема") : L("Изменить тему"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -174,7 +174,7 @@ private struct ColorStops: View {
             }
         }
         if colors.count < maxCount {
-            Button(colors.isEmpty ? "Выбрать цвет" : "Добавить цвет в градиент", systemImage: "plus.circle") {
+            Button(colors.isEmpty ? L("Выбрать цвет") : L("Добавить цвет в градиент"), systemImage: "plus.circle") {
                 colors.append(colors.last ?? "#667eea")
             }
         }

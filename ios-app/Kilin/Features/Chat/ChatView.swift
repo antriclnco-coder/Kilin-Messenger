@@ -250,7 +250,7 @@ struct ChatView: View {
                             AssistantConsent.isGiven = true
                             withAnimation(.snappy) { assistantConsent = true }
                         }
-                    } else if store.error == "Чат не найден" {
+                    } else if store.error == L("Чат не найден") {
                         EmptyView()
                     } else if isSystem {
                         SystemNoticeFooter(muted: chat?.muted ?? false) {
@@ -299,7 +299,7 @@ struct ChatView: View {
             guard let target = app.pendingJump, target.chatId == store.chatId else { return }
             app.pendingJump = nil
             guard await store.ensureLoaded(fromEnd: target.fromEnd) else {
-                store.error = "Не удалось загрузить это сообщение"
+                store.error = L("Не удалось загрузить это сообщение")
                 return
             }
             jumpTarget = target.messageId
@@ -321,7 +321,7 @@ struct ChatView: View {
             ChatSearchSheet(store: store) { hit in
                 Task {
                     guard await store.ensureLoaded(fromEnd: hit.fromEnd) else {
-                        store.error = "Не удалось загрузить это сообщение"
+                        store.error = L("Не удалось загрузить это сообщение")
                         return
                     }
                     jumpTarget = hit.id
@@ -351,12 +351,12 @@ struct ChatView: View {
             Text("Сообщения удалятся, и Kilin забудет этот разговор.")
         }
         .confirmationDialog(
-            "Удалить сообщение?",
+            L("Удалить сообщение?"),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible,
             presenting: deleting
         ) { message in
-            Button(store.isAssistant ? "Удалить" : "Удалить у всех", role: .destructive) {
+            Button(store.isAssistant ? L("Удалить") : L("Удалить у всех"), role: .destructive) {
                 Task { await store.delete(message) }
             }
         }
@@ -370,9 +370,9 @@ struct ChatView: View {
             Button("OK", role: .cancel) { botAlert = nil }
         }
         .alert(
-            "Не получилось",
+            L("Не получилось"),
             isPresented: Binding(
-                get: { store.error != nil && store.error != "Чат не найден" && store.loaded },
+                get: { store.error != nil && store.error != L("Чат не найден") && store.loaded },
                 set: { if !$0 { store.error = nil } }
             )
         ) {
@@ -426,7 +426,7 @@ struct ChatView: View {
     }
 
     private var scrollDownLabel: String {
-        unseenCount > 0 ? "К последним сообщениям, новых: \(unseenCount)" : "К последним сообщениям"
+        unseenCount > 0 ? L("К последним сообщениям, новых: %@", "\(unseenCount)") : L("К последним сообщениям")
     }
 
     // MARK: Шапка
@@ -437,14 +437,14 @@ struct ChatView: View {
         ToolbarItem(placement: .principal) {
             Button(action: openInfo) {
                 ChatTitlePill(
-                    title: chat?.displayName ?? (store.isAssistant ? KilinAssistant.displayName : "Чат"),
+                    title: chat?.displayName ?? (store.isAssistant ? KilinAssistant.displayName : L("Чат")),
                     verified: chat?.isAssistant == true || store.isAssistant || isSystem
                 ) {
                     subtitle
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityHint(isChannel ? "Открыть сведения о канале" : "Открыть профиль")
+            .accessibilityHint(isChannel ? L("Открыть сведения о канале") : L("Открыть профиль"))
         }
         .sharedBackgroundVisibility(.hidden)
 
@@ -463,20 +463,20 @@ struct ChatView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Поиск в чате", systemImage: "magnifyingglass") { searching = true }
-                    Button(chat.muted ? "Включить звук" : "Без звука", systemImage: chat.muted ? "bell" : "bell.slash") {
+                    Button(chat.muted ? L("Включить звук") : L("Без звука"), systemImage: chat.muted ? "bell" : "bell.slash") {
                         Task { await app.chatList.setMuted(chat.id, !chat.muted) }
                     }
-                    Button(chat.pinned ? "Открепить чат" : "Закрепить чат", systemImage: chat.pinned ? "pin.slash" : "pin") {
+                    Button(chat.pinned ? L("Открепить чат") : L("Закрепить чат"), systemImage: chat.pinned ? "pin.slash" : "pin") {
                         Task { await app.chatList.setPinned(chat.id, !chat.pinned) }
                     }
                     if chat.kind == .group || chat.kind == .dm || chat.kind == .channel {
-                        Button(chat.kind == .group ? "О группе" : chat.kind == .channel ? "О канале" : "Профиль", systemImage: "info.circle") { openInfo() }
+                        Button(chat.kind == .group ? L("О группе") : chat.kind == .channel ? L("О канале") : L("Профиль"), systemImage: "info.circle") { openInfo() }
                     }
                     if chat.isAssistant {
                         Button("Очистить переписку", systemImage: "trash", role: .destructive) { confirmClear = true }
                     }
                     if chat.isPersonal {
-                        Button(isBlocked ? "Разблокировать" : "Заблокировать", systemImage: "hand.raised") {
+                        Button(isBlocked ? L("Разблокировать") : L("Заблокировать"), systemImage: "hand.raised") {
                             Task { await app.setBlocked(chat.name, !isBlocked) }
                         }
                     }
@@ -485,7 +485,7 @@ struct ChatView: View {
                 } primaryAction: {
                     openInfo()
                 }
-                .accessibilityLabel(chat.kind == .group ? "О группе" : chat.kind == .channel ? "О канале" : "Профиль")
+                .accessibilityLabel(chat.kind == .group ? L("О группе") : chat.kind == .channel ? L("О канале") : L("Профиль"))
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -496,8 +496,8 @@ struct ChatView: View {
         if let assistant = store.assistant {
             // Kilin: статус по ходу ответа, а не «в сети».
             switch assistant.phase {
-            case .thinking: TypingLabel(text: assistant.activity.map { "\($0)…" } ?? "думает…")
-            case .waiting, .writing: TypingLabel(text: "печатает…")
+            case .thinking: TypingLabel(text: assistant.activity.map { "\($0)…" } ?? L("думает…"))
+            case .waiting, .writing: TypingLabel(text: L("печатает…"))
             case .idle, .failed: Text("ИИ-ассистент")
             }
         } else if let chat {
@@ -577,15 +577,15 @@ struct ChatView: View {
             }
         } else if isSystem {
             ContentUnavailableView(
-                "Уведомлений нет",
+                L("Уведомлений нет"),
                 systemImage: "bell",
                 description: Text("Здесь появятся входы в аккаунт и другие события безопасности.")
             )
         } else if isChannel {
             ContentUnavailableView(
-                "Постов пока нет",
+                L("Постов пока нет"),
                 systemImage: "megaphone",
-                description: Text(chat?.canPost == true ? "Опубликуйте первый пост — он появится у подписчиков." : "Здесь появятся посты канала.")
+                description: Text(chat?.canPost == true ? L("Опубликуйте первый пост — он появится у подписчиков.") : L("Здесь появятся посты канала."))
             )
         } else if let chat, chat.isBotChat {
             BotEmptyState(name: chat.displayName, info: store.botInfo) {
@@ -594,13 +594,13 @@ struct ChatView: View {
             }
         } else if let chat, chat.isSaved {
             ContentUnavailableView(
-                "Избранное",
+                L("Избранное"),
                 systemImage: "bookmark",
                 description: Text("Сохраняйте сюда заметки, ссылки и пересланные сообщения.")
             )
         } else {
             ContentUnavailableView(
-                "Сообщений пока нет",
+                L("Сообщений пока нет"),
                 systemImage: "hand.wave",
                 description: Text("Напишите первым — например, «Привет!»")
             )
@@ -651,7 +651,7 @@ struct ChatView: View {
     /// К сообщению в ленте: догружаем раннее, если его ещё нет, и прокручиваем.
     private func jump(to messageId: String) async {
         guard await store.ensureLoaded(messageId: messageId) else {
-            store.error = "Сообщение не найдено в истории"
+            store.error = L("Сообщение не найдено в истории")
             return
         }
         jumpTarget = messageId
@@ -698,7 +698,7 @@ private struct StrangerNotice: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(Text(chat.displayName).fontWeight(.semibold)) пишет вам впервые")
+                    Text(L("%@ пишет вам впервые", chat.displayName))
                         .font(.subheadline)
                     Text(details)
                         .font(.footnote)
@@ -735,7 +735,7 @@ private struct StrangerNotice: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .accessibilityElement(children: .contain)
         .task { appeared = true }
-        .confirmationDialog("Заблокировать @\(chat.name)?", isPresented: $confirmBlock, titleVisibility: .visible) {
+        .confirmationDialog(L("Заблокировать @%@?", "\(chat.name)"), isPresented: $confirmBlock, titleVisibility: .visible) {
             Button("Заблокировать", role: .destructive) {
                 Task { await app.setBlocked(chat.name, true) }
             }
@@ -750,9 +750,9 @@ private struct StrangerNotice: View {
     }
 
     private var details: String {
-        var text = "Вы раньше не переписывались, общих групп нет."
+        var text = L("Вы раньше не переписывались, общих групп нет.")
         if let since = chat.memberSince {
-            text += " " + Formatters.memberSince(since).replacingOccurrences(of: "в Kilin", with: "В Kilin") + "."
+            text += " " + L("В Kilin с %@.", Formatters.memberSinceDate(since))
         }
         return text
     }
@@ -819,7 +819,7 @@ private struct BlockedComposer: View {
 
     var body: some View {
         HStack {
-            Text("Вы заблокировали @\(username)")
+            Text(L("Вы заблокировали @%@", "\(username)"))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -845,7 +845,7 @@ private struct SystemNoticeFooter: View {
     var body: some View {
         Button(action: toggle) {
             Label(
-                muted ? "Включить уведомления" : "Выключить уведомления",
+                muted ? L("Включить уведомления") : L("Выключить уведомления"),
                 systemImage: muted ? "bell" : "bell.slash"
             )
             .font(.body.weight(.medium))
@@ -944,7 +944,7 @@ private struct ReadersSheet: View {
                 if let response {
                     if response.readers.isEmpty {
                         ContentUnavailableView(
-                            "Ещё никто не прочитал",
+                            L("Ещё никто не прочитал"),
                             systemImage: "eye.slash",
                             description: Text("Здесь появятся участники, которые откроют сообщение.")
                         )
@@ -964,7 +964,7 @@ private struct ReadersSheet: View {
                             }
                         } footer: {
                             if let total = response.total, total > 0 {
-                                Text("Прочитали \(response.readers.count) из \(total)")
+                                Text(L("Прочитали %@ из %@", "\(response.readers.count)", "\(total)"))
                             }
                         }
                     }

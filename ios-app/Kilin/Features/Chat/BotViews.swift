@@ -33,7 +33,7 @@ struct BotButtons: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(button.text)
-                        .accessibilityHint(button.link != nil ? "Открывает ссылку" : "Отправляет боту")
+                        .accessibilityHint(button.link != nil ? L("Открывает ссылку") : L("Отправляет боту"))
                     }
                 }
             }
@@ -74,7 +74,7 @@ struct BotEmptyState: View {
 
     private var description: String {
         if let text = info?.description, !text.isEmpty { return text }
-        return "Нажмите «Запустить», чтобы начать разговор с ботом."
+        return L("Нажмите «Запустить», чтобы начать разговор с ботом.")
     }
 }
 
@@ -102,7 +102,7 @@ struct CommandSuggestions: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Команда \(command.command). \(command.description)")
+                .accessibilityLabel(L("Команда %@. %@", "\(command.command)", "\(command.description)"))
             }
         }
         .padding(.vertical, 4)

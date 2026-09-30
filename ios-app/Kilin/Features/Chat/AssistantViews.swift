@@ -25,7 +25,7 @@ struct AssistantLiveRow: View {
                     HStack(spacing: 6) {
                         TypingDots()
                         if text.isEmpty {
-                            Text(phase == .thinking ? "Kilin думает…" : "Kilin печатает…")
+                            Text(phase == .thinking ? L("Kilin думает…") : L("Kilin печатает…"))
                                 .font(.subheadline)
                         }
                     }
@@ -45,7 +45,7 @@ struct AssistantLiveRow: View {
         .padding(.top, 8)
         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(text.isEmpty ? "Kilin отвечает" : "Kilin отвечает: \(text)")
+        .accessibilityLabel(text.isEmpty ? L("Kilin отвечает") : L("Kilin отвечает: %@", "\(text)"))
     }
 }
 
@@ -89,11 +89,11 @@ struct AssistantEmptyState: View {
     }
 
     static let suggestions: [Suggestion] = [
-        Suggestion(icon: "sparkles", text: "Что ты умеешь?"),
-        Suggestion(icon: "text.bubble", text: "Помоги вежливо ответить на сообщение"),
-        Suggestion(icon: "lightbulb", text: "Объясни простыми словами, как работает ИИ"),
-        Suggestion(icon: "list.bullet.clipboard", text: "Составь план дел на неделю"),
-        Suggestion(icon: "questionmark.circle", text: "Как создать папку с чатами в Kilin?"),
+        Suggestion(icon: "sparkles", text: L("Что ты умеешь?")),
+        Suggestion(icon: "text.bubble", text: L("Помоги вежливо ответить на сообщение")),
+        Suggestion(icon: "lightbulb", text: L("Объясни простыми словами, как работает ИИ")),
+        Suggestion(icon: "list.bullet.clipboard", text: L("Составь план дел на неделю")),
+        Suggestion(icon: "questionmark.circle", text: L("Как создать папку с чатами в Kilin?")),
     ]
 
     var body: some View {

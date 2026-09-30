@@ -197,6 +197,20 @@ async function main() {
   }
   check("с ?system=1 есть «Системные уведомления»", systemChat?.id?.startsWith("sys:") === true);
   check("в них приветствие и «Новый вход»", notices.length >= 2 && notices.some((m) => m.text.startsWith("Новый вход")) && notices.every((m) => m.sender === "system" && !m.isOwn));
+  // Язык сеанса: вход с Accept-Language: uk пишет уведомление по-украински.
+  if (systemChat) {
+    await call("POST", "/api/auth/signin", {
+      body: { email: alice.email, password: alice.password },
+      headers: { "Accept-Language": "uk-UA,uk;q=0.9,en;q=0.5" },
+    });
+    let ukrainian = false;
+    for (let attempt = 0; attempt < 15 && !ukrainian; attempt++) {
+      const feed = await call("GET", `/api/chats/${encodeURIComponent(systemChat.id)}/messages`, { token: alice.token });
+      ukrainian = (feed.json?.messages ?? []).some((m) => m.text.startsWith("Новий вхід в акаунт"));
+      if (!ukrainian) await sleep(200);
+    }
+    check("уведомление о входе — на языке из Accept-Language", ukrainian);
+  }
   if (systemChat) {
     const write = await call("POST", `/api/chats/${encodeURIComponent(systemChat.id)}/messages`, { token: alice.token, body: { text: "можно?" } });
     check("писать в «Системные уведомления» нельзя", write.status === 400, `статус ${write.status}`);

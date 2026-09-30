@@ -34,6 +34,7 @@ struct SettingsIcon: View {
         case "kilin": return .teal
         case "bot": return .cyan
         case "info": return .indigo
+        case "language": return .orange
         default: return .blue
         }
     }

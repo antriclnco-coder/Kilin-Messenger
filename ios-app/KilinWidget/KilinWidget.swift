@@ -43,8 +43,8 @@ struct ChatsWidget: Widget {
             ChatsWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("Чаты Kilin")
-        .description("Непрочитанные и последние разговоры.")
+        .configurationDisplayName(L("Чаты Kilin"))
+        .description(L("Непрочитанные и последние разговоры."))
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
     }
 }
@@ -86,7 +86,7 @@ struct ChatsWidgetView: View {
     }
 
     private var unreadTitle: String {
-        snapshot.totalUnread == 0 ? "Всё прочитано" : "Непрочитанных: \(snapshot.totalUnread)"
+        snapshot.totalUnread == 0 ? L("Всё прочитано") : L("Непрочитанных: %@", "\(snapshot.totalUnread)")
     }
 
     private var small: some View {
@@ -109,7 +109,7 @@ struct ChatsWidgetView: View {
                 Text(chat.name)
                     .font(.headline)
                     .lineLimit(1)
-                Text(chat.lastText.isEmpty ? "Нет сообщений" : chat.lastText)
+                Text(chat.lastText.isEmpty ? L("Нет сообщений") : chat.lastText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(3)

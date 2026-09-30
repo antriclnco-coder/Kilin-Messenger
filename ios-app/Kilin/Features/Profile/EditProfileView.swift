@@ -126,8 +126,8 @@ struct EditProfileView: View {
     enum Field: Hashable { case firstName, lastName, phone }
 
     private var phoneHint: String {
-        if draft.phone.isIncomplete { return "Осталось цифр: \(draft.phone.missingDigits)" }
-        return "Номер видят только те, кого вы добавили в контакты. Чтобы убрать номер, сотрите цифры."
+        if draft.phone.isIncomplete { return L("Осталось цифр: %@", "\(draft.phone.missingDigits)") }
+        return L("Номер видят только те, кого вы добавили в контакты. Чтобы убрать номер, сотрите цифры.")
     }
 
     var body: some View {
@@ -141,7 +141,7 @@ struct EditProfileView: View {
                 .padding(.top, 8)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("Имя")
+                    sectionTitle(L("Имя"))
                     VStack(spacing: 0) {
                         TextField("Имя", text: $draft.firstName)
                             .textContentType(.givenName)
@@ -164,7 +164,7 @@ struct EditProfileView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("Телефон")
+                    sectionTitle(L("Телефон"))
                     PhoneInput(country: $draft.phone.country, local: $draft.phone.local, focus: $focus, field: .phone)
                         .padding(14)
                         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
@@ -175,7 +175,7 @@ struct EditProfileView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("Логин")
+                    sectionTitle(L("Логин"))
                     HStack {
                         Text("@\(app.myUsername)")
                         Spacer()
@@ -190,7 +190,7 @@ struct EditProfileView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("О себе")
+                    sectionTitle(L("О себе"))
                     BioField(draft: draft)
                 }
 
@@ -287,7 +287,7 @@ struct ProfileSetupView: View {
                 Button {
                     Task { await finish() }
                 } label: {
-                    PrimaryButtonLabel(title: "Начать общение", busy: draft.busy)
+                    PrimaryButtonLabel(title: L("Начать общение"), busy: draft.busy)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(.primary)

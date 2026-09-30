@@ -2,6 +2,7 @@ import { getUserFromRequest, touchLastSeen } from "@/lib/auth";
 import {
   clearAssistantChat,
   regenerateAssistant,
+  rememberLanguage,
   rememberTimeZone,
   stopAssistant,
   subscribeAssistant,
@@ -39,6 +40,7 @@ async function authorize(request: Request, ctx: Ctx) {
     return { error: Response.json({ error: "Чат не найден" }, { status: 404 }) };
   }
   rememberTimeZone(user.id, request.headers.get("x-kilin-timezone"));
+  rememberLanguage(user.id, request.headers.get("accept-language"));
   return { user, chatId: id };
 }
 

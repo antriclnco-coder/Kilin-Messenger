@@ -13,7 +13,7 @@ enum MediaEncoder {
         var errorDescription: String? {
             switch self {
             case .tooLarge(let message), .cannotOpen(let message): message
-            case .unreadable: "Не удалось прочитать файл"
+            case .unreadable: L("Не удалось прочитать файл")
             }
         }
     }
@@ -54,7 +54,7 @@ enum MediaEncoder {
                     current = MediaEncoder.resize(image, maxSide: side)
                     quality = 0.7
                 } else {
-                    throw MediaEncoder.EncodeError.tooLarge("Фото слишком большое")
+                    throw MediaEncoder.EncodeError.tooLarge(L("Фото слишком большое"))
                 }
             }
         }.value
@@ -134,7 +134,7 @@ enum MediaEncoder {
             }
             try? FileManager.default.removeItem(at: output)
         }
-        throw EncodeError.tooLarge("Видео больше 4 МБ — выберите покороче")
+        throw EncodeError.tooLarge(L("Видео больше 4 МБ — выберите покороче"))
     }
 
     /// Видеосообщение («кружок»): середина кадра квадратом 480×480 с учётом
@@ -143,7 +143,7 @@ enum MediaEncoder {
         let asset = AVURLAsset(url: source)
         defer { try? FileManager.default.removeItem(at: source) }
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw EncodeError.cannotOpen("Не удалось открыть видео")
+            throw EncodeError.cannotOpen(L("Не удалось открыть видео"))
         }
         let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
         let duration = try await asset.load(.duration)
@@ -153,7 +153,7 @@ enum MediaEncoder {
         let side: CGFloat = 480
         let oriented = CGRect(origin: .zero, size: natural).applying(transform)
         let square = min(abs(oriented.width), abs(oriented.height))
-        guard square > 0 else { throw EncodeError.cannotOpen("Не удалось открыть видео") }
+        guard square > 0 else { throw EncodeError.cannotOpen(L("Не удалось открыть видео")) }
         let scale = side / square
         let placement = transform
             .concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
@@ -194,7 +194,7 @@ enum MediaEncoder {
             }
             try? FileManager.default.removeItem(at: output)
         }
-        throw EncodeError.tooLarge("Видеосообщение слишком большое — запишите покороче")
+        throw EncodeError.tooLarge(L("Видеосообщение слишком большое — запишите покороче"))
     }
 
     /// Размер кадра с учётом поворота (вертикальное видео — вертикальное).
@@ -213,7 +213,7 @@ enum MediaEncoder {
     static func voice(at url: URL) throws -> OutgoingAttachment {
         let data = try Data(contentsOf: url)
         guard DataURL.length(mime: "audio/mp4", byteCount: data.count) <= Palette.maxAudioDataURL else {
-            throw EncodeError.tooLarge("Голосовое слишком длинное")
+            throw EncodeError.tooLarge(L("Голосовое слишком длинное"))
         }
         return OutgoingAttachment(
             kind: .audio,

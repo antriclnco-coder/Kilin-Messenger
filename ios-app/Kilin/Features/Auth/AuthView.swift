@@ -35,7 +35,7 @@ struct AuthView: View {
                 Button {
                     Task { await submit() }
                 } label: {
-                    PrimaryButtonLabel(title: createAccount ? "Создать аккаунт" : "Войти", busy: busy)
+                    PrimaryButtonLabel(title: createAccount ? L("Создать аккаунт") : L("Войти"), busy: busy)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(.primary)
@@ -44,7 +44,7 @@ struct AuthView: View {
                 .animation(.snappy, value: canSubmit)
                 .staggeredAppear(3)
 
-                Button(createAccount ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться") {
+                Button(createAccount ? L("Уже есть аккаунт? Войти") : L("Нет аккаунта? Зарегистрироваться")) {
                     withAnimation(.spring(duration: 0.5, bounce: 0.25)) {
                         app.signUpMode.toggle()
                         error = nil
@@ -91,7 +91,7 @@ struct AuthView: View {
                     } label: {
                         HStack(spacing: 10) {
                             AvatarView(name: account.displayName, style: account.style, size: 28)
-                            Text("Продолжить как \(account.username.isEmpty ? account.displayName : "@" + account.username)")
+                            Text(L("Продолжить как %@", account.username.isEmpty ? account.displayName : "@" + account.username))
                                 .lineLimit(1)
                         }
                     }
@@ -110,7 +110,7 @@ struct AuthView: View {
                 .staggeredAppear(0)
             // Подзаголовок сменяется «выталкиванием» снизу.
             ZStack {
-                Text(createAccount ? "Создайте аккаунт — это минута" : "Мессенджер для своих")
+                Text(createAccount ? L("Создайте аккаунт — это минута") : L("Мессенджер для своих"))
                     .id(createAccount)
                     .transition(.push(from: .bottom))
             }
@@ -136,7 +136,7 @@ struct AuthView: View {
             }
 
             OnboardingField(systemImage: "lock", focused: focus == .password) {
-                SecureField(createAccount ? "Пароль (от 8 символов)" : "Пароль", text: $password)
+                SecureField(createAccount ? L("Пароль (от 8 символов)") : L("Пароль"), text: $password)
                     .textContentType(createAccount ? .newPassword : .password)
                     .focused($focus, equals: .password)
                     .submitLabel(.go)
@@ -144,7 +144,7 @@ struct AuthView: View {
             }
 
             if missingPasswordChars > 0 {
-                Text("Ещё \(missingPasswordChars) \(Self.symbolsWord(missingPasswordChars))")
+                Text(Lp("Ещё %lld символов", missingPasswordChars))
                     .font(.footnote.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText(countsDown: true))
@@ -164,13 +164,6 @@ struct AuthView: View {
         }
         .animation(.snappy, value: missingPasswordChars)
         .animation(.snappy, value: error)
-    }
-
-    private static func symbolsWord(_ count: Int) -> String {
-        let mod10 = count % 10, mod100 = count % 100
-        if mod10 == 1 && mod100 != 11 { return "символ" }
-        if (2...4).contains(mod10) && !(12...14).contains(mod100) { return "символа" }
-        return "символов"
     }
 
     private func submit() async {

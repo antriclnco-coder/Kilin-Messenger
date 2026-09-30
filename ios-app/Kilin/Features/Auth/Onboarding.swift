@@ -73,7 +73,7 @@ struct OnboardingProgress: View {
         .glassEffect(.regular, in: .capsule)
         .animation(.spring(duration: 0.55, bounce: 0.35), value: step)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Шаг \(step + 1) из \(Self.count)")
+        .accessibilityLabel(L("Шаг %@ из %@", "\(step + 1)", "\(Self.count)"))
     }
 }
 

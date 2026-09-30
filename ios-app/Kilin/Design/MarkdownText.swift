@@ -346,7 +346,7 @@ private struct MarkdownListView: View {
         if let checked = item.checkbox {
             Text(Image(systemName: checked ? "checkmark.square.fill" : "square"))
                 .foregroundStyle(checked ? style.linkTint : style.foreground.opacity(0.6))
-                .accessibilityLabel(checked ? "Выполнено" : "Не выполнено")
+                .accessibilityLabel(checked ? L("Выполнено") : L("Не выполнено"))
         } else if list.ordered {
             Text("\(list.start + index).")
                 .monospacedDigit()
@@ -372,19 +372,19 @@ private struct MarkdownCodeBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(language.map { $0.isEmpty ? "код" : $0 } ?? "код")
+                Text(language.map { $0.isEmpty ? L("код") : $0 } ?? L("код"))
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Button {
                     UIPasteboard.general.string = code
                     copied = true
                 } label: {
-                    Label(copied ? "Скопировано" : "Копировать", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(copied ? L("Скопировано") : L("Копировать"), systemImage: copied ? "checkmark" : "doc.on.doc")
                         .labelStyle(.titleAndIcon)
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(copied ? "Код скопирован" : "Скопировать код")
+                .accessibilityLabel(copied ? L("Код скопирован") : L("Скопировать код"))
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(foreground.opacity(0.7))

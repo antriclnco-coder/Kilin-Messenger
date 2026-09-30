@@ -9,7 +9,7 @@ enum ChannelName {
         return chars.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
     }
 
-    static let hint = "От 5 до 32 символов: латиница, цифры и «_», первая — буква"
+    static let hint = L("От 5 до 32 символов: латиница, цифры и «_», первая — буква")
 
     /// Проверка имени по мере ввода: на сервере — только если оно похоже на правильное.
     /// `chatId` — свой канал: его собственное имя не считается занятым.
@@ -20,7 +20,7 @@ enum ChannelName {
         guard isValid(name) else { return .taken(hint) }
         do {
             let result = try await api.channelUsernameAvailable(name, chatId: chatId)
-            return result.available ? .available : .taken(result.reason ?? "Это имя занято")
+            return result.available ? .available : .taken(result.reason ?? L("Это имя занято"))
         } catch is CancellationError {
             return nil
         } catch {
@@ -54,7 +54,7 @@ struct NewChannelView: View {
                     Button {
                         editingAvatar = true
                     } label: {
-                        AvatarView(name: cleanTitle.isEmpty ? "Канал" : cleanTitle, style: style, size: 64)
+                        AvatarView(name: cleanTitle.isEmpty ? L("Канал") : cleanTitle, style: style, size: 64)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Выбрать аватар канала")
@@ -74,8 +74,8 @@ struct NewChannelView: View {
                 Toggle("Публичный канал", isOn: $isPublic.animation())
             } footer: {
                 Text(isPublic
-                    ? "Публичный канал находят через поиск и открывают по ссылке."
-                    : "В частный канал попадают только по ссылке-приглашению.")
+                    ? L("Публичный канал находят через поиск и открывают по ссылке.")
+                    : L("В частный канал попадают только по ссылке-приглашению."))
             }
 
             if isPublic {
@@ -107,7 +107,7 @@ struct NewChannelView: View {
             }
         }
         .sheet(isPresented: $editingAvatar) {
-            AvatarEditorView(name: cleanTitle.isEmpty ? "Канал" : cleanTitle, initial: style) { style = $0 }
+            AvatarEditorView(name: cleanTitle.isEmpty ? L("Канал") : cleanTitle, initial: style) { style = $0 }
         }
         .task(id: isPublic ? username : "") { await checkName() }
     }
@@ -118,7 +118,7 @@ struct NewChannelView: View {
         case .taken(let reason):
             Text(reason)
         case .available:
-            Text("Ссылка на канал: \(ChannelLink.url(username.trimmingCharacters(in: .whitespaces)).absoluteString)")
+            Text(L("Ссылка на канал: %@", "\(ChannelLink.url(username.trimmingCharacters(in: .whitespaces)).absoluteString)"))
         default:
             Text(ChannelName.hint)
         }
@@ -173,7 +173,7 @@ struct ChannelDirectoryView: View {
         List {
             if trimmed.count < 2 {
                 ContentUnavailableView(
-                    "Поиск каналов",
+                    L("Поиск каналов"),
                     systemImage: "megaphone",
                     description: Text("Введите название или @имя канала.")
                 )
@@ -181,7 +181,7 @@ struct ChannelDirectoryView: View {
             } else if searching && results.isEmpty {
                 ProgressView().frame(maxWidth: .infinity)
             } else if results.isEmpty {
-                Text(error ?? "Ничего не нашли").foregroundStyle(.secondary)
+                Text(error ?? L("Ничего не нашли")).foregroundStyle(.secondary)
             }
             ForEach(results) { card in
                 Button {
@@ -194,7 +194,7 @@ struct ChannelDirectoryView: View {
         }
         .navigationTitle("Каналы")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Название или @имя")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Название или @имя"))
         .textInputAutocapitalization(.never)
         .task(id: query) { await search() }
     }

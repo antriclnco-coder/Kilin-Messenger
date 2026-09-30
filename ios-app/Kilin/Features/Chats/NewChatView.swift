@@ -59,7 +59,7 @@ struct NewChatView: View {
                         if searching && results.isEmpty {
                             ProgressView()
                         } else if results.isEmpty {
-                            Text(error ?? "Никого не нашли")
+                            Text(error ?? L("Никого не нашли"))
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(results) { user in
@@ -76,7 +76,7 @@ struct NewChatView: View {
             }
             .navigationTitle("Новый чат")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Имя или логин")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Имя или логин"))
             .textInputAutocapitalization(.never)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -127,7 +127,7 @@ struct UserRow: View {
                     Text(user.displayName).font(.body.weight(.medium))
                     if user.username == KilinAssistant.username { VerifiedBadge() }
                 }
-                Text(KilinAssistant.isKilin(user.username) ? "ИИ-ассистент" : "@\(user.username)")
+                Text(KilinAssistant.isKilin(user.username) ? L("ИИ-ассистент") : "@\(user.username)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -172,7 +172,7 @@ struct CreateGroupView: View {
             }
 
             if !selected.isEmpty {
-                Section("Выбрано: \(selected.count)") {
+                Section(L("Выбрано: %@", "\(selected.count)")) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             ForEach(selected) { user in
@@ -215,11 +215,11 @@ struct CreateGroupView: View {
                 Section { Text(error).foregroundStyle(.red) }
             }
         }
-        .navigationTitle(addMode ? "Добавить участников" : "Новая группа")
+        .navigationTitle(addMode ? L("Добавить участников") : L("Новая группа"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(addMode ? "Добавить" : "Создать") { Task { await submit() } }
+                Button(addMode ? L("Добавить") : L("Создать")) { Task { await submit() } }
                     .disabled(busy || (addMode ? selected.isEmpty : title.trimmingCharacters(in: .whitespaces).isEmpty))
             }
         }

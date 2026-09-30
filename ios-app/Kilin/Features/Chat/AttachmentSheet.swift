@@ -119,7 +119,7 @@ struct AttachmentSheet: View {
                     // Долгое нажатие — крупный предпросмотр (видео играет) и действия.
                     .contextMenu {
                         Button(
-                            position == nil ? "Выбрать" : "Убрать из выбранных",
+                            position == nil ? L("Выбрать") : L("Убрать из выбранных"),
                             systemImage: position == nil ? "checkmark.circle" : "circle"
                         ) { toggle(asset) }
                         if selection.isEmpty {
@@ -135,8 +135,8 @@ struct AttachmentSheet: View {
             }
             if assets.count == 0 {
                 Text(library.access == .limited
-                     ? "Kilin пока не видит ни одного фото. Нажмите «Изменить» и выберите, какие показать."
-                     : "В этом альбоме нет фото и видео.")
+                     ? L("Kilin пока не видит ни одного фото. Нажмите «Изменить» и выберите, какие показать.")
+                     : L("В этом альбоме нет фото и видео."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -241,7 +241,7 @@ struct AttachmentSheet: View {
             }
             .foregroundStyle(.primary)
         }
-        .accessibilityLabel("Альбом: \(library.album.title)")
+        .accessibilityLabel(L("Альбом: %@", "\(library.album.title)"))
     }
 
     // MARK: Нижняя панель
@@ -262,13 +262,13 @@ struct AttachmentSheet: View {
 
     private var sourceBar: some View {
         HStack(spacing: 0) {
-            sourceButton("Галерея", systemImage: "photo.fill.on.rectangle.fill", selected: true) {
+            sourceButton(L("Галерея"), systemImage: "photo.fill.on.rectangle.fill", selected: true) {
                 withAnimation(.snappy) { scrollPosition.scrollTo(edge: .top) }
             }
             if cameraAvailable {
-                sourceButton("Камера", systemImage: "camera") { showCamera = true }
+                sourceButton(L("Камера"), systemImage: "camera") { showCamera = true }
             }
-            sourceButton("Файлы", systemImage: "folder") { finish(.openFiles) }
+            sourceButton(L("Файлы"), systemImage: "folder") { finish(.openFiles) }
         }
         .padding(4)
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -337,7 +337,7 @@ struct AttachmentSheet: View {
                     .animation(.snappy, value: selection.count)
                     .accessibilityHidden(true)
             }
-            .accessibilityLabel("Отправить, выбрано \(selection.count)")
+            .accessibilityLabel(L("Отправить, выбрано %@", "\(selection.count)"))
         }
     }
 
@@ -424,12 +424,12 @@ private struct AssetCell: View {
     }
 
     static func accessibilityLabel(for asset: PHAsset) -> String {
-        asset.mediaType == .video ? "Видео, \(Formatters.duration(asset.duration))" : "Фото"
+        asset.mediaType == .video ? L("Видео, %@", "\(Formatters.duration(asset.duration))") : L("Фото")
     }
 
     static func accessibilityValue(for order: Int?) -> String {
         guard let order else { return "" }
-        return "Выбрано, \(order)"
+        return L("Выбрано, %@", "\(order)")
     }
 }
 

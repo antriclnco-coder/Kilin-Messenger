@@ -9,6 +9,7 @@ import {
 } from "./palette";
 import { cleanName, MAX_NAME_LENGTH, normalizePhone } from "./phone";
 import { channelUsernameTaken, releaseOwnedChannel } from "./channels";
+import { DEFAULT_LANG, UNKNOWN_DEVICE, type Lang } from "./i18n";
 import { clientIp } from "./rate-limit";
 import { deleteChat, dropOrphanMedia, mapSession, userByEmail, userById, userByUsername } from "./rows";
 
@@ -200,8 +201,8 @@ export function isFreshSession(session: Session): boolean {
 }
 
 // Как назвать сеанс в «Системных уведомлениях».
-export function sessionLabel(session: Pick<Session, "device" | "system">): string {
-  return [session.device, session.system].filter(Boolean).join(", ") || "неизвестное устройство";
+export function sessionLabel(session: Pick<Session, "device" | "system">, lang: Lang = DEFAULT_LANG): string {
+  return [session.device, session.system].filter(Boolean).join(", ") || UNKNOWN_DEVICE[lang];
 }
 
 function sessionsOf(userId: string): Session[] {

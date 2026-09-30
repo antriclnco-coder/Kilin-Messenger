@@ -67,7 +67,7 @@ struct FolderEditorView: View {
                         HStack {
                             Text("Ваши папки")
                             Spacer()
-                            Button(reordering ? "Готово" : "Порядок") {
+                            Button(reordering ? L("Готово") : L("Порядок")) {
                                 withAnimation { reordering.toggle() }
                             }
                             .font(.subheadline.weight(.medium))
@@ -87,7 +87,7 @@ struct FolderEditorView: View {
                         .disabled(draft.count >= Self.limit)
                 } footer: {
                     if draft.count >= Self.limit {
-                        Text("Можно создать до \(Self.limit) папок.")
+                        Text(L("Можно создать до %@ папок.", "\(Self.limit)"))
                     }
                 }
 
@@ -201,7 +201,7 @@ struct FolderEditorView: View {
         }
         // Безымянную папку открываем: пусть сразу видно, что поправить.
         if let unnamed = cleaned.first(where: { $0.name.isEmpty }) {
-            failure = "У каждой папки должно быть название"
+            failure = L("У каждой папки должно быть название")
             path = [unnamed.id]
             return
         }
@@ -227,7 +227,7 @@ private struct FolderRow: View {
                 .frame(width: 36, height: 36)
                 .background(Color.primary.opacity(0.07), in: .circle)
             VStack(alignment: .leading, spacing: 2) {
-                Text(folder.name.isEmpty ? "Без названия" : folder.name)
+                Text(folder.name.isEmpty ? L("Без названия") : folder.name)
                     .foregroundStyle(folder.name.isEmpty ? .secondary : .primary)
                     .lineLimit(1)
                 Text(Formatters.chatCount(folder.chatIds.count))
@@ -300,7 +300,7 @@ private struct FolderDetailView: View {
 
             Section {
                 if visibleChats.isEmpty {
-                    Text(chats.isEmpty ? "Чатов пока нет" : "Ничего не найдено")
+                    Text(chats.isEmpty ? L("Чатов пока нет") : L("Ничего не найдено"))
                         .foregroundStyle(.secondary)
                 }
                 ForEach(visibleChats) { chat in
@@ -333,7 +333,7 @@ private struct FolderDetailView: View {
                     Text("Чаты в папке")
                     Spacer()
                     if !folder.chatIds.isEmpty {
-                        Text("выбрано \(folder.chatIds.count)")
+                        Text(L("выбрано %@", "\(folder.chatIds.count)"))
                             .textCase(nil)
                             .monospacedDigit()
                     }
@@ -344,8 +344,8 @@ private struct FolderDetailView: View {
                 Button("Удалить папку", systemImage: "trash", role: .destructive) { confirmDelete = true }
             }
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Найти чат")
-        .navigationTitle(folder.name.isEmpty ? "Новая папка" : folder.name)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: L("Найти чат"))
+        .navigationTitle(folder.name.isEmpty ? L("Новая папка") : folder.name)
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Удалить папку?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Удалить папку", role: .destructive, action: onDelete)

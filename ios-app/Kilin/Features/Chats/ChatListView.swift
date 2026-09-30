@@ -114,7 +114,7 @@ struct ChatListView: View {
             // его место занимает `ChatListStatus`.
             .navigationTitle("Чаты")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск")
+            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Поиск"))
             .toolbar { toolbarItems }
             .toolbar(isSelecting ? .hidden : .automatic, for: .tabBar)
             .safeAreaInset(edge: .bottom) {
@@ -177,7 +177,7 @@ struct ChatListView: View {
     private var toolbarItems: some ToolbarContent {
         if isSelecting || !app.chatList.chats.isEmpty {
             ToolbarItem(placement: .topBarLeading) {
-                Button(isSelecting ? "Готово" : "Изменить") { setSelecting(!isSelecting) }
+                Button(isSelecting ? L("Готово") : L("Изменить")) { setSelecting(!isSelecting) }
                     .fontWeight(isSelecting ? .semibold : .regular)
             }
         }
@@ -322,20 +322,20 @@ struct ChatListView: View {
                 ContentUnavailableView {
                     Label("В папке пока пусто", systemImage: "folder")
                 } description: {
-                    Text("Добавьте в «\(folder.name)» нужные чаты.")
+                    Text(L("Добавьте в «%@» нужные чаты.", "\(folder.name)"))
                 } actions: {
                     Button("Добавить чаты") { folderEditor = .folder(folder.id) }
                         .buttonStyle(.glassProminent)
                 }
             } else if chatFilter == .unread {
                 ContentUnavailableView(
-                    "Всё прочитано",
+                    L("Всё прочитано"),
                     systemImage: "checkmark.message",
                     description: Text("Новых сообщений нет.")
                 )
             } else {
                 ContentUnavailableView(
-                    "Здесь пока пусто",
+                    L("Здесь пока пусто"),
                     systemImage: "tray",
                     description: Text("Подходящих чатов пока нет.")
                 )
@@ -359,7 +359,7 @@ struct ChatListView: View {
                     Button {
                         toggleMuted(chat)
                     } label: {
-                        Label(chat.muted ? "Со звуком" : "Без звука", systemImage: chat.muted ? "bell" : "bell.slash")
+                        Label(chat.muted ? L("Со звуком") : L("Без звука"), systemImage: chat.muted ? "bell" : "bell.slash")
                     }
                     .tint(.indigo)
                 }
@@ -367,7 +367,7 @@ struct ChatListView: View {
                     Button {
                         togglePinned(chat)
                     } label: {
-                        Label(chat.pinned ? "Открепить" : "Закрепить", systemImage: chat.pinned ? "pin.slash" : "pin")
+                        Label(chat.pinned ? L("Открепить") : L("Закрепить"), systemImage: chat.pinned ? "pin.slash" : "pin")
                     }
                     .tint(.orange)
                     if chat.unread > 0 {
@@ -407,7 +407,7 @@ struct ChatListView: View {
 
     @ViewBuilder
     private func contextMenu(for chat: ChatSummary) -> some View {
-        Button(chat.pinned ? "Открепить" : "Закрепить вверху", systemImage: chat.pinned ? "pin.slash" : "pin") {
+        Button(chat.pinned ? L("Открепить") : L("Закрепить вверху"), systemImage: chat.pinned ? "pin.slash" : "pin") {
             togglePinned(chat)
         }
         Menu("В папку", systemImage: "folder") {
@@ -428,7 +428,7 @@ struct ChatListView: View {
         if chat.unread > 0 {
             Button("Прочитано", systemImage: "checkmark.message") { markRead([chat]) }
         }
-        Button(chat.muted ? "Включить звук" : "Без звука", systemImage: chat.muted ? "bell" : "bell.slash") {
+        Button(chat.muted ? L("Включить звук") : L("Без звука"), systemImage: chat.muted ? "bell" : "bell.slash") {
             toggleMuted(chat)
         }
         if chat.isPersonal {
@@ -523,7 +523,7 @@ private struct GlobalSearchRow: View {
     }
 
     private var author: String? {
-        if hit.isOwn { return "Вы" }
+        if hit.isOwn { return L("Вы") }
         return hit.chatKind == .group ? hit.sender : nil
     }
 

@@ -95,7 +95,7 @@ struct MessageRow: View, Equatable {
     /// Имя отправителя над пузырём; у ботов — с пометкой «бот».
     private var senderTitle: String {
         let name = message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender
-        return message.senderIsBot == true ? "\(name) · бот" : name
+        return message.senderIsBot == true ? L("%@ · бот", "\(name)") : name
     }
 
     /// Порог свайпа, после которого отпускание — «ответить».
@@ -114,7 +114,7 @@ struct MessageRow: View, Equatable {
                             AvatarView(name: message.sender, style: message.senderStyle, size: 30, assistant: KilinAssistant.isKilin(message.sender))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Профиль \(message.sender)")
+                        .accessibilityLabel(L("Профиль %@", "\(message.sender)"))
                     } else {
                         Color.clear
                     }
@@ -279,11 +279,11 @@ struct MessageRow: View, Equatable {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
         // Свайп VoiceOver не повторить — «Ответить» доступно действием.
-        .accessibilityAction(named: "Ответить") { if !isNotice && (channel?.post ?? true) { actions.reply(message) } }
+        .accessibilityAction(named: L("Ответить")) { if !isNotice && (channel?.post ?? true) { actions.reply(message) } }
         // Реакции внутри пузыря слиты с ним в один элемент — нажимаются действиями.
         .accessibilityActions {
             ForEach(message.reactions, id: \.emoji) { reaction in
-                Button(reaction.mine ? "Убрать реакцию \(reaction.emoji)" : "Реакция \(reaction.emoji)") {
+                Button(reaction.mine ? L("Убрать реакцию %@", "\(reaction.emoji)") : L("Реакция %@", "\(reaction.emoji)")) {
                     actions.react(reaction.emoji, message)
                 }
             }
@@ -300,7 +300,7 @@ struct MessageRow: View, Equatable {
             }
 
             if let from = message.forwardedFrom {
-                Label("Переслано от @\(from)", systemImage: "arrowshape.turn.up.right")
+                Label(L("Переслано от @%@", "\(from)"), systemImage: "arrowshape.turn.up.right")
                     .font(.caption)
                     .foregroundStyle(foreground.opacity(0.75))
                     .lineLimit(1)
@@ -515,7 +515,7 @@ struct MessageRow: View, Equatable {
                             .lineLimit(1)
                     }
                     if let from = message.forwardedFrom {
-                        Label("Переслано от @\(from)", systemImage: "arrowshape.turn.up.right")
+                        Label(L("Переслано от @%@", "\(from)"), systemImage: "arrowshape.turn.up.right")
                             .font(.caption)
                             .foregroundStyle(foreground.opacity(0.75))
                             .lineLimit(1)
@@ -609,27 +609,27 @@ struct MessageRow: View, Equatable {
 
     private var accessibilityText: String {
         var parts: [String] = []
-        parts.append(own ? "Вы" : message.sender)
-        if channel != nil, let views = message.views { parts.append("просмотров: \(views)") }
-        if let from = message.forwardedFrom { parts.append("переслано от \(from)") }
+        parts.append(own ? L("Вы") : message.sender)
+        if channel != nil, let views = message.views { parts.append(L("просмотров: %@", "\(views)")) }
+        if let from = message.forwardedFrom { parts.append(L("переслано от %@", "\(from)")) }
         if album.count > 1 {
-            parts.append("альбом, \(album.count) фото и видео")
+            parts.append(L("альбом, %@ фото и видео", "\(album.count)"))
         } else if let attachment = message.attachment {
             parts.append(attachment.label)
         }
         if !message.text.isEmpty { parts.append(message.text) }
         parts.append(Formatters.time(message.date))
-        if message.edited { parts.append("изменено") }
-        if let transcript = message.transcript { parts.append("текст: \(transcript)") }
+        if message.edited { parts.append(L("изменено")) }
+        if let transcript = message.transcript { parts.append(L("текст: %@", "\(transcript)")) }
         if !message.reactions.isEmpty {
-            parts.append("реакции: " + message.reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))
+            parts.append(L("реакции: ") + message.reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))
         }
-        if isPinned { parts.append("закреплено") }
+        if isPinned { parts.append(L("закреплено")) }
         if own {
             switch displayDelivery {
-            case .sending: parts.append("отправляется")
-            case .failed: parts.append("не отправлено")
-            case .sent: parts.append(displayRead ? "прочитано" : "доставлено")
+            case .sending: parts.append(L("отправляется"))
+            case .failed: parts.append(L("не отправлено"))
+            case .sent: parts.append(displayRead ? L("прочитано") : L("доставлено"))
             }
         }
         return parts.joined(separator: ", ")
@@ -676,7 +676,7 @@ struct MessageRow: View, Equatable {
             }
             // В канале закрепляют админы с правом «править», в остальных чатах — по прежним правилам.
             if channel?.edit ?? true {
-                Button(isPinned ? "Открепить" : "Закрепить", systemImage: isPinned ? "pin.slash" : "pin") {
+                Button(isPinned ? L("Открепить") : L("Закрепить"), systemImage: isPinned ? "pin.slash" : "pin") {
                     actions.pin(message, !isPinned)
                 }
             }
@@ -691,7 +691,7 @@ struct MessageRow: View, Equatable {
                     Button("Изменить", systemImage: "pencil") { actions.edit(message) }
                 }
                 if channel.canDelete(message) {
-                    Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {
+                    Button(album.isEmpty ? L("Удалить") : L("Удалить альбом"), systemImage: "trash", role: .destructive) {
                         actions.delete(message)
                     }
                 }
@@ -700,7 +700,7 @@ struct MessageRow: View, Equatable {
                 if !message.text.isEmpty || (message.attachment != nil && !isRoundVideo) {
                     Button("Изменить", systemImage: "pencil") { actions.edit(message) }
                 }
-                Button(album.isEmpty ? "Удалить" : "Удалить альбом", systemImage: "trash", role: .destructive) {
+                Button(album.isEmpty ? L("Удалить") : L("Удалить альбом"), systemImage: "trash", role: .destructive) {
                     actions.delete(message)
                 }
             } else if isNotice {
@@ -1095,7 +1095,7 @@ struct AttachmentContent: View {
                     .animation(.smooth(duration: 0.25), value: aspect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(kind == .video ? "Видео, открыть" : "Фото, открыть")
+            .accessibilityLabel(kind == .video ? L("Видео, открыть") : L("Фото, открыть"))
             .task(id: message.id) { await load() }
         }
     }
@@ -1191,7 +1191,7 @@ struct TranscriptView: View {
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
                 } label: {
-                    Label(expanded ? "Текст голосового" : "Показать текст", systemImage: "text.quote")
+                    Label(expanded ? L("Текст голосового") : L("Показать текст"), systemImage: "text.quote")
                         .font(.caption)
                         .foregroundStyle(foreground.opacity(0.75))
                 }

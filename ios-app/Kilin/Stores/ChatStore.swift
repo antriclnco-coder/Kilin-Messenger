@@ -283,7 +283,7 @@ final class ChatStore {
         } catch is CancellationError {
         } catch let error as APIError where error.kind == .notFound {
             guard generation == refreshGeneration else { return }
-            self.error = "Чат не найден"
+            self.error = L("Чат не найден")
             loaded = true
             stop()
         } catch {
@@ -309,7 +309,7 @@ final class ChatStore {
             return
         }
         guard text.count <= maxLength else {
-            error = "Сообщение длиннее \(maxLength) символов"
+            error = L("Сообщение длиннее %@ символов", "\(maxLength)")
             return
         }
         draft = ""
@@ -374,7 +374,7 @@ final class ChatStore {
         guard let info, info["chatId"] as? String == chatId, let localId = info["localId"] as? String,
               let index = pending.firstIndex(where: { $0.id == localId })
         else { return }
-        pending[index].delivery = .failed(info["reason"] as? String ?? "Сервер не принял сообщение")
+        pending[index].delivery = .failed(info["reason"] as? String ?? L("Сервер не принял сообщение"))
     }
 
     func retry(_ message: Message) {
@@ -395,7 +395,7 @@ final class ChatStore {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || attachment != nil else { return }
         guard text.count <= maxLength else {
-            error = "Сообщение длиннее \(maxLength) символов"
+            error = L("Сообщение длиннее %@ символов", "\(maxLength)")
             return
         }
         let reply = replyTo
@@ -407,7 +407,7 @@ final class ChatStore {
                 clientId: UUID().uuidString, sendAt: date
             )
             let when = response.sendAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? date
-            notice = "Отправим \(Formatters.scheduleStamp(when))"
+            notice = L("Отправим %@", "\(Formatters.scheduleStamp(when))")
         } catch {
             // Не ушло — возвращаем текст в поле, а не теряем молча.
             if draft.isEmpty { draft = text }

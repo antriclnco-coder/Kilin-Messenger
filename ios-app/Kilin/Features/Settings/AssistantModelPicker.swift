@@ -22,9 +22,9 @@ struct AssistantModelPicker: View {
             List {
                 if let response {
                     Section {
-                        row(title: "По умолчанию", detail: response.default, model: nil)
+                        row(title: L("По умолчанию"), detail: response.default, model: nil)
                     }
-                    Section("Модели API (\(response.models.count))") {
+                    Section(L("Модели API (%@)", "\(response.models.count)")) {
                         ForEach(filtered, id: \.self) { model in
                             row(title: model, detail: nil, model: model)
                         }
@@ -41,7 +41,7 @@ struct AssistantModelPicker: View {
                     ProgressView().frame(maxWidth: .infinity)
                 }
             }
-            .searchable(text: $query, prompt: "Поиск модели")
+            .searchable(text: $query, prompt: L("Поиск модели"))
             .navigationTitle("Модель Kilin")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

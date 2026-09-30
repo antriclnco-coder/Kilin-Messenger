@@ -213,13 +213,13 @@ final class AppModel {
 
     func accountDeleted() {
         forgetActiveAccount()
-        Task { await endSessionAndContinue(notice: "Аккаунт удалён") }
+        Task { await endSessionAndContinue(notice: L("Аккаунт удалён")) }
     }
 
     private func handleUnauthorized() {
         guard phase != .signedOut, phase != .launching, !switchingAccount else { return }
         forgetActiveAccount()
-        Task { await endSessionAndContinue(notice: "Сессия истекла — войдите снова") }
+        Task { await endSessionAndContinue(notice: L("Сессия истекла — войдите снова")) }
     }
 
     /// Активный аккаунт закончил работу: открываем оставшийся, если он есть.
@@ -284,7 +284,7 @@ final class AppModel {
     func switchAccount(to account: SavedAccount) async {
         guard account.token != Keychain.sessionToken, !switchingAccount else { return }
         guard calls.phase == .idle else {
-            notice = "Сначала завершите звонок"
+            notice = L("Сначала завершите звонок")
             return
         }
         switchingAccount = true
@@ -294,7 +294,7 @@ final class AppModel {
             profile = try await api.myProfile(token: account.token)
         } catch let error as APIError where error.kind == .unauthorized {
             forget(account.token)
-            notice = "Сессия @\(account.username) истекла — добавьте аккаунт заново"
+            notice = L("Сессия @%@ истекла — добавьте аккаунт заново", "\(account.username)")
             return
         } catch {
             notice = error.localizedDescription
@@ -314,7 +314,7 @@ final class AppModel {
     func startAddingAccount() async {
         guard canAddAccount else { return }
         guard calls.phase == .idle else {
-            notice = "Сначала завершите звонок"
+            notice = L("Сначала завершите звонок")
             return
         }
         accountBeforeAdding = accounts.first { $0.token == Keychain.sessionToken }
@@ -356,7 +356,7 @@ final class AppModel {
             } catch let error as APIError where error.kind == .unauthorized {
                 forget(account.token)
                 resetLocalState()
-                notice = "Сессия @\(account.username) истекла — войдите снова"
+                notice = L("Сессия @%@ истекла — войдите снова", "\(account.username)")
                 return
             } catch {
                 continue
@@ -364,7 +364,7 @@ final class AppModel {
         }
         setSessionToken(nil)
         phase = .signedOut
-        notice = "Нет соединения с сервером"
+        notice = L("Нет соединения с сервером")
     }
 
     /// Запомнить активный аккаунт (или обновить имя и аватар в списке).
@@ -569,7 +569,7 @@ final class AppModel {
         do {
             try await api.setBlocked(username, blocked: value)
             if value { blocked.insert(username) } else { blocked.remove(username) }
-            notice = value ? "Пользователь заблокирован" : "Пользователь разблокирован"
+            notice = value ? L("Пользователь заблокирован") : L("Пользователь разблокирован")
         } catch {
             notice = error.localizedDescription
         }

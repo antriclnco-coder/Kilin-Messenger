@@ -193,7 +193,7 @@ final class Outbox {
                 return OutgoingAttachment(
                     kind: kind,
                     dataURL: String(decoding: data, as: UTF8.self),
-                    name: item.attachmentName ?? "файл",
+                    name: item.attachmentName ?? L("файл"),
                     localURL: item.mediaFile.map { Self.folder.appendingPathComponent($0) },
                     width: item.mediaWidth,
                     height: item.mediaHeight,
@@ -201,7 +201,7 @@ final class Outbox {
                 )
             }
             if item.payloadFile != nil, attachment == nil {
-                mark(item.id, failure: "Файл вложения потерялся — удалите сообщение")
+                mark(item.id, failure: L("Файл вложения потерялся — удалите сообщение"))
                 continue
             }
             do {

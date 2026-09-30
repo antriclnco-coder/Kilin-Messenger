@@ -22,7 +22,7 @@ struct PinnedBar: View {
                     HStack(spacing: 10) {
                         indicator
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(pinned.count > 1 ? "Закреплённое \(position + 1) из \(pinned.count)" : "Закреплённое сообщение")
+                            Text(pinned.count > 1 ? L("Закреплённое %@ из %@", "\(position + 1)", "\(pinned.count)") : L("Закреплённое сообщение"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tint)
                             HStack(spacing: 4) {
@@ -37,7 +37,7 @@ struct PinnedBar: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Закреплённое: \(pin.text)")
+                .accessibilityLabel(L("Закреплённое: %@", "\(pin.text)"))
                 .accessibilityHint("Перейти к сообщению")
 
                 Button("Открепить", systemImage: "xmark") { onUnpin(pin) }
@@ -94,7 +94,7 @@ struct ChatSearchSheet: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
-                                Text(hit.isOwn ? "Вы" : (hit.sender == KilinAssistant.username ? KilinAssistant.displayName : hit.sender))
+                                Text(hit.isOwn ? L("Вы") : (hit.sender == KilinAssistant.username ? KilinAssistant.displayName : hit.sender))
                                     .font(.caption.weight(.semibold))
                                 Spacer()
                                 Text(Formatters.listStamp(hit.date))
@@ -120,7 +120,7 @@ struct ChatSearchSheet: View {
                     ContentUnavailableView.search(text: query)
                 } else if hits.isEmpty {
                     ContentUnavailableView(
-                        "Поиск по чату",
+                        L("Поиск по чату"),
                         systemImage: "magnifyingglass",
                         description: Text("Ищем по всей переписке, включая текст голосовых.")
                     )
@@ -128,7 +128,7 @@ struct ChatSearchSheet: View {
             }
             .navigationTitle("Поиск в чате")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Слово или фраза")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Слово или фраза"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть", role: .cancel) { dismiss() }
@@ -174,18 +174,18 @@ struct SchedulePickerSheet: View {
     private var presets: [(String, Date)] {
         let now = Date()
         let calendar = Calendar.current
-        var list: [(String, Date)] = [("Через час", now.addingTimeInterval(3600))]
+        var list: [(String, Date)] = [(L("Через час"), now.addingTimeInterval(3600))]
         if let evening = calendar.date(bySettingHour: 19, minute: 0, second: 0, of: now),
            evening.timeIntervalSince(now) > 1800 {
-            list.append(("Сегодня вечером", evening))
+            list.append((L("Сегодня вечером"), evening))
         }
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
            let morning = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) {
-            list.append(("Завтра утром", morning))
+            list.append((L("Завтра утром"), morning))
         }
         let monday = DateComponents(hour: 9, minute: 0, weekday: 2)
         if let next = calendar.nextDate(after: now.addingTimeInterval(86_400), matching: monday, matchingPolicy: .nextTime) {
-            list.append(("В понедельник утром", next))
+            list.append((L("В понедельник утром"), next))
         }
         return list
     }
@@ -209,12 +209,12 @@ struct SchedulePickerSheet: View {
                 }
                 Section("Своё время") {
                     DatePicker(
-                        "Отправить",
+                        L("Отправить"),
                         selection: $custom,
                         in: Date().addingTimeInterval(60)...,
                         displayedComponents: [.date, .hourAndMinute]
                     )
-                    Button("Запланировать на \(Formatters.scheduleStamp(custom))") { pick(custom) }
+                    Button(L("Запланировать на %@", "\(Formatters.scheduleStamp(custom))")) { pick(custom) }
                 }
             }
             .navigationTitle("Отправить позже")

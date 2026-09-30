@@ -17,9 +17,9 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .system: "Авто"
-        case .light: "Светлая"
-        case .dark: "Тёмная"
+        case .system: L("Авто")
+        case .light: L("Светлая")
+        case .dark: L("Тёмная")
         }
     }
 
@@ -56,10 +56,10 @@ enum WallpaperStyle: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .system: "Нет"
-        case .solid: "Цвет"
-        case .gradient: "Градиент"
-        case .mesh: "Переливы"
+        case .system: L("Нет")
+        case .solid: L("Цвет")
+        case .gradient: L("Градиент")
+        case .mesh: L("Переливы")
         }
     }
 }
@@ -174,44 +174,44 @@ struct ChatTheme: Codable, Hashable, Identifiable, Sendable {
 
 extension ChatTheme {
     static let classic = ChatTheme(
-        id: "classic", name: "Классика", accent: nil, outgoing: [], outgoingAngle: 135,
+        id: "classic", name: L("Классика"), accent: nil, outgoing: [], outgoingAngle: 135,
         incoming: nil, wallpaper: .system, wallpaperColors: [], bubbleRadius: defaultRadius, isCustom: false
     )
 
     static let presets: [ChatTheme] = [
         classic,
         ChatTheme(
-            id: "sunset", name: "Закат", accent: "#f5576c", outgoing: ["#f093fb", "#f5576c"], outgoingAngle: 135,
+            id: "sunset", name: L("Закат"), accent: "#f5576c", outgoing: ["#f093fb", "#f5576c"], outgoingAngle: 135,
             incoming: nil, wallpaper: .mesh, wallpaperColors: ["#ffd3a5", "#fd6585", "#fbc2eb"],
             bubbleRadius: 20, isCustom: false
         ),
         ChatTheme(
-            id: "ocean", name: "Океан", accent: "#0284c7", outgoing: ["#4facfe", "#0061ff"], outgoingAngle: 160,
+            id: "ocean", name: L("Океан"), accent: "#0284c7", outgoing: ["#4facfe", "#0061ff"], outgoingAngle: 160,
             incoming: nil, wallpaper: .gradient, wallpaperColors: ["#e0f2fe", "#bae6fd"],
             bubbleRadius: defaultRadius, isCustom: false
         ),
         ChatTheme(
-            id: "mint", name: "Мята", accent: "#059669", outgoing: ["#43e97b", "#38f9d7"], outgoingAngle: 135,
+            id: "mint", name: L("Мята"), accent: "#059669", outgoing: ["#43e97b", "#38f9d7"], outgoingAngle: 135,
             incoming: nil, wallpaper: .mesh, wallpaperColors: ["#d1fae5", "#a7f3d0", "#ecfeff"],
             bubbleRadius: 22, isCustom: false
         ),
         ChatTheme(
-            id: "neon", name: "Неон", accent: "#a855f7", outgoing: ["#8b5cf6", "#ec4899", "#f97316"], outgoingAngle: 120,
+            id: "neon", name: L("Неон"), accent: "#a855f7", outgoing: ["#8b5cf6", "#ec4899", "#f97316"], outgoingAngle: 120,
             incoming: "#1f1b2e", wallpaper: .mesh, wallpaperColors: ["#0f0c29", "#302b63", "#24243e"],
             bubbleRadius: 20, isCustom: false
         ),
         ChatTheme(
-            id: "lavender", name: "Лаванда", accent: "#7c3aed", outgoing: ["#667eea", "#764ba2"], outgoingAngle: 135,
+            id: "lavender", name: L("Лаванда"), accent: "#7c3aed", outgoing: ["#667eea", "#764ba2"], outgoingAngle: 135,
             incoming: nil, wallpaper: .gradient, wallpaperColors: ["#f3e8ff", "#e0e7ff"],
             bubbleRadius: defaultRadius, isCustom: false
         ),
         ChatTheme(
-            id: "peach", name: "Персик", accent: "#ea580c", outgoing: ["#fa709a", "#fee140"], outgoingAngle: 135,
+            id: "peach", name: L("Персик"), accent: "#ea580c", outgoing: ["#fa709a", "#fee140"], outgoingAngle: 135,
             incoming: "#fff7ed", wallpaper: .solid, wallpaperColors: ["#ffedd5"],
             bubbleRadius: 24, isCustom: false
         ),
         ChatTheme(
-            id: "graphite", name: "Графит", accent: "#475569", outgoing: ["#334155"], outgoingAngle: 135,
+            id: "graphite", name: L("Графит"), accent: "#475569", outgoing: ["#334155"], outgoingAngle: 135,
             incoming: nil, wallpaper: .system, wallpaperColors: [],
             bubbleRadius: 12, isCustom: false
         ),
@@ -221,7 +221,7 @@ extension ChatTheme {
     static func draft(from base: ChatTheme) -> ChatTheme {
         var theme = base
         theme.id = UUID().uuidString
-        theme.name = base.isCustom ? "\(base.name) — копия" : "Моя тема"
+        theme.name = base.isCustom ? L("%@ — копия", "\(base.name)") : L("Моя тема")
         theme.isCustom = true
         if theme.outgoing.isEmpty { theme.outgoing = ["#667eea", "#764ba2"] }
         if theme.accent == nil { theme.accent = theme.outgoing.first }
@@ -286,7 +286,7 @@ final class ThemeStore {
         var theme = theme
         theme.isCustom = true
         theme.name = theme.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if theme.name.isEmpty { theme.name = "Моя тема" }
+        if theme.name.isEmpty { theme.name = L("Моя тема") }
         if let index = customThemes.firstIndex(where: { $0.id == theme.id }) {
             customThemes[index] = theme
         } else {

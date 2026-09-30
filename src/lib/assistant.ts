@@ -28,6 +28,7 @@ import {
 import { addRound, newTally, recordAiUsage, type UsageTally } from "./ai-usage";
 import { formatSearchResults, openUrl, WebError, webSearch, webToolsEnabled } from "./web-tools";
 import { buildContext, buildSystemPrompt, plainPreview, validTimeZone } from "./assistant-prompt";
+import { DEFAULT_LANG, fill, parseLang, type Lang, type Localized } from "./i18n";
 import { pushToUser } from "./push";
 import { hitRateLimit } from "./rate-limit";
 import { SUPPORT_DISPLAY_NAME, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
@@ -78,6 +79,7 @@ type Registry = {
   live: Map<string, Live>;
   errors: Map<string, { id: string; message: string; at: number }>;
   timeZones: Map<string, string>;
+  languages: Map<string, Lang>;
   emitter: EventEmitter;
 };
 
@@ -85,7 +87,7 @@ const globalStore = globalThis as typeof globalThis & { __kilinAssistant?: Regis
 const registry: Registry = (globalStore.__kilinAssistant ??= (() => {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
-  return { live: new Map(), errors: new Map(), timeZones: new Map(), emitter };
+  return { live: new Map(), errors: new Map(), timeZones: new Map(), languages: new Map(), emitter };
 })());
 
 // Пауза перед ответом: успеть дослать второе сообщение или всё фото альбома.
@@ -120,6 +122,12 @@ function stateOf(live: Live): AssistantEvent {
 export function rememberTimeZone(userId: string, value: string | null): void {
   const zone = validTimeZone(value);
   if (zone) registry.timeZones.set(userId, zone);
+}
+
+// Язык интерфейса из Accept-Language: на нём Kilin отвечает по умолчанию и пишет про лимиты.
+export function rememberLanguage(userId: string, header: string | null): void {
+  const lang = parseLang(header);
+  if (lang) registry.languages.set(userId, lang);
 }
 
 // Подписка на ход ответа в чате: сразу приходит текущее состояние.
@@ -241,7 +249,7 @@ async function run(live: Live): Promise<void> {
       return;
     }
 
-    const limited = await checkLimits(userId);
+    const limited = await checkLimits(userId, registry.languages.get(userId) ?? DEFAULT_LANG);
     if (limited) {
       fail(live, limited);
       settled = true;
@@ -266,6 +274,7 @@ async function run(live: Live): Promise<void> {
       firstName: user.firstName,
       username: user.username,
       timeZone: registry.timeZones.get(userId) ?? null,
+      language: registry.languages.get(userId) ?? DEFAULT_LANG,
       web: tools !== undefined,
     });
 
@@ -519,13 +528,48 @@ async function runTool(live: Live, call: LlmToolCall, signal: AbortSignal): Prom
   }
 }
 
-async function checkLimits(userId: string): Promise<string | null> {
+const LIMIT_TEXTS = {
+  hour: {
+    ru: "Слишком много вопросов подряд: не больше {0} в час. Продолжим через {1}.",
+    uk: "Забагато запитань поспіль: не більше {0} на годину. Продовжимо через {1}.",
+    en: "Too many questions in a row: no more than {0} per hour. We’ll continue in {1}.",
+    de: "Zu viele Fragen hintereinander: höchstens {0} pro Stunde. Weiter geht es in {1}.",
+    es: "Demasiadas preguntas seguidas: no más de {0} por hora. Seguimos en {1}.",
+    fr: "Trop de questions à la suite : {0} par heure au maximum. On reprend dans {1}.",
+    pt: "Perguntas demais seguidas: no máximo {0} por hora. Continuamos em {1}.",
+    it: "Troppe domande di fila: al massimo {0} all’ora. Riprendiamo tra {1}.",
+    tr: "Art arda çok fazla soru: saatte en fazla {0}. {1} sonra devam ederiz.",
+    pl: "Zbyt wiele pytań z rzędu: najwyżej {0} na godzinę. Kontynuujemy za {1}.",
+  },
+  day: {
+    ru: "На сегодня лимит ответов Kilin исчерпан ({0} в сутки). Продолжим через {1}.",
+    uk: "На сьогодні ліміт відповідей Kilin вичерпано ({0} на добу). Продовжимо через {1}.",
+    en: "Kilin’s reply limit for today is used up ({0} per day). We’ll continue in {1}.",
+    de: "Das heutige Antwortlimit von Kilin ist erreicht ({0} pro Tag). Weiter geht es in {1}.",
+    es: "Se agotó el límite de respuestas de Kilin para hoy ({0} al día). Seguimos en {1}.",
+    fr: "La limite de réponses de Kilin pour aujourd’hui est atteinte ({0} par jour). On reprend dans {1}.",
+    pt: "O limite de respostas do Kilin para hoje acabou ({0} por dia). Continuamos em {1}.",
+    it: "Il limite di risposte di Kilin per oggi è esaurito ({0} al giorno). Riprendiamo tra {1}.",
+    tr: "Kilin’in bugünkü yanıt sınırı doldu (günde {0}). {1} sonra devam ederiz.",
+    pl: "Dzienny limit odpowiedzi Kilin został wyczerpany ({0} na dobę). Kontynuujemy za {1}.",
+  },
+  minutes: {
+    ru: "{0} мин.", uk: "{0} хв.", en: "{0} min", de: "{0} Min.", es: "{0} min", fr: "{0} min",
+    pt: "{0} min", it: "{0} min", tr: "{0} dk", pl: "{0} min",
+  },
+  hours: {
+    ru: "{0} ч.", uk: "{0} год.", en: "{0} h", de: "{0} Std.", es: "{0} h", fr: "{0} h",
+    pt: "{0} h", it: "{0} h", tr: "{0} sa", pl: "{0} godz.",
+  },
+} satisfies Record<string, Localized>;
+
+async function checkLimits(userId: string, lang: Lang): Promise<string | null> {
   const hourly = positive(process.env.KILIN_AI_HOURLY_LIMIT, 60);
   const daily = positive(process.env.KILIN_AI_DAILY_LIMIT, 300);
   const hour = await hitRateLimit(`ai-hour:${userId}`, hourly, 3600);
-  if (!hour.ok) return `Слишком много вопросов подряд: не больше ${hourly} в час. Продолжим через ${minutes(hour.retryAfter)}.`;
+  if (!hour.ok) return fill(LIMIT_TEXTS.hour[lang], hourly, wait(hour.retryAfter, lang));
   const day = await hitRateLimit(`ai-day:${userId}`, daily, 86_400);
-  if (!day.ok) return `На сегодня лимит ответов Kilin исчерпан (${daily} в сутки). Продолжим через ${minutes(day.retryAfter)}.`;
+  if (!day.ok) return fill(LIMIT_TEXTS.day[lang], daily, wait(day.retryAfter, lang));
   return null;
 }
 
@@ -534,10 +578,10 @@ function positive(raw: string | undefined, fallback: number): number {
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
-function minutes(seconds: number): string {
+function wait(seconds: number, lang: Lang): string {
   const total = Math.max(1, Math.ceil(seconds / 60));
-  if (total < 60) return `${total} мин.`;
-  return `${Math.ceil(total / 60)} ч.`;
+  if (total < 60) return fill(LIMIT_TEXTS.minutes[lang], total);
+  return fill(LIMIT_TEXTS.hours[lang], Math.ceil(total / 60));
 }
 
 // Последние сообщения чата для контекста (с запасом: в лимит идут только

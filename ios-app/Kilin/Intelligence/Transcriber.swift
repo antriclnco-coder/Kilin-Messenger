@@ -9,14 +9,14 @@ enum Transcriber {
 
         var errorDescription: String? {
             switch self {
-            case .denied: "Разрешите распознавание речи: Настройки → Kilin"
-            case .unavailable: "Распознавание речи сейчас недоступно"
-            case .empty: "В голосовом не удалось разобрать слов"
+            case .denied: L("Разрешите распознавание речи: Настройки → Kilin")
+            case .unavailable: L("Распознавание речи сейчас недоступно")
+            case .empty: L("В голосовом не удалось разобрать слов")
             }
         }
     }
 
-    static func transcribe(url: URL, locale: Locale = Locale(identifier: "ru-RU")) async throws -> String {
+    static func transcribe(url: URL, locale: Locale = Localization.locale) async throws -> String {
         guard await authorize() == .authorized else { throw TranscriptionError.denied }
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(),
               recognizer.isAvailable

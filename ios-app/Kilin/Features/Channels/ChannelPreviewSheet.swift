@@ -9,7 +9,7 @@ struct ChannelFooter: View {
     var body: some View {
         Button(action: toggle) {
             Label(
-                muted ? "Включить уведомления" : "Выключить уведомления",
+                muted ? L("Включить уведомления") : L("Выключить уведомления"),
                 systemImage: muted ? "bell" : "bell.slash"
             )
             .font(.body.weight(.medium))
