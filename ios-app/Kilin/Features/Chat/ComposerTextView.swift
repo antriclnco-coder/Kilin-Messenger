@@ -86,9 +86,23 @@ struct ComposerTextView: UIViewRepresentable {
             self.parent = parent
         }
 
+        /// Высота поля на прошлом изменении: поле выросло или сжалось на строку —
+        /// панель ввода и лента над ней меняются плавно, а не скачком.
+        private var lastHeight: CGFloat = 0
+
         func textViewDidChange(_ textView: UITextView) {
             guard parent.text != textView.text else { return }
-            parent.text = textView.text
+            let width = textView.bounds.width
+            let height = width > 0
+                ? textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded()
+                : lastHeight
+            let resized = lastHeight > 0 && height != lastHeight
+            lastHeight = height
+            if resized {
+                withAnimation(.smooth(duration: 0.25)) { parent.text = textView.text }
+            } else {
+                parent.text = textView.text
+            }
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {

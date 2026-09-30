@@ -56,6 +56,9 @@ final class ChatStore {
     @ObservationIgnored var sendOrigin: CGPoint?
     /// Последнее отправленное с панели ввода — его пузырь прилетает от кнопки.
     private(set) var launch: SendLaunch?
+    /// Чужие сообщения, пришедшие в открытый чат уже после загрузки ленты, и когда: их пузыри
+    /// плавно проявляются (`IncomingArrival`). Раннее, подгруженное сверху, сюда не попадает.
+    private(set) var arrivals: [String: Date] = [:]
     /// Черновик пишется на диск не на каждую букву, а через паузу в наборе
     /// (и сразу — при уходе из чата, `stop()`).
     var draft: String {
@@ -259,6 +262,7 @@ final class ChatStore {
             // Новые сообщения и подтверждённые черновики — одним пересчётом ленты.
             let known = Set(response.messages.map(\.id))
             let messagesChanged = response.messages != messages
+            if loaded, messagesChanged { noteArrivals(in: response.messages) }
             let pendingChanged = pending.contains { $0.delivery == .sent && known.contains($0.id) }
             if messagesChanged || pendingChanged {
                 batch {
@@ -290,6 +294,18 @@ final class ChatStore {
             guard generation == refreshGeneration else { return }
             if !loaded { self.error = error.localizedDescription }
         }
+    }
+
+    /// Новее всего, что уже в ленте, и не от меня — появится с анимацией.
+    private func noteArrivals(in fresh: [Message]) {
+        let newest = messages.last?.timestamp ?? 0
+        let known = Set(messages.map(\.id))
+        let arrived = fresh.filter { !$0.isOwn && $0.timestamp > newest && !known.contains($0.id) }
+        guard !arrived.isEmpty else { return }
+        let now = Date.now
+        var next = arrivals.filter { now.timeIntervalSince($0.value) < 10 }
+        for message in arrived { next[message.id] = now }
+        arrivals = next
     }
 
     func loadEarlier() async {
@@ -727,11 +743,20 @@ final class ChatStore {
         guard let commands = botInfo?.commands, !commands.isEmpty, draft.hasPrefix("/"), !draft.contains(" ") else { return nil }
         let query = draft.dropFirst().lowercased()
         let matches = commands.filter { query.isEmpty || $0.command.hasPrefix(query) }
-        return matches.isEmpty ? nil : Array(matches.prefix(6))
+        return matches.isEmpty ? nil : Array(matches.prefix(20))
     }
 
-    /// «/команда » вместо набранного «/ком».
+    /// Команда из подсказки уходит сразу, набранное «/ком» стирается.
     func pickCommand(_ command: BotCommand) {
-        draft = "/\(command.command) "
+        draft = ""
+        sendCommand(command.command)
+    }
+
+    /// Нажали «/команду» в сообщении бота или в подсказках: отправляем её сразу, как в Telegram.
+    /// В личной переписке с ботом «@имя» не нужно — оно только в группах.
+    func sendCommand(_ command: String) {
+        let name = command.split(separator: "@", maxSplits: 1).first.map(String.init) ?? command
+        guard !name.isEmpty, editing == nil else { return }
+        enqueue(text: "/\(name)", reply: nil, attachment: nil)
     }
 }

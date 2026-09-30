@@ -20,6 +20,8 @@ struct MessageActions {
     var readers: (Message) -> Void = { _ in }
     /// Нажата кнопка под сообщением бота.
     var pressButton: (Message, MessageButton) -> Void = { _, _ in }
+    /// Нажата «/команда» в тексте сообщения (чат с ботом). nil — команды не ссылки.
+    var runCommand: ((String) -> Void)?
 }
 
 /// Что человек может делать с постами канала (по своим правам): в канале
@@ -122,7 +124,7 @@ struct MessageRow: View, Equatable {
                 .frame(width: 30, height: 30)
             }
 
-            VStack(alignment: own ? .trailing : .leading, spacing: 4) {
+            BubbleColumn(trailing: own, spacing: 4) {
                 bubble
                     .overlay {
                         if isHighlighted {
@@ -154,11 +156,14 @@ struct MessageRow: View, Equatable {
                     .transition(.scale(scale: 0.6, anchor: own ? .topTrailing : .topLeading).combined(with: .opacity))
                 }
 
+                // Клавиатура бота — по ширине пузыря (`BubbleColumn`), как в Telegram.
                 if let buttons = message.buttons, !message.isPending {
                     BotButtons(rows: buttons, tint: theme.accentColor) { button in
                         actions.pressButton(message, button)
                     }
                     .padding(.top, 2)
+                    .layoutValue(key: MatchesBubbleWidthKey.self, value: true)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: own ? .topTrailing : .topLeading)))
                 }
 
                 if let failed = failedMessage, case .failed(let reason) = failed.delivery {
@@ -191,6 +196,7 @@ struct MessageRow: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
+        .environment(\.onCommandTap, actions.runCommand)
         .gesture(SwipeToReplyGesture(isEnabled: !message.isPending && !isNotice && (channel?.post ?? true), onChange: swipeChanged, onEnd: swipeEnded))
         .sensoryFeedback(.impact(weight: .medium), trigger: replyTriggered) { _, new in new }
     }
@@ -760,6 +766,69 @@ extension VerticalAlignment {
     }
 
     static let bubbleBottom = VerticalAlignment(BubbleBottom.self)
+}
+
+// MARK: - Колонка пузыря
+
+/// Признак части колонки, которая должна быть той же ширины, что и пузырь.
+struct MatchesBubbleWidthKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// Пузырь и то, что под ним. Первый элемент — пузырь, он занимает сколько ему нужно;
+/// помеченные `MatchesBubbleWidthKey` (клавиатура бота) растягиваются на его ширину,
+/// остальные (реакции, ошибка отправки) остаются своего размера. Прижимается вправо
+/// у своих сообщений, влево — у чужих. Низ пузыря остаётся опорой `bubbleBottom`:
+/// аватар стоит вровень с пузырём, а не с клавиатурой под ним.
+struct BubbleColumn: Layout {
+    var trailing: Bool
+    var spacing: CGFloat = 4
+
+    /// Клавиатура не уже этого, даже под коротким «Привет».
+    private static let minMatchedWidth: CGFloat = 200
+
+    private func sizes(_ proposal: ProposedViewSize, _ subviews: Subviews) -> [CGSize] {
+        guard let first = subviews.first else { return [] }
+        let bubble = first.sizeThatFits(proposal)
+        let matched = max(bubble.width, Self.minMatchedWidth)
+        let limit = proposal.width.map { min(matched, $0) } ?? matched
+        return subviews.enumerated().map { index, subview in
+            if index == 0 { return bubble }
+            if subview[MatchesBubbleWidthKey.self] {
+                return subview.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+            }
+            return subview.sizeThatFits(proposal)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = sizes(proposal, subviews)
+        let width = sizes.map(\.width).max() ?? 0
+        let height = sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = sizes(proposal, subviews)
+        var y = bounds.minY
+        for (subview, size) in zip(subviews, sizes) {
+            let x = trailing ? bounds.maxX - size.width : bounds.minX
+            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
+            y += size.height + spacing
+        }
+    }
+
+    func explicitAlignment(
+        of guide: VerticalAlignment,
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGFloat? {
+        guard guide == .bubbleBottom, let first = subviews.first else { return nil }
+        let size = first.sizeThatFits(proposal)
+        return bounds.minY + first.dimensions(in: ProposedViewSize(size))[guide]
+    }
 }
 
 // MARK: - Раскладка пузыря
