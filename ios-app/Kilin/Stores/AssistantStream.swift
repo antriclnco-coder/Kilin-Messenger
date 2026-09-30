@@ -180,7 +180,7 @@ final class AssistantStream {
             generationId = nil
             activity = nil
             if savedMessageId == nil { text = "" }
-            phase = .failed(payload.message.map(Localization.server) ?? L("Kilin не смог ответить"))
+            phase = .failed(payload.message.map { Localization.server($0) } ?? L("Kilin не смог ответить"))
         case "idle":
             dropBuffer()
             generationId = nil
