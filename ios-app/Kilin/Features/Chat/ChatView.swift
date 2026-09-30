@@ -169,13 +169,22 @@ struct ChatView: View {
             .onChange(of: store.sections.last?.rows.last?.id) { oldId, newId in
                 guard oldId != nil, let last = store.timeline.last else { return }
                 if atBottom {
-                    // Своё с панели ввода: лента сейчас вырастет и прыгнет вверх
-                    // на высоту пузыря — этот прыжок сгладит `FeedLift`.
-                    if last.isOwn, !reduceMotion, let newId, newId == store.launch?.rowId {
-                        liftArmedAt = .now
+                    // Своё с панели ввода или чужое (лента была у низа): лента сейчас
+                    // вырастет и прыгнет вверх на высоту пузыря — этот прыжок сгладит
+                    // `FeedLift`. У Kilin ответ растёт в живом пузыре — прыжка нет.
+                    if !reduceMotion, let newId {
+                        if last.isOwn {
+                            if newId == store.launch?.rowId { liftArmedAt = .now }
+                        } else if !store.isAssistant {
+                            liftArmedAt = .now
+                        }
                     }
                     proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                    if last.isOwn { settleAtBottom(proxy, animated: false) }
+                    if last.isOwn {
+                        settleAtBottom(proxy, animated: false)
+                    } else {
+                        settleIncoming(proxy)
+                    }
                 } else if last.isOwn {
                     settleAtBottom(proxy, animated: true)
                 } else {
@@ -406,6 +415,20 @@ struct ChatView: View {
                 try? await Task.sleep(for: .milliseconds(400))
             }
             if !atBottom || animated { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        }
+    }
+
+    /// Пришло чужое сообщение, а лента была у низа. Якорь прокрутки держит низ сразу,
+    /// но ленивая лента уточняет высоты строк позже — и последняя строка могла остаться
+    /// видна не целиком. Плавная доводка до самого низа; если всё уже на месте — ничего
+    /// не двигается.
+    private func settleIncoming(_ proxy: ScrollViewProxy) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            guard atBottom else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
         }
     }
 
