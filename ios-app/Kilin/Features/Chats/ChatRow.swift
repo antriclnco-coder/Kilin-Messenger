@@ -112,6 +112,7 @@ struct ChatRow: View, Equatable {
                 .foregroundStyle(chat.muted ? AnyShapeStyle(.primary.opacity(0.7)) : AnyShapeStyle(.primary))
                 .lineLimit(1)
             if chat.isAssistant || chat.isSystem { VerifiedBadge() }
+            if chat.isBotChat { BotTag() }
             if chat.stranger { StrangerTag() }
             if chat.muted {
                 Image(systemName: "bell.slash.fill")

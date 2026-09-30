@@ -22,7 +22,11 @@ const scrypt = (password: string, salt: string, keylen: number) =>
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 дней
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
-const RESERVED_USERNAMES = new Set(["admin", "support", "moderator", "kilin", "system"]);
+const RESERVED_USERNAMES = new Set(["admin", "support", "moderator", "kilin", "system", "botfather"]);
+
+// Имена на «bot» принадлежат ботам (их заводит BotFather): человеку такой логин не выдаём.
+// Свой прежний логин на «bot» у старого аккаунта остаётся.
+const isBotStyleName = (username: string) => username.endsWith("bot");
 
 async function hashPassword(password: string, salt: string): Promise<string> {
   const derived = await scrypt(password, salt, 32);
@@ -416,6 +420,9 @@ export async function setUserIdentity(
   if (RESERVED_USERNAMES.has(normalized)) {
     return { ok: false, reason: "Это имя занято" };
   }
+  if (isBotStyleName(normalized) && userById(userId)?.username !== normalized) {
+    return { ok: false, reason: "Имена, оканчивающиеся на «bot», зарезервированы для ботов" };
+  }
 
   const taken = stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, userId);
   if (taken || channelUsernameTaken(normalized)) return { ok: false, reason: "Это имя уже занято" };
@@ -454,47 +461,55 @@ export async function deleteAccount(
 // самоудаления неактивных (privacy.ts, фоновая задача в instrumentation.ts).
 export function removeAccount(userId: string): void {
   write(() => {
-    const chats = stmt(
-      "SELECT c.id, c.kind FROM chats c JOIN chat_members m ON m.chat_id = c.id WHERE m.user_id = ?",
-    ).all(userId) as { id: string; kind: string }[];
-    for (const chat of chats) {
-      if (chat.kind === "channel") {
-        const owner = stmt("SELECT created_by FROM chats WHERE id = ?").get(chat.id) as { created_by: string | null };
-        // Подписчик просто выходит; владелец передаёт канал старшему админу (нет админов — канал удаляется).
-        stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chat.id, userId);
-        if (owner.created_by === userId) releaseOwnedChannel(chat.id, userId);
-        continue;
-      }
-      if (chat.kind !== "group") {
-        deleteChat(chat.id); // личные, «Избранное», «Системные уведомления»
-        continue;
-      }
-      stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chat.id, userId);
-      const left = stmt("SELECT COUNT(*) AS n, SUM(admin) AS admins FROM chat_members WHERE chat_id = ?").get(chat.id) as {
-        n: number;
-        admins: number | null;
-      };
-      if (left.n === 0) deleteChat(chat.id);
-      else if (!left.admins) {
-        stmt(
-          "UPDATE chat_members SET admin = 1 WHERE rowid = (SELECT rowid FROM chat_members WHERE chat_id = ? ORDER BY rowid LIMIT 1)",
-        ).run(chat.id);
-      }
-    }
-    // Его сообщения в группах, реакции и отложенные.
-    const media = (
-      stmt("SELECT media_id FROM messages WHERE sender_id = ? AND media_id IS NOT NULL").all(userId) as { media_id: string }[]
-    ).map((r) => r.media_id);
-    stmt(`
-      UPDATE messages SET reply_to = NULL
-      WHERE reply_to IN (SELECT id FROM messages WHERE sender_id = ?)`).run(userId);
-    stmt("DELETE FROM messages WHERE sender_id = ?").run(userId);
-    stmt("DELETE FROM reactions WHERE user_id = ?").run(userId);
-    stmt("DELETE FROM scheduled WHERE sender_id = ?").run(userId);
-    // Сеансы, токены, настройки, блокировки и контакты уходят каскадом.
-    stmt("DELETE FROM users WHERE id = ?").run(userId);
-    dropOrphanMedia(media);
+    // Боты владельца уходят вместе с ним: без хозяина их некому настраивать.
+    const bots = stmt("SELECT user_id FROM bots WHERE owner_id = ?").all(userId) as { user_id: string }[];
+    for (const bot of bots) removeAccountRows(bot.user_id);
+    removeAccountRows(userId);
   });
+}
+
+// Все следы одного аккаунта; только внутри write().
+function removeAccountRows(userId: string): void {
+  const chats = stmt(
+    "SELECT c.id, c.kind FROM chats c JOIN chat_members m ON m.chat_id = c.id WHERE m.user_id = ?",
+  ).all(userId) as { id: string; kind: string }[];
+  for (const chat of chats) {
+    if (chat.kind === "channel") {
+      const owner = stmt("SELECT created_by FROM chats WHERE id = ?").get(chat.id) as { created_by: string | null };
+      // Подписчик просто выходит; владелец передаёт канал старшему админу (нет админов — канал удаляется).
+      stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chat.id, userId);
+      if (owner.created_by === userId) releaseOwnedChannel(chat.id, userId);
+      continue;
+    }
+    if (chat.kind !== "group") {
+      deleteChat(chat.id); // личные, «Избранное», «Системные уведомления»
+      continue;
+    }
+    stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chat.id, userId);
+    const left = stmt("SELECT COUNT(*) AS n, SUM(admin) AS admins FROM chat_members WHERE chat_id = ?").get(chat.id) as {
+      n: number;
+      admins: number | null;
+    };
+    if (left.n === 0) deleteChat(chat.id);
+    else if (!left.admins) {
+      stmt(
+        "UPDATE chat_members SET admin = 1 WHERE rowid = (SELECT rowid FROM chat_members WHERE chat_id = ? ORDER BY rowid LIMIT 1)",
+      ).run(chat.id);
+    }
+  }
+  // Его сообщения в группах, реакции и отложенные.
+  const media = (
+    stmt("SELECT media_id FROM messages WHERE sender_id = ? AND media_id IS NOT NULL").all(userId) as { media_id: string }[]
+  ).map((r) => r.media_id);
+  stmt(`
+    UPDATE messages SET reply_to = NULL
+    WHERE reply_to IN (SELECT id FROM messages WHERE sender_id = ?)`).run(userId);
+  stmt("DELETE FROM messages WHERE sender_id = ?").run(userId);
+  stmt("DELETE FROM reactions WHERE user_id = ?").run(userId);
+  stmt("DELETE FROM scheduled WHERE sender_id = ?").run(userId);
+  // Сеансы, токены, настройки, блокировки и контакты уходят каскадом.
+  stmt("DELETE FROM users WHERE id = ?").run(userId);
+  dropOrphanMedia(media);
 }
 
 // Свободен ли логин. Свой собственный — свободен: старый аккаунт
@@ -504,6 +519,7 @@ export async function isUsernameAvailable(username: string, selfId?: string): Pr
   if (!USERNAME_PATTERN.test(normalized) || RESERVED_USERNAMES.has(normalized)) {
     return false;
   }
+  if (isBotStyleName(normalized) && (selfId === undefined || userById(selfId)?.username !== normalized)) return false;
   return !stmt("SELECT 1 FROM users WHERE username = ? AND id <> ?").get(normalized, selfId ?? "") && !channelUsernameTaken(normalized);
 }
 

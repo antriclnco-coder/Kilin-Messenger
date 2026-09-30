@@ -37,7 +37,9 @@ const PUSH_BATCH = 100;
 
 export async function announceMessage(message: NewMessageAnnouncement): Promise<void> {
   if (message.assistantChat) return;
-  const preview = attachmentPreview(message.attachment) || message.text.trim() || "(пусто)";
+  const text = message.text.trim();
+  // Длинное сообщение в уведомлении — только начало (у APNs предел полезной нагрузки 4 КБ).
+  const preview = attachmentPreview(message.attachment) || (text.length > 200 ? `${text.slice(0, 200)}…` : text) || "(пусто)";
   const channel = message.channelTitle ?? null;
   const title = channel ?? (message.senderUsername ? `@${message.senderUsername}` : "Новое сообщение");
   const targets = message.recipients.filter((recipient) => !recipient.muted || recipient.mentioned);

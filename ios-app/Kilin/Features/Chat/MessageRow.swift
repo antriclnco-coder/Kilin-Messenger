@@ -18,6 +18,8 @@ struct MessageActions {
     var regenerate: (Message) -> Void
     /// Группа: кто прочитал своё сообщение.
     var readers: (Message) -> Void = { _ in }
+    /// Нажата кнопка под сообщением бота.
+    var pressButton: (Message, MessageButton) -> Void = { _, _ in }
 }
 
 /// Что человек может делать с постами канала (по своим правам): в канале
@@ -90,6 +92,11 @@ struct MessageRow: View, Equatable {
     /// В канале все посты стоят слева, как чужие, — даже если пост написал сам админ.
     private var own: Bool { message.isOwn && channel == nil }
     private var showAvatar: Bool { isGroup && !own }
+    /// Имя отправителя над пузырём; у ботов — с пометкой «бот».
+    private var senderTitle: String {
+        let name = message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender
+        return message.senderIsBot == true ? "\(name) · бот" : name
+    }
 
     /// Порог свайпа, после которого отпускание — «ответить».
     private static let replyThreshold: CGFloat = 56
@@ -145,6 +152,13 @@ struct MessageRow: View, Equatable {
                     }
                     .padding(.horizontal, 2)
                     .transition(.scale(scale: 0.6, anchor: own ? .topTrailing : .topLeading).combined(with: .opacity))
+                }
+
+                if let buttons = message.buttons, !message.isPending {
+                    BotButtons(rows: buttons, tint: theme.accentColor) { button in
+                        actions.pressButton(message, button)
+                    }
+                    .padding(.top, 2)
                 }
 
                 if let failed = failedMessage, case .failed(let reason) = failed.delivery {
@@ -279,7 +293,7 @@ struct MessageRow: View, Equatable {
     private var textBubble: some View {
         BubbleLayout {
             if isGroup && !own && isFirstInRun {
-                Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
+                Text(senderTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
                     .lineLimit(1)
@@ -420,7 +434,7 @@ struct MessageRow: View, Equatable {
     private var albumBubble: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isGroup && !own && isFirstInRun {
-                Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
+                Text(senderTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
                     .lineLimit(1)
@@ -495,7 +509,7 @@ struct MessageRow: View, Equatable {
             if hasPlaque {
                 VStack(alignment: .leading, spacing: 3) {
                     if isGroup && !own && isFirstInRun {
-                        Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
+                        Text(senderTitle)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Palette.fallbackColor(for: message.sender))
                             .lineLimit(1)
@@ -533,7 +547,7 @@ struct MessageRow: View, Equatable {
     private var jumboEmoji: some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 2) {
             if isGroup && !own && isFirstInRun {
-                Text(message.sender == KilinAssistant.username ? KilinAssistant.displayName : message.sender)
+                Text(senderTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.fallbackColor(for: message.sender))
                     .lineLimit(1)

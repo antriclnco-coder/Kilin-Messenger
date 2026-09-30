@@ -1,4 +1,6 @@
 import { stmt, write, type User } from "./db";
+import { BOTFATHER_ID } from "./bot-updates";
+import { botByUserId, BOTFATHER_COMMANDS, type BotCommand } from "./bots";
 import { presenceFor } from "./privacy";
 import { fullName, normalizePhone } from "./phone";
 import { normalizeUsername, userByPhone, userByUsername, usersByIds } from "./rows";
@@ -137,6 +139,9 @@ export type PublicProfile = {
   lastSeenAt: number | null;
   lastSeenHidden: boolean; // человек скрыл время — «был(а) недавно»
   isContact: boolean; // я добавил этого человека в контакты
+  // Только у ботов: признак и то, что бот умеет (описание и команды).
+  isBot?: boolean;
+  bot?: { description: string; commands: BotCommand[] };
 };
 
 // Профиль для экрана и попапа: номер — по правилу phoneVisibleTo.
@@ -163,6 +168,15 @@ export async function publicProfile(
       memberSince: user.createdAt,
       ...presenceFor(viewerId, user),
       isContact: isContact(viewerId, user.id),
+      ...(user.isBot
+        ? {
+            isBot: true,
+            bot:
+              user.id === BOTFATHER_ID
+                ? { description: user.bio, commands: BOTFATHER_COMMANDS }
+                : { description: botByUserId(user.id)?.description ?? "", commands: botByUserId(user.id)?.commands ?? [] },
+          }
+        : {}),
     },
   };
 }

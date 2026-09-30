@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chatById, companionOf, memberIdsOf } from "@/lib/rows";
+import { chatById, companionOf, memberIdsOf, userById } from "@/lib/rows";
 import { SUPPORT_USER_ID } from "@/lib/support";
 
 /*
@@ -140,6 +140,7 @@ async function callee(chatId: string, fromUserId: string): Promise<{ ok: true; t
   if (chat.kind !== "dm" || members.length !== 2 || !toUserId || toUserId === SUPPORT_USER_ID) {
     return { ok: false, reason: "Звонить можно только в личном чате" };
   }
+  if (userById(toUserId)?.isBot) return { ok: false, reason: "Боту позвонить нельзя" };
   return { ok: true, toUserId };
 }
 

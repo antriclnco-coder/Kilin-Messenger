@@ -119,6 +119,33 @@ const PNG_1x1 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const SVG = "data:image/svg+xml;base64," + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString("base64");
 
+
+async function botCall(token, method, params = {}) {
+  const response = await fetch(`${BASE_URL}/bot/${encodeURIComponent(token)}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  return { status: response.status, json: await response.json().catch(() => null) };
+}
+
+// Ждёт в ленте чата чужое сообщение, подходящее под условие. По умолчанию
+// найденное «съедается»: следующий вызов ищет уже более новое, а не то же самое.
+const consumedMessages = new Set();
+async function waitForMessage(token, chatId, predicate, { timeoutMs = 4000, consume = true } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const feed = await call("GET", `/api/chats/${encodeURIComponent(chatId)}/messages`, { token });
+    const found = (feed.json?.messages ?? []).filter((m) => !m.isOwn && !(consume && consumedMessages.has(m.id))).find(predicate);
+    if (found) {
+      if (consume) consumedMessages.add(found.id);
+      return found;
+    }
+    await sleep(150);
+  }
+  return null;
+}
+
 async function main() {
   console.log(`Смоук-тест API: ${BASE_URL}\n`);
 
@@ -768,6 +795,203 @@ async function main() {
   } else {
     console.log("\nБот — пропущено (нет BOT_SECRET)");
   }
+
+  console.log("\nДлина сообщений");
+  const longText = await call("POST", `/api/chats/${segment(dmId)}/messages`, { token: alice.token, body: { text: "д".repeat(4096) } });
+  check("сообщение в 4096 символов принимается", longText.status === 200, `статус ${longText.status} ${JSON.stringify(longText.json)}`);
+  const tooLong = await call("POST", `/api/chats/${segment(dmId)}/messages`, { token: alice.token, body: { text: "д".repeat(4097) } });
+  check("а в 4097 — нет", tooLong.status === 400, `статус ${tooLong.status}`);
+  const listWithLong = await call("GET", "/api/chats", { token: bob.token });
+  const previewText = (listWithLong.json?.chats ?? []).find((c) => c.id === dmId)?.lastMessage?.text ?? "";
+  check("в списке чатов длинное сообщение обрезано до превью", previewText.length > 0 && previewText.length <= 201, `длина ${previewText.length}`);
+
+  console.log("\nБоты");
+  const runBots = async () => {
+    const say = (chatId, text) => call("POST", `/api/chats/${encodeURIComponent(chatId)}/messages`, { token: alice.token, body: { text } });
+    const tokenFrom = (message) => /`(\d+:[A-Za-z0-9_-]+)`/.exec(message?.text ?? "")?.[1] ?? null;
+
+    const found = await call("GET", "/api/users/search?q=botfather", { token: alice.token });
+    check("BotFather находится поиском и помечен ботом", found.json?.users?.some((u) => u.username === "botfather" && u.isBot === true), JSON.stringify(found.json));
+    const reservedName = await call("GET", "/api/auth/username/available?u=smokehelperbot", { token: alice.token });
+    check("человеку имя на «bot» не выдаётся", reservedName.json?.available === false, JSON.stringify(reservedName.json));
+
+    const father = await call("POST", "/api/chats", { token: alice.token, body: { username: "botfather" } });
+    const fatherChat = father.json?.chatId;
+    check("чат с BotFather создаётся", father.status === 200 && typeof fatherChat === "string", `статус ${father.status}`);
+    const info = await call("GET", `/api/chats/${encodeURIComponent(fatherChat)}`, { token: alice.token });
+    check("в информации о чате — команды BotFather", info.json?.chat?.bot?.commands?.some((c) => c.command === "newbot"), JSON.stringify(info.json?.chat?.bot));
+
+    await say(fatherChat, "/newbot");
+    const askName = await waitForMessage(alice.token, fatherChat, (m) => /Как его назвать/.test(m.text));
+    check("/newbot: BotFather спрашивает имя", Boolean(askName));
+    await say(fatherChat, "Смоук Бот");
+    check("затем логин", Boolean(await waitForMessage(alice.token, fatherChat, (m) => /придумайте логин/i.test(m.text))));
+    await say(fatherChat, "плохое имя");
+    check("некорректный логин отклоняется", Boolean(await waitForMessage(alice.token, fatherChat, (m) => /оканчиваться на «bot»/.test(m.text))));
+    const botName = `sm${randomBytes(3).toString("hex")}bot`;
+    await say(fatherChat, botName);
+    const created = await waitForMessage(alice.token, fatherChat, (m) => tokenFrom(m) !== null);
+    const botToken = tokenFrom(created);
+    check("BotFather выдаёт токен", Boolean(botToken), created?.text);
+    check("сообщение с токеном — от бота", created?.senderIsBot === true);
+
+    const me = await botCall(botToken, "getMe");
+    check("getMe: имя, логин и is_bot", me.status === 200 && me.json?.result?.username === botName && me.json.result.is_bot === true && me.json.result.first_name === "Смоук Бот", JSON.stringify(me.json));
+    const wrongToken = await botCall(botToken.replace(/.$/, (c) => (c === "A" ? "B" : "A")), "getMe");
+    check("с неверным токеном — 401", wrongToken.status === 401 && wrongToken.json?.ok === false, JSON.stringify(wrongToken.json));
+    const telegramStyle = await fetch(`${BASE_URL}/bot${botToken}/getMe`).then((r) => r.json().then((json) => ({ status: r.status, json })));
+    check("адрес как у Telegram: /bot<токен>/getMe", telegramStyle.status === 200 && telegramStyle.json?.result?.username === botName, JSON.stringify(telegramStyle));
+    const viaGet = await fetch(`${BASE_URL}/bot${botToken}/sendChatAction?action=typing`).then((r) => r.status);
+    check("GET с параметрами в строке тоже работает", viaGet === 400 || viaGet === 200, `статус ${viaGet}`);
+    const docs = await fetch(`${BASE_URL}/docs/bots`);
+    const docsHtml = await docs.text();
+    check("документация ботов отдаётся страницей", docs.status === 200 && docsHtml.includes("Быстрый старт") && !docsHtml.includes("{{BASE_URL}}"), `статус ${docs.status}`);
+    const noMethod = await botCall(botToken, "noSuchMethod");
+    check("неизвестный метод — 404", noMethod.status === 404, `статус ${noMethod.status}`);
+
+    // Занятое имя не выдаётся второй раз.
+    const bobFather = await call("POST", "/api/chats", { token: bob.token, body: { username: "botfather" } });
+    await call("POST", `/api/chats/${encodeURIComponent(bobFather.json.chatId)}/messages`, { token: bob.token, body: { text: "/newbot" } });
+    await waitForMessage(bob.token, bobFather.json.chatId, (m) => /Как его назвать/.test(m.text));
+    await call("POST", `/api/chats/${encodeURIComponent(bobFather.json.chatId)}/messages`, { token: bob.token, body: { text: "Чужой" } });
+    await waitForMessage(bob.token, bobFather.json.chatId, (m) => /придумайте логин/i.test(m.text));
+    await call("POST", `/api/chats/${encodeURIComponent(bobFather.json.chatId)}/messages`, { token: bob.token, body: { text: botName } });
+    check("занятое имя бота не выдаётся", Boolean(await waitForMessage(bob.token, bobFather.json.chatId, (m) => /уже занято/.test(m.text))));
+    await call("POST", `/api/chats/${encodeURIComponent(bobFather.json.chatId)}/messages`, { token: bob.token, body: { text: "/cancel" } });
+
+    // Личный чат с ботом: бот первым писать не может.
+    const botDm = await call("POST", "/api/chats", { token: alice.token, body: { username: botName } });
+    const botChat = botDm.json?.chatId;
+    check("чат с ботом создаётся", botDm.status === 200 && typeof botChat === "string");
+    const callBot = await call("POST", "/api/calls", { token: alice.token, body: { action: "start", chatId: botChat, sdp: { type: "offer", sdp: "v=0" } } });
+    check("боту не звонят", callBot.status === 409, `статус ${callBot.status}`);
+    const cold = await botCall(botToken, "sendMessage", { chat_id: botChat, text: "первым" });
+    check("бот не пишет первым", cold.status === 403, `статус ${cold.status} ${JSON.stringify(cold.json)}`);
+
+    await say(botChat, "/start hello");
+    const first = await botCall(botToken, "getUpdates", { timeout: 3 });
+    const update = first.json?.result?.[0];
+    check("getUpdates: сообщение человека дошло боту", update?.message?.text === "/start hello" && update.message.from?.username === alice.username && update.message.chat?.type === "private", JSON.stringify(first.json));
+    const offset = (update?.update_id ?? 0) + 1;
+    const rest = await botCall(botToken, "getUpdates", { offset });
+    check("после подтверждения offset очередь пуста", rest.json?.result?.length === 0, JSON.stringify(rest.json));
+
+    const sentByBot = await botCall(botToken, "sendMessage", {
+      chat_id: botChat,
+      text: "Выберите **ответ**",
+      reply_markup: { inline_keyboard: [[{ text: "Да", callback_data: "yes" }, { text: "Сайт", url: "https://example.com" }]] },
+    });
+    const botMessageId = sentByBot.json?.result?.message_id;
+    check("sendMessage с кнопками", sentByBot.status === 200 && typeof botMessageId === "string", JSON.stringify(sentByBot.json));
+    const shown = await waitForMessage(alice.token, botChat, (m) => m.id === botMessageId, { consume: false });
+    check("человек видит сообщение бота с кнопками", shown?.senderIsBot === true && shown.buttons?.[0]?.[0]?.data === "yes" && shown.buttons[0][1].url === "https://example.com", JSON.stringify(shown));
+    const badButtons = await botCall(botToken, "sendMessage", { chat_id: botChat, text: "x", reply_markup: { inline_keyboard: [[{ text: "Плохая", url: "javascript:alert(1)" }]] } });
+    check("кнопка со ссылкой не http(s) отклоняется", badButtons.status === 400, `статус ${badButtons.status}`);
+
+    // Нажатие: бот получает callback_query и отвечает подсказкой.
+    const press = call("POST", `/api/chats/${encodeURIComponent(botChat)}/messages/${botMessageId}/callback`, { token: alice.token, body: { data: "yes" } });
+    const pressed = await botCall(botToken, "getUpdates", { offset, timeout: 5 });
+    const query = pressed.json?.result?.find((u) => u.callback_query)?.callback_query;
+    check("нажатие кнопки приходит боту", query?.data === "yes" && query.from?.username === alice.username && query.message?.message_id === botMessageId, JSON.stringify(pressed.json));
+    if (query) await botCall(botToken, "answerCallbackQuery", { callback_query_id: query.id, text: "Принято", show_alert: false });
+    const pressResult = await press;
+    check("ответ бота возвращается человеку подсказкой", pressResult.status === 200 && pressResult.json?.answer?.text === "Принято", JSON.stringify(pressResult.json));
+    const fake = await call("POST", `/api/chats/${encodeURIComponent(botChat)}/messages/${botMessageId}/callback`, { token: alice.token, body: { data: "no-such" } });
+    check("кнопки, которой нет, нажать нельзя", fake.status === 400, `статус ${fake.status}`);
+    const stranger = await call("POST", `/api/chats/${encodeURIComponent(botChat)}/messages/${botMessageId}/callback`, { token: bob.token, body: { data: "yes" } });
+    check("чужой чат — 404", stranger.status === 404, `статус ${stranger.status}`);
+
+    const edited = await botCall(botToken, "editMessageText", { chat_id: botChat, message_id: botMessageId, text: "Готово", reply_markup: { inline_keyboard: [] } });
+    const afterEdit = await waitForMessage(alice.token, botChat, (m) => m.id === botMessageId && m.text === "Готово", { consume: false });
+    check("бот правит своё сообщение и убирает кнопки", edited.status === 200 && afterEdit && !afterEdit.buttons && afterEdit.edited === false, JSON.stringify(afterEdit));
+    const aliceEdit = await call("POST", `/api/chats/${encodeURIComponent(botChat)}/messages/${botMessageId}/edit`, { token: alice.token, body: { text: "подмена" } });
+    check("человек чужое сообщение бота не правит", aliceEdit.status === 400, `статус ${aliceEdit.status}`);
+
+    await botCall(botToken, "sendChatAction", { chat_id: botChat, action: "typing" });
+    const commands = await botCall(botToken, "setMyCommands", { commands: [{ command: "start", description: "Начать" }, { command: "help", description: "Помощь" }] });
+    const badCommands = await botCall(botToken, "setMyCommands", { commands: [{ command: "Плохая команда", description: "x" }] });
+    check("setMyCommands принимает команды, а неверные — нет", commands.status === 200 && badCommands.status === 400, `${commands.status}/${badCommands.status}`);
+    const profile = await call("GET", `/api/profile/${botName}`, { token: alice.token });
+    check("профиль бота: isBot и команды", profile.json?.profile?.isBot === true && profile.json.profile.bot?.commands?.length === 2, JSON.stringify(profile.json?.profile?.bot));
+    const botInfo = await call("GET", `/api/chats/${encodeURIComponent(botChat)}`, { token: alice.token });
+    check("информация о чате: команды бота", botInfo.json?.chat?.bot?.commands?.[0]?.command === "start", JSON.stringify(botInfo.json?.chat?.bot));
+    const summary = (await call("GET", "/api/chats", { token: alice.token })).json?.chats?.find((c) => c.id === botChat);
+    check("в списке чатов собеседник помечен isBot", summary?.isBot === true);
+
+    // Вебхук: только https и только публичные адреса.
+    const hookHttp = await botCall(botToken, "setWebhook", { url: "http://example.com/hook" });
+    const hookLocal = await botCall(botToken, "setWebhook", { url: "https://127.0.0.1/hook" });
+    check("вебхук: http и внутренние адреса отклоняются", hookHttp.status === 400 && hookLocal.status === 400, `${hookHttp.status}/${hookLocal.status}`);
+    const hookInfo = await botCall(botToken, "getWebhookInfo");
+    check("getWebhookInfo: вебхука нет", hookInfo.json?.result?.url === "", JSON.stringify(hookInfo.json));
+
+    // Группа: при включённой приватности бот видит команды, упоминания и ответы, но не всё подряд.
+    const group = await call("POST", "/api/chats", { token: alice.token, body: { title: "Смоук-группа", members: [bob.username, botName] } });
+    const groupId = group.json?.chatId;
+    check("бота можно добавить в группу", group.status === 200 && typeof groupId === "string", JSON.stringify(group.json));
+    const joined = await botCall(botToken, "getUpdates", { offset: (pressed.json?.result?.at(-1)?.update_id ?? offset) + 1 });
+    check("бот получает my_chat_member о добавлении", joined.json?.result?.some((u) => u.my_chat_member?.new_status === "member" && u.my_chat_member.chat?.id === groupId), JSON.stringify(joined.json));
+    await say(groupId, "обычное сообщение в группе");
+    await say(groupId, `/ping@${botName} проверка`);
+    await say(groupId, `эй @${botName}, ты здесь?`);
+    await say(groupId, "/ping@другой_bot проверка");
+    const groupUpdates = await botCall(botToken, "getUpdates", { offset: (joined.json?.result?.at(-1)?.update_id ?? 0) + 1 });
+    const texts = (groupUpdates.json?.result ?? []).map((u) => u.message?.text);
+    check("группа: бот видит команду и упоминание", texts.some((t) => t?.startsWith("/ping@")) && texts.some((t) => t?.includes(`@${botName}, ты`)), JSON.stringify(texts));
+    check("группа: обычные сообщения и чужие команды бот не видит", texts.length === 2, JSON.stringify(texts));
+    const groupSend = await botCall(botToken, "sendMessage", { chat_id: groupId, text: "Я в группе" });
+    check("бот пишет в группу, где состоит", groupSend.status === 200, JSON.stringify(groupSend.json));
+
+    // Файл: фото человека доступно боту через getFile.
+    await call("POST", `/api/chats/${encodeURIComponent(botChat)}/messages`, { token: alice.token, body: { text: "", attachment: { kind: "image", dataUrl: PNG_1x1, name: "p.png", width: 1, height: 1 } } });
+    const withPhoto = await botCall(botToken, "getUpdates", { offset: (groupUpdates.json?.result?.at(-1)?.update_id ?? 0) + 1, timeout: 3 });
+    const photoMessage = withPhoto.json?.result?.find((u) => u.message?.attachment)?.message;
+    check("боту приходит фото с file_id", photoMessage?.attachment?.type === "photo" && photoMessage.attachment.file_id === photoMessage.message_id, JSON.stringify(withPhoto.json));
+    const fileInfo = await botCall(botToken, "getFile", { file_id: photoMessage?.attachment?.file_id });
+    const download = await fetch(`${BASE_URL}/file/bot${botToken}/${fileInfo.json?.result?.file_path}`);
+    check("getFile и скачивание файла по /file/bot<токен>/<путь>", fileInfo.status === 200 && download.status === 200 && download.headers.get("content-type") === "image/png", `${fileInfo.status}/${download.status}`);
+    const sentPhoto = await botCall(botToken, "sendPhoto", { chat_id: botChat, photo: PNG_1x1, caption: "Ответ картинкой" });
+    check("sendPhoto от бота", sentPhoto.status === 200 && sentPhoto.json?.result?.attachment?.type === "photo", JSON.stringify(sentPhoto.json));
+
+    // Токен: перевыпуск отключает старый.
+    await say(fatherChat, "/revoke");
+    await waitForMessage(alice.token, fatherChat, (m) => /Для какого бота/.test(m.text));
+    await say(fatherChat, `@${botName}`);
+    const revoked = await waitForMessage(alice.token, fatherChat, (m) => /прежний больше не работает/.test(m.text));
+    const newToken = tokenFrom(revoked);
+    check("/revoke выдаёт новый токен", Boolean(newToken) && newToken !== botToken, revoked?.text);
+    const oldToken = await botCall(botToken, "getMe");
+    const freshToken = await botCall(newToken, "getMe");
+    check("старый токен перестал работать, новый — работает", oldToken.status === 401 && freshToken.status === 200, `${oldToken.status}/${freshToken.status}`);
+
+    // Чужой бот настройке не поддаётся.
+    await call("POST", `/api/chats/${encodeURIComponent(bobFather.json.chatId)}/messages`, { token: bob.token, body: { text: "/setname" } });
+    await waitForMessage(bob.token, bobFather.json.chatId, (m) => /Для какого бота|нет ботов/.test(m.text));
+    check("у Боба нет ботов — чужой ему не предложен", !(await call("GET", `/api/chats/${encodeURIComponent(bobFather.json.chatId)}/messages`, { token: bob.token })).json?.messages?.some((m) => !m.isOwn && m.text.includes(botName)));
+
+    // Кнопки BotFather: список ботов → карточка бота правится на месте.
+    await say(fatherChat, "/mybots");
+    const list = await waitForMessage(alice.token, fatherChat, (m) => /Ваши боты/.test(m.text));
+    const cardButton = list?.buttons?.[0]?.[0];
+    check("/mybots: список ботов с кнопками", cardButton?.text === `@${botName}` && cardButton.data?.startsWith("bot:"), JSON.stringify(list?.buttons));
+    const openCard = await call("POST", `/api/chats/${encodeURIComponent(fatherChat)}/messages/${list?.id}/callback`, { token: alice.token, body: { data: cardButton?.data } });
+    check("нажатие кнопки BotFather отвечает сразу", openCard.status === 200, `статус ${openCard.status} ${JSON.stringify(openCard.json)}`);
+    const card = await waitForMessage(alice.token, fatherChat, (m) => m.id === list?.id && /Приватность в группах/.test(m.text), { consume: false });
+    check("карточка бота открывается на месте списка", Boolean(card) && card.buttons?.some((row) => row.some((b) => b.text === "Новый токен")), JSON.stringify(card?.buttons));
+
+    // Удаление: только с подтверждением, после него токен недействителен.
+    await say(fatherChat, "/deletebot");
+    await waitForMessage(alice.token, fatherChat, (m) => /Для какого бота/.test(m.text) && m.text.includes("Удалить бота"));
+    await say(fatherChat, `@${botName}`);
+    await waitForMessage(alice.token, fatherChat, (m) => /Чтобы подтвердить/.test(m.text));
+    await say(fatherChat, "да");
+    check("без точной фразы бот не удаляется", (await botCall(newToken, "getMe")).status === 200);
+    await say(fatherChat, `Удалить @${botName}`);
+    await waitForMessage(alice.token, fatherChat, (m) => /удалён/.test(m.text));
+    check("после удаления токен недействителен", (await botCall(newToken, "getMe")).status === 401);
+    check("и логин снова свободен для поиска — бота больше нет", !(await call("GET", `/api/users/search?q=${botName}`, { token: alice.token })).json?.users?.some((u) => u.username === botName));
+  };
+  await runBots();
 
   console.log("\nУборка");
   for (const user of [alice, bob, ...extraUsers]) {

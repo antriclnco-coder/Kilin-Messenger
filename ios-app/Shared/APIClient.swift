@@ -554,6 +554,18 @@ extension APIClient {
         try await send("POST", messagePath(chatId, messageId, "reactions"), body: ["emoji": emoji])
     }
 
+    /// Нажатие кнопки под сообщением бота. Сервер ждёт ответа бота до ~4 с
+    /// (`answerCallbackQuery`) — отсюда запас во времени запроса; nil — бот промолчал.
+    func pressButton(_ chatId: String, _ messageId: String, data: String) async throws -> ButtonAnswer? {
+        try await send(
+            "POST",
+            messagePath(chatId, messageId, "callback"),
+            body: ["data": data],
+            timeout: 15,
+            as: ButtonPressResponse.self
+        ).answer
+    }
+
     func forward(_ chatId: String, _ messageId: String, to target: String) async throws {
         try await send("POST", messagePath(chatId, messageId, "forward"), body: ["chatId": target])
     }

@@ -8,10 +8,12 @@ import {
   type ChatKind,
   type Member,
   type Message,
+  type MessageButton,
   type ScheduledMessage,
   type Session,
   type User,
 } from "./db";
+import { enqueueMemberChange, enqueueMessageForBots } from "./bot-updates";
 
 /*
   Общие запросы к SQLite: строки таблиц → типы из db.ts. Модули (чаты,
@@ -37,6 +39,7 @@ type UserRow = {
   emoji: string | null;
   color: string | null;
   gradient: number | null;
+  is_bot: number;
 };
 
 export function mapUser(row: UserRow): User {
@@ -56,6 +59,7 @@ export function mapUser(row: UserRow): User {
     emoji: row.emoji,
     color: row.color,
     gradient: row.gradient,
+    isBot: row.is_bot === 1,
   };
 }
 
@@ -242,7 +246,7 @@ export function addMember(
   userId: string,
   flags: { admin?: boolean; muted?: boolean; started?: boolean; rights?: number; readSeq?: number } = {},
 ): void {
-  stmt(
+  const result = stmt(
     "INSERT OR IGNORE INTO chat_members (chat_id, user_id, admin, muted, started, rights, read_seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
   ).run(
     chatId,
@@ -253,10 +257,13 @@ export function addMember(
     flags.rights ?? 0,
     flags.readSeq ?? 0,
   );
+  // Бота добавили в группу — он узнаёт об этом событием my_chat_member.
+  if (result.changes > 0) enqueueMemberChange(chatId, userId, "member");
 }
 
 export function removeMember(chatId: string, userId: string): void {
-  stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chatId, userId);
+  const result = stmt("DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?").run(chatId, userId);
+  if (result.changes > 0) enqueueMemberChange(chatId, userId, "left");
 }
 
 export function companionOf(chatId: string, userId: string): string | null {
@@ -301,6 +308,7 @@ export type MessageRow = {
   transcript: string | null;
   album_id: string | null;
   views: number;
+  buttons: string | null;
 };
 
 type AttachmentColumns = Pick<
@@ -335,7 +343,19 @@ export function mapMessage(row: MessageRow): Message {
     transcript: row.transcript,
     albumId: row.album_id,
     views: row.views ?? 0,
+    buttons: parseButtons(row.buttons),
   };
+}
+
+// Кнопки хранятся JSON-ом; битая запись — как будто кнопок нет.
+export function parseButtons(raw: string | null | undefined): Message["buttons"] {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    return Array.isArray(value) && value.length > 0 ? (value as MessageButton[][]) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function messageIn(chatId: string, messageId: string): Message | null {
@@ -370,6 +390,7 @@ export type NewMessage = {
   forwardedFrom?: string | null;
   clientId?: string | null;
   albumId?: string | null;
+  buttons?: MessageButton[][] | null;
 };
 
 export function insertMessage(fields: NewMessage): Message {
@@ -378,8 +399,8 @@ export function insertMessage(fields: NewMessage): Message {
   const timestamp = fields.timestamp ?? Date.now();
   const result = stmt(`
     INSERT INTO messages (id, chat_id, sender_id, text, timestamp, reply_to, media_id, att_kind, att_name,
-      att_width, att_height, att_round, forwarded_from, client_id, album_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      att_width, att_height, att_round, forwarded_from, client_id, album_id, buttons)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     id,
     fields.chatId,
     fields.senderId,
@@ -395,8 +416,9 @@ export function insertMessage(fields: NewMessage): Message {
     fields.forwardedFrom ?? null,
     fields.clientId ?? null,
     fields.albumId ?? null,
+    fields.buttons && fields.buttons.length > 0 ? JSON.stringify(fields.buttons) : null,
   );
-  return {
+  const message: Message = {
     seq: Number(result.lastInsertRowid),
     id,
     chatId: fields.chatId,
@@ -411,7 +433,11 @@ export function insertMessage(fields: NewMessage): Message {
     transcript: null,
     albumId: fields.albumId ?? null,
     views: 0,
+    buttons: fields.buttons && fields.buttons.length > 0 ? fields.buttons : null,
   };
+  // Боты, которые состоят в чате, получают сообщение как событие (bot-updates.ts).
+  enqueueMessageForBots(message);
+  return message;
 }
 
 // Удаление сообщений: ответы на них теряют цитату, закрепы снимаются,

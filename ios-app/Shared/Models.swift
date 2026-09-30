@@ -113,6 +113,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var mentions: Int
     /// Только у каналов: публичное имя, ваша роль, можно ли писать.
     var channel: ChannelBrief?
+    /// Собеседник — бот (сервер до 10.2026 поля не присылает).
+    var isBot: Bool
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -138,6 +140,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         mentions = try c.decodeIfPresent(Int.self, forKey: .mentions) ?? 0
         channel = try? c.decodeIfPresent(ChannelBrief.self, forKey: .channel)
+        isBot = try c.decodeIfPresent(Bool.self, forKey: .isBot) ?? false
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
@@ -152,6 +155,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var displayName: String { isAssistant ? KilinAssistant.displayName : fullName ?? name }
     /// Личный чат с настоящим человеком: можно позвонить, открыть профиль.
     var isPersonal: Bool { kind == .dm && !isAssistant }
+    /// Чат с ботом: описание и команды бота, кнопка «Запустить», звонить нельзя.
+    var isBotChat: Bool { kind == .dm && isBot }
 }
 
 /// ИИ-ассистент Kilin — бывший аккаунт «Поддержка». Логин `support`
@@ -160,7 +165,7 @@ enum KilinAssistant {
     static let username = "support"
     static let displayName = "Kilin"
     /// Kilin можно писать длиннее, чем людям (`Palette.maxMessageLength`).
-    static let maxPromptLength = 4000
+    static let maxPromptLength = 8000
 
     /// Чат с Kilin: `dm:<id пользователя>:support` (id в чате отсортированы).
     static func isChat(_ chatId: String) -> Bool {
@@ -256,6 +261,10 @@ struct Message: Codable, Identifiable, Hashable {
     /// Только в каналах: уникальные просмотры и подпись автора (если включены подписи).
     var views: Int?
     var signature: String?
+    /// Отправитель — бот (в группе рядом с именем стоит «бот»).
+    var senderIsBot: Bool?
+    /// Кнопки под сообщением бота: строки кнопок; нажатие — `APIClient.pressButton`.
+    var buttons: [[MessageButton]]?
 
     // Только на устройстве: неотправленные сообщения и локальный файл вложения.
     var delivery: DeliveryState = .sent
@@ -264,6 +273,7 @@ struct Message: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, text, timestamp, sender, senderAvatar, senderEmoji, senderColor, senderGradient
         case isOwn, read, reactions, reply, attachment, edited, forwardedFrom, transcript, albumId, views, signature
+        case senderIsBot, buttons
     }
 
     init(from decoder: Decoder) throws {
@@ -287,6 +297,10 @@ struct Message: Codable, Identifiable, Hashable {
         albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
         views = try? c.decodeIfPresent(Int.self, forKey: .views)
         signature = try? c.decodeIfPresent(String.self, forKey: .signature)
+        senderIsBot = try? c.decodeIfPresent(Bool.self, forKey: .senderIsBot)
+        buttons = (try? c.decodeIfPresent([[MessageButton]].self, forKey: .buttons)).flatMap { rows in
+            rows.isEmpty ? nil : rows
+        }
     }
 
     /// Черновик своего сообщения, пока сервер его не подтвердил.
@@ -331,6 +345,8 @@ struct ChatMember: Codable, Identifiable, Hashable {
     /// Только у админов канала: роль и права.
     var role: ChannelRole?
     var rights: ChannelRights?
+    /// Участник — бот.
+    var isBot: Bool?
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
     var displayName: String {
@@ -355,8 +371,63 @@ struct ChatInfo: Codable, Hashable {
     var members: [ChatMember]
     /// Только у каналов: имя, описание, настройки, ваша роль и права.
     var channel: ChannelInfo?
+    /// Только у личного чата с ботом: чем бот полезен и его команды.
+    var bot: BotInfo?
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
+}
+
+// MARK: Боты
+
+/// Команда бота — подсказка при вводе «/».
+struct BotCommand: Codable, Identifiable, Hashable {
+    var command: String
+    var description: String
+
+    var id: String { command }
+}
+
+/// Описание и команды бота (в информации о чате и в профиле бота).
+struct BotInfo: Codable, Hashable {
+    var description: String
+    var commands: [BotCommand]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        commands = (try? c.decodeIfPresent([BotCommand].self, forKey: .commands)) ?? []
+    }
+}
+
+/// Кнопка под сообщением бота: `data` уходит боту, `url` открывается ссылкой.
+struct MessageButton: Codable, Hashable {
+    var text: String
+    var data: String?
+    var url: String?
+
+    /// Ссылка, которую можно открыть (только http и https).
+    var link: URL? {
+        guard let url, let value = URL(string: url), ["http", "https"].contains(value.scheme?.lowercased()) else { return nil }
+        return value
+    }
+}
+
+/// Ответ бота на нажатие кнопки: подсказка человеку.
+struct ButtonAnswer: Decodable, Hashable {
+    var text: String?
+    var alert: Bool
+    var url: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        alert = try c.decodeIfPresent(Bool.self, forKey: .alert) ?? false
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+    }
+}
+
+struct ButtonPressResponse: Decodable {
+    var answer: ButtonAnswer?
 }
 
 // MARK: Каналы
@@ -637,6 +708,9 @@ struct PublicProfile: Codable, Hashable {
     var lastSeenHidden: Bool
     /// Вы добавили этого человека в контакты.
     var isContact: Bool
+    /// Это бот: описание и команды в `bot`.
+    var isBot: Bool
+    var bot: BotInfo?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -653,6 +727,8 @@ struct PublicProfile: Codable, Hashable {
         lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
         lastSeenHidden = try c.decodeIfPresent(Bool.self, forKey: .lastSeenHidden) ?? false
         isContact = try c.decodeIfPresent(Bool.self, forKey: .isContact) ?? false
+        isBot = try c.decodeIfPresent(Bool.self, forKey: .isBot) ?? false
+        bot = try? c.decodeIfPresent(BotInfo.self, forKey: .bot)
     }
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
@@ -687,6 +763,8 @@ struct UserSearchResult: Codable, Identifiable, Hashable {
     var color: String?
     var gradient: Int?
     var online: Bool
+    /// Бот (сервер присылает поле только у ботов).
+    var isBot: Bool?
 
     var id: String { username }
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }

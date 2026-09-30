@@ -124,7 +124,16 @@ function checkUrl(raw: string): URL {
 
 type Fetched = { url: string; status: number; contentType: string; body: Buffer };
 
-function requestOnce(url: URL, signal: AbortSignal, method: "GET" | "POST", form?: string): Promise<Fetched & { location?: string }> {
+// Своё тело запроса (вебхуки ботов): тип, тело и дополнительные заголовки.
+type CustomBody = { contentType: string; body: string; headers?: Record<string, string> };
+
+function requestOnce(
+  url: URL,
+  signal: AbortSignal,
+  method: "GET" | "POST",
+  form?: string,
+  custom?: CustomBody,
+): Promise<Fetched & { location?: string }> {
   return new Promise((resolve, reject) => {
     const client = url.protocol === "https:" ? https : http;
     const headers: Record<string, string> = {
@@ -136,6 +145,11 @@ function requestOnce(url: URL, signal: AbortSignal, method: "GET" | "POST", form
     if (form !== undefined) {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
       headers["Content-Length"] = String(Buffer.byteLength(form));
+    }
+    if (custom) {
+      Object.assign(headers, custom.headers ?? {});
+      headers["Content-Type"] = custom.contentType;
+      headers["Content-Length"] = String(Buffer.byteLength(custom.body));
     }
     const req = client.request(url, { method, headers, lookup: safeLookup, signal }, (res) => {
       const status = res.statusCode ?? 0;
@@ -174,6 +188,7 @@ function requestOnce(url: URL, signal: AbortSignal, method: "GET" | "POST", form
     });
     req.on("error", reject);
     if (form !== undefined) req.write(form);
+    if (custom) req.write(custom.body);
     req.end();
   });
 }
@@ -207,6 +222,38 @@ export async function fetchPublic(
     form = undefined;
   }
   throw new WebError("Слишком много перенаправлений");
+}
+
+// POST с телом на публичный адрес (вебхук бота). Редиректы не идём: ответ
+// 3xx считается ошибкой. Внутренние адреса закрыты так же, как для страниц.
+export async function postPublic(
+  raw: string,
+  body: string,
+  contentType: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 10_000,
+): Promise<{ status: number }> {
+  const url = checkUrl(raw);
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const result = await requestOnce(url, signal, "POST", undefined, { contentType, body, headers });
+    return { status: result.status };
+  } catch (error) {
+    if (signal.aborted) throw new WebError("Сервер бота не ответил вовремя");
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EBLOCKED") throw new WebError("Адрес во внутренней сети — вебхук туда не отправить");
+    if (code === "ENOTFOUND" || code === "EAI_AGAIN") throw new WebError("Сервер бота не найден");
+    throw new WebError("Не удалось соединиться с сервером бота");
+  }
+}
+
+// Проверка адреса вебхука без запроса: https, публичный адрес, разрешённый порт.
+export function checkPublicUrl(raw: string): { ok: true; url: URL } | { ok: false; reason: string } {
+  try {
+    return { ok: true, url: checkUrl(raw) };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : "Некорректный адрес" };
+  }
 }
 
 /* ---------- HTML → текст ---------- */

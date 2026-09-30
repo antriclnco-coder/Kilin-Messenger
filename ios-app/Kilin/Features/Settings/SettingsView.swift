@@ -199,6 +199,16 @@ struct SettingsView: View {
                     SettingsLabel(title: "Спросить Kilin", icon: "kilin")
                 }
             }
+            // Свои боты создаёт служебный BotFather — обычный чат.
+            Button {
+                Task { await app.startChat(with: "botfather") }
+            } label: {
+                LabeledContent {
+                    Text("BotFather")
+                } label: {
+                    SettingsLabel(title: "Создать бота", icon: "bot")
+                }
+            }
             NavigationLink {
                 AboutView()
             } label: {

@@ -152,6 +152,14 @@ struct ComposerView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            // В чате с ботом набирают «/» — команды бота с описанием.
+            if store.editing == nil, !isRecording, let commands = store.commandSuggestions(), !commands.isEmpty {
+                CommandSuggestions(commands: commands) { command in
+                    store.pickCommand(command)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
                     if isRecording {

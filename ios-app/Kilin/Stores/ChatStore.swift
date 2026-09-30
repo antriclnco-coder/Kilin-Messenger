@@ -45,7 +45,9 @@ final class ChatStore {
     /// Канал (`chn:<id>`): ни «печатает», ни упоминаний, посты считают просмотры.
     var isChannel: Bool { chatId.hasPrefix("chn:") }
     /// Сколько символов можно отправить: Kilin — длиннее, людям — как раньше.
-    var maxLength: Int { isAssistant ? KilinAssistant.maxPromptLength : Palette.maxMessageLength }
+    var maxLength: Int {
+        isAssistant ? KilinAssistant.maxPromptLength : isChannel ? Palette.maxChannelPostLength : Palette.maxMessageLength
+    }
 
     var replyTo: Message?
     var editing: Message?
@@ -690,5 +692,46 @@ final class ChatStore {
 
     func readers(of message: Message) async throws -> ReadersResponse {
         try await api.readers(chatId, message.id)
+    }
+
+    // MARK: Боты
+
+    /// Описание и команды бота — в чате с ботом; nil, пока не загружены.
+    private(set) var botInfo: BotInfo?
+    @ObservationIgnored private var botInfoLoaded = false
+
+    func loadBotInfoIfNeeded() async {
+        guard !botInfoLoaded else { return }
+        botInfoLoaded = true
+        do {
+            botInfo = try await api.chatInfo(chatId).bot
+        } catch {
+            botInfoLoaded = false
+        }
+    }
+
+    /// Нажатие кнопки под сообщением бота: ответ бота (подсказка) или nil.
+    func pressButton(_ button: MessageButton, on message: Message) async -> ButtonAnswer? {
+        guard let data = button.data else { return nil }
+        do {
+            return try await api.pressButton(chatId, message.id, data: data)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Подсказки команд при вводе «/» в чате с ботом: команды, начинающиеся
+    /// с набранного. nil — команда сейчас не набирается.
+    func commandSuggestions() -> [BotCommand]? {
+        guard let commands = botInfo?.commands, !commands.isEmpty, draft.hasPrefix("/"), !draft.contains(" ") else { return nil }
+        let query = draft.dropFirst().lowercased()
+        let matches = commands.filter { query.isEmpty || $0.command.hasPrefix(query) }
+        return matches.isEmpty ? nil : Array(matches.prefix(6))
+    }
+
+    /// «/команда » вместо набранного «/ком».
+    func pickCommand(_ command: BotCommand) {
+        draft = "/\(command.command) "
     }
 }

@@ -96,8 +96,8 @@ const TRANSCRIPT_WAIT_MS = 25_000;
 const TYPING_REFRESH_MS = 4000;
 const MAX_REPLY_CHARS = 32_000;
 const ERROR_TTL_MS = 10 * 60_000;
-// Длиннее этого пользователь пишет только Kilin (людям — MAX_MESSAGE_LENGTH).
-export const MAX_ASSISTANT_PROMPT_LENGTH = 4000;
+// Kilin можно написать длиннее, чем человеку (людям — MAX_MESSAGE_LENGTH): вставить статью или документ.
+export const MAX_ASSISTANT_PROMPT_LENGTH = 8000;
 
 function newId(): string {
   return randomBytes(8).toString("hex");

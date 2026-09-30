@@ -69,7 +69,7 @@ TURN_SECRET="smoke-turn-$RANDOM$RANDOM"
 printf '==> Временный сервер на порту %s … ' "$PORT"
 (
   cd "$WORK"
-  exec env NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 BOT_SECRET="$BOT_SECRET" \
+  exec env NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 BOT_SECRET="$BOT_SECRET" KILIN_DOCS_DIR="$ROOT/docs" \
     TURN_URLS="turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp" TURN_SECRET="$TURN_SECRET" \
     node "$ROOT/node_modules/next/dist/bin/next" start "$ROOT" -H 127.0.0.1 -p "$PORT"
 ) >"$WORK/server.log" 2>&1 &

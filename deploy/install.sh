@@ -114,6 +114,8 @@ if [ ! -f "$ENV_FILE" ]; then
 # Настройки сервера Kilin. После правки: systemctl restart kilin-api kilin-bot
 PORT=3000
 APP_URL=http://127.0.0.1:3000
+# Публичный адрес сервера: ссылки в ответах BotFather и в документации ботов (/docs/bots)
+KILIN_PUBLIC_URL=https://$DOMAIN
 
 # ИИ-ассистент Kilin: ключ API нейросети (без него Kilin отвечает, что не подключён)
 KILIN_AI_API_KEY=${KILIN_AI_API_KEY:-}

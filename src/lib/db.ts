@@ -46,6 +46,7 @@ export type User = {
   emoji: string | null; // смайлик-аватар
   color: string | null; // цвет фона аватарки из палитры
   gradient: number | null; // индекс готового градиента фона
+  isBot: boolean; // бот: без входа, пишет через Bot API (bots.ts)
 };
 
 export type Session = {
@@ -118,7 +119,12 @@ export type Message = {
   albumId: string | null;
   // Уникальные просмотры поста канала (в остальных чатах — 0).
   views: number;
+  // Кнопки под сообщением бота (строки кнопок); у остальных сообщений — null.
+  buttons: MessageButton[][] | null;
 };
+
+// Кнопка под сообщением бота: нажатие отправляет боту data, а url открывает ссылку.
+export type MessageButton = { text: string; data?: string; url?: string };
 
 // Отложенное сообщение: уйдёт в чат, когда наступит sendAt.
 export type ScheduledMessage = {

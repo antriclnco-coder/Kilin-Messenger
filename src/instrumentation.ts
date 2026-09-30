@@ -22,6 +22,13 @@ export async function register() {
   }, INTERVAL_MS);
   timer.unref?.();
 
+  // Вебхуки ботов: повторы и события, накопившиеся до перезапуска.
+  const { flushDueWebhooks } = await import("./lib/bot-webhook");
+  const webhookTimer = setInterval(() => {
+    void flushDueWebhooks().catch(() => undefined);
+  }, INTERVAL_MS);
+  webhookTimer.unref?.();
+
   const { inactiveAccounts } = await import("./lib/privacy");
   const { removeAccount } = await import("./lib/auth");
   const purge = () => {

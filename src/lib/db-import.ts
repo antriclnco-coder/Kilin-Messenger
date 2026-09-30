@@ -145,7 +145,8 @@ function decodeDataUrl(dataUrl: string): { mime: string; data: Buffer } | null {
 
 export function importJsonIfPresent(db: Database.Database, file: string): ImportReport | null {
   if (!existsSync(file)) return null;
-  const hasUsers = db.prepare("SELECT 1 FROM users LIMIT 1").get();
+  // Служебный BotFather заведён миграцией схемы — он не «данные», база всё ещё пуста.
+  const hasUsers = db.prepare("SELECT 1 FROM users WHERE id <> 'botfather' LIMIT 1").get();
   if (hasUsers) return null;
 
   const started = Date.now();
@@ -182,7 +183,8 @@ export function importLegacy(db: Database.Database, legacy: LegacyDb): ImportRep
         email: u.email,
         passwordHash: u.passwordHash ?? "",
         salt: u.salt ?? "",
-        username: u.username ?? null,
+        // Логин botfather теперь у служебного бота: прежнему владельцу — другой.
+        username: u.username?.toLowerCase() === "botfather" ? `botfather_${String(u.id).slice(0, 4)}` : (u.username ?? null),
         firstName: u.firstName ?? "",
         lastName: u.lastName ?? "",
         phone: u.phone ?? null,
