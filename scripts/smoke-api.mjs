@@ -234,6 +234,19 @@ async function main() {
   const bobDm = (bobChats.json?.chats ?? []).find((c) => c.id === dmId);
   check("получатель видит чат с непрочитанным", bobDm?.unread === 1, JSON.stringify(bobDm?.unread));
 
+  // Облегчённая лента (`compact=1`): фото-аватарки отправителей не шлются в каждом сообщении,
+  // приложение берёт их из списка участников; без параметра всё по-старому.
+  const avatarSet = await call("POST", "/api/profile", { token: alice.token, body: { avatar: PNG_1x1 } });
+  const fullFeed = await call("GET", `/api/chats/${segment(dmId)}/messages`, { token: bob.token });
+  const slimFeed = await call("GET", `/api/chats/${segment(dmId)}/messages?compact=1`, { token: bob.token });
+  const fullMessage = (fullFeed.json?.messages ?? []).find((m) => m.id === sent.json?.id);
+  const slimMessage = (slimFeed.json?.messages ?? []).find((m) => m.id === sent.json?.id);
+  check(
+    "compact=1: сообщения без фото-аватарок, без параметра — с ними",
+    avatarSet.status === 200 && fullMessage?.senderAvatar === PNG_1x1 && slimMessage && slimMessage.senderAvatar === null,
+    `профиль ${avatarSet.status}, полная ${String(fullMessage?.senderAvatar).slice(0, 20)}, compact ${String(slimMessage?.senderAvatar).slice(0, 20)}`,
+  );
+
   const note = await call("POST", `/api/chats/${segment(savedChat.id)}/messages`, {
     token: alice.token,
     body: { text: "Заметка для пересылки" },

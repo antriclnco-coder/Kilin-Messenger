@@ -23,7 +23,11 @@ export async function GET(request: Request, ctx: Ctx) {
   const markRead = params.get("read") === "1";
   // limit — только последние N сообщений (iOS-клиент не тянет всю историю).
   const limit = Number(params.get("limit"));
-  const result = await getChatMessages(id, user.id, markRead, Number.isInteger(limit) && limit > 0 ? limit : undefined);
+  // compact=1 — без фото-аватарок в сообщениях (их шлют в каждом из N сообщений).
+  const compact = params.get("compact") === "1";
+  const result = await getChatMessages(id, user.id, markRead, Number.isInteger(limit) && limit > 0 ? limit : undefined, {
+    compact,
+  });
   if (!result) {
     return Response.json({ error: "Чат не найден" }, { status: 404 });
   }

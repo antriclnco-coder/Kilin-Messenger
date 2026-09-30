@@ -111,7 +111,8 @@ struct IncomingArrival: ViewModifier {
             }
             .onAppear {
                 guard progress < 1 else { return }
-                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.4)) { progress = 1 }
+                // Та же длительность, что у `FeedLift` и `SendFlight.flight`: пузырь и лента приходят вместе.
+                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.45)) { progress = 1 }
             }
     }
 }

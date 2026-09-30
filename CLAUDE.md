@@ -30,7 +30,7 @@ iOS-клиента из `ios-app/` (свои правила — `ios-app/CLAUDE.
 |---|---|
 | `src/app/api/*/route.ts` | тонкие маршруты: разбор тела, вход (`getUserFromRequest`), вызов lib, JSON |
 | `src/lib/db.ts`, `db-schema.ts`, `rows.ts` | SQLite `.data/kilin.db` (better-sqlite3): всё, что меняет базу, — внутри `write()` (синхронно, без `await`); схема — миграции в `db-schema.ts` (только дописывать в конец); общие запросы — `rows.ts`; старая `db.json` переносится сама (`db-import.ts`) |
-| `src/lib/chat-store.ts` | чаты, сообщения, вложения (`validateAttachment`), пересылка, чат с Kilin (`ensureAssistantChat`) |
+| `src/lib/chat-store.ts` | чаты, сообщения, вложения (`validateAttachment`), пересылка, чат с Kilin (`ensureAssistantChat`). Лента `getChatMessages(..., {compact})`: `compact=1` — без `senderAvatar` (фото до 300 КБ повторялось в каждом сообщении); любой новый «тяжёлый» элемент ответа ленты — только за такой флаг |
 | `src/lib/assistant*.ts` | ИИ-ассистент Kilin (логин `support`, `SUPPORT_USER_ID`), поток ответа, лимиты, инструменты `web_search`/`open_url` |
 | `src/lib/plans.ts`, `ai-usage.ts` | тарифы Kilin Plus (`GET/POST /api/plan`; каталог отдаёт сервер, покупка пока закрыта — у всех `free`, ограничений по тарифу нет) и учёт затрат на нейросеть: `assistant.ts` пишет каждый ответ в `ai_usage` (токены из ответа API или оценка), `deploy/ai-usage.mjs` — сводка в рублях |
 | `src/lib/web-tools.ts` | «браузер» Kilin без ключей: поиск (DuckDuckGo → Bing → Mojeek → Википедия) и чтение страниц; внутренние адреса закрыты (свой DNS-lookup), `KILIN_AI_WEB=0` — выключить |

@@ -211,10 +211,15 @@ ChatSummary {
 
 ## Сообщения
 
-`GET /api/chats/:id/messages?limit=N[&read=1]` →
+`GET /api/chats/:id/messages?limit=N[&read=1][&compact=1]` →
 `{messages: [Message], typing, typingActivity, total, pinned, scheduled}`.
 `limit` — только последние N (всего — `total`); `read=1` — отметить
-прочитанным (только когда чат на экране и приложение активно).
+прочитанным (только когда чат на экране и приложение активно);
+`compact=1` — `senderAvatar: null` у всех сообщений: фото-аватарка отправителя —
+до 300 КБ, и в ответе на 200 сообщений она повторялась 200 раз (десятки МБ на
+каждое новое сообщение). iOS-клиент всегда шлёт `compact=1` и берёт аватарки
+участников группы из `GET /api/chats/:id` → `members[].avatar`. Без параметра —
+по-старому (старые сборки).
 
 ```
 Message {

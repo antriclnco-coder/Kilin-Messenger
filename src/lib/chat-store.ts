@@ -675,7 +675,9 @@ export async function getChatMessages(
   markRead: boolean,
   limit?: number,
   // preview — посмотреть публичный канал, не вступая в него (только чтение).
-  options: { preview?: boolean } = {},
+  // compact — без фото-аватарок отправителей (`senderAvatar: null`): каждая — до 300 КБ,
+  // а лента запрашивается при каждом новом сообщении. Приложение берёт их из списка участников.
+  options: { preview?: boolean; compact?: boolean } = {},
 ): Promise<{
   messages: ChatMessageView[];
   total: number;
@@ -737,7 +739,7 @@ export async function getChatMessages(
         text: m.text,
         timestamp: m.timestamp,
         sender: senderName(m.senderId),
-        senderAvatar: isChannelChat ? chat.avatar : (sender?.avatar ?? null),
+        senderAvatar: options.compact ? null : isChannelChat ? chat.avatar : (sender?.avatar ?? null),
         senderEmoji: isChannelChat ? chat.emoji : (sender?.emoji ?? null),
         senderColor: isChannelChat ? chat.color : (sender?.color ?? null),
         senderGradient: isChannelChat ? chat.gradient : (sender?.gradient ?? null),

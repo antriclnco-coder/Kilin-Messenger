@@ -26,8 +26,13 @@ final class ChatStore {
     private(set) var typing: [String] = []
     /// Кто что делает: печатает, записывает голосовое или кружок.
     private(set) var typingActivity: [TypingActivity] = []
-    /// Участники группы — для подсказок при упоминании «@».
-    private(set) var members: [ChatMember] = []
+    /// Участники группы — для подсказок при упоминании «@» и аватарок в ленте.
+    private(set) var members: [ChatMember] = [] {
+        didSet { adoptMemberAvatars() }
+    }
+    /// Фото-аватарки отправителей по логину: сообщения приходят без них (`compact=1`).
+    /// Одна и та же строка у всех сообщений одного автора — сравнение лент идёт по указателю.
+    @ObservationIgnored private var memberAvatars: [String: String] = [:]
     private(set) var loaded = false
     private(set) var total = 0
     /// Закреплённые (последнее закреплённое — первым) и свои отложенные.
@@ -156,7 +161,8 @@ final class ChatStore {
     func requestRefresh() {
         guard coalescedRefresh == nil else { return }
         coalescedRefresh = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
+            // Короткая пауза — только склеить пачку сигналов; новое сообщение не должно ждать.
+            try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled, let self else { return }
             self.coalescedRefresh = nil
             await self.refresh()
@@ -260,18 +266,24 @@ final class ChatStore {
             let newTotal = response.total ?? response.messages.count
             if newTotal != total { total = newTotal }
             // Новые сообщения и подтверждённые черновики — одним пересчётом ленты.
-            let known = Set(response.messages.map(\.id))
-            let messagesChanged = response.messages != messages
-            if loaded, messagesChanged { noteArrivals(in: response.messages) }
+            let fresh = fillAvatars(response.messages)
+            let known = Set(fresh.map(\.id))
+            let messagesChanged = fresh != messages
+            if loaded, messagesChanged { noteArrivals(in: fresh) }
             let pendingChanged = pending.contains { $0.delivery == .sent && known.contains($0.id) }
             if messagesChanged || pendingChanged {
                 batch {
-                    if messagesChanged { messages = response.messages }
+                    if messagesChanged { messages = fresh }
                     if pendingChanged { pending.removeAll { $0.delivery == .sent && known.contains($0.id) } }
                 }
             }
             if messagesChanged {
-                LocalCache.save(Array(response.messages.suffix(80)), as: "messages-\(chatId)")
+                // На диск — без фото-аватарок: они тяжёлые, а берутся из участников.
+                LocalCache.save(fresh.suffix(80).map { message -> Message in
+                    var light = message
+                    light.senderAvatar = nil
+                    return light
+                }, as: "messages-\(chatId)")
             }
             assistant?.messagesArrived(known)
             if response.typing != typing { typing = response.typing }
@@ -294,6 +306,29 @@ final class ChatStore {
             guard generation == refreshGeneration else { return }
             if !loaded { self.error = error.localizedDescription }
         }
+    }
+
+    /// Подставляет фото-аватарки отправителей из списка участников.
+    private func fillAvatars(_ list: [Message]) -> [Message] {
+        guard !memberAvatars.isEmpty else { return list }
+        return list.map { message in
+            guard message.senderAvatar == nil, let avatar = memberAvatars[message.sender] else { return message }
+            var filled = message
+            filled.senderAvatar = avatar
+            return filled
+        }
+    }
+
+    /// Список участников пришёл (или изменился): лента получает их аватарки.
+    private func adoptMemberAvatars() {
+        var map: [String: String] = [:]
+        for member in members {
+            if let username = member.username, let avatar = member.avatar { map[username] = avatar }
+        }
+        memberAvatars = map
+        guard !map.isEmpty else { return }
+        let filled = fillAvatars(messages)
+        if filled != messages { messages = filled }
     }
 
     /// Новее всего, что уже в ленте, и не от меня — появится с анимацией.
