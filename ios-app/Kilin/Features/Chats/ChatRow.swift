@@ -244,7 +244,7 @@ struct UnreadBadge: View {
             .background(muted ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(.tint), in: .capsule)
             .contentTransition(.numericText(value: Double(count)))
             .fixedSize()
-            .accessibilityLabel("\(count) непрочитанных")
+            .accessibilityLabel(L("%@ непрочитанных", "\(count)"))
     }
 }
 
@@ -307,7 +307,7 @@ struct ReadTicks: View {
             .frame(width: height * 18 / 12, height: height)
             .animation(.easeOut(duration: 0.26), value: read)
             .accessibilityElement()
-            .accessibilityLabel(read ? "Прочитано" : "Доставлено")
+            .accessibilityLabel(read ? L("Прочитано") : L("Доставлено"))
     }
 }
 

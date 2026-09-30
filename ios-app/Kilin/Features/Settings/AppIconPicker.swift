@@ -20,9 +20,9 @@ enum AppIconChoice: CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .black: "Чёрная"
-        case .white: "Белая"
-        case .system: "Как в системе"
+        case .black: L("Чёрная")
+        case .white: L("Белая")
+        case .system: L("Как в системе")
         }
     }
 
@@ -54,7 +54,7 @@ struct AppIconSection: View {
             }
             .onAppear { current = AppIconChoice(alternateName: UIApplication.shared.alternateIconName) }
             .alert(
-                "Не удалось сменить иконку",
+                L("Не удалось сменить иконку"),
                 isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
             ) {
                 Button("OK", role: .cancel) {}
@@ -111,7 +111,7 @@ private struct AppIconTile: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Иконка «\(choice.title)»")
+        .accessibilityLabel(L("Иконка «%@»", "\(choice.title)"))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .sensoryFeedback(.selection, trigger: selected) { _, new in new }
     }

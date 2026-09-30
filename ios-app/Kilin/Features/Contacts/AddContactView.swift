@@ -16,7 +16,7 @@ struct AddContactView: View {
         case phone, username
 
         var id: String { rawValue }
-        var title: String { self == .phone ? "По номеру" : "По логину" }
+        var title: String { self == .phone ? L("По номеру") : L("По логину") }
     }
 
     private var normalizedUsername: String {
@@ -32,8 +32,8 @@ struct AddContactView: View {
     }
 
     private var phoneHint: String {
-        if phone.isIncomplete { return "Осталось цифр: \(phone.missingDigits)" }
-        return "Найдётся, если человек указал этот номер в своём профиле."
+        if phone.isIncomplete { return L("Осталось цифр: %@", "\(phone.missingDigits)") }
+        return L("Найдётся, если человек указал этот номер в своём профиле.")
     }
 
     var body: some View {

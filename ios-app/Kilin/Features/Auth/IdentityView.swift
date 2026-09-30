@@ -152,7 +152,7 @@ struct IdentityView: View {
             Button {
                 Task { await save() }
             } label: {
-                PrimaryButtonLabel(title: "Продолжить", busy: busy)
+                PrimaryButtonLabel(title: L("Продолжить"), busy: busy)
             }
             .buttonStyle(.glassProminent)
             .tint(.primary)
@@ -176,8 +176,8 @@ struct IdentityView: View {
     }
 
     private var phoneHint: String {
-        if phone.isIncomplete { return "Осталось цифр: \(phone.missingDigits)" }
-        return "Номер увидят только те, кого вы добавите в контакты"
+        if phone.isIncomplete { return L("Осталось цифр: %@", "\(phone.missingDigits)") }
+        return L("Номер увидят только те, кого вы добавите в контакты")
     }
 
     private var usernameHintStyle: Color {
@@ -186,9 +186,9 @@ struct IdentityView: View {
 
     private var usernameHint: String {
         switch status {
-        case .idle: "По логину вас найдут. Латиница, цифры и _, от 3 до 20 символов."
-        case .checking: "Проверяем…"
-        case .available: "@\(normalized) свободен"
+        case .idle: L("По логину вас найдут. Латиница, цифры и _, от 3 до 20 символов.")
+        case .checking: L("Проверяем…")
+        case .available: L("@%@ свободен", "\(normalized)")
         case .taken(let reason): reason
         }
     }
@@ -220,7 +220,7 @@ struct IdentityView: View {
             let result = try await app.api.usernameAvailable(name)
             // Пока шёл запрос, логин могли изменить — ответ уже не про него.
             guard !Task.isCancelled else { return }
-            status = result.available ? .available : .taken(result.reason ?? "Логин занят")
+            status = result.available ? .available : .taken(result.reason ?? L("Логин занят"))
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }

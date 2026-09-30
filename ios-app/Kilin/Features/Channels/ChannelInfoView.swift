@@ -150,10 +150,10 @@ struct ChannelInfoView: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(canManage ? "Изменить аватар канала" : "Аватар канала")
+                .accessibilityLabel(canManage ? L("Изменить аватар канала") : L("Аватар канала"))
 
                 Text(info.title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
-                Text("Канал · \(Formatters.subscribers(info.membersCount))").foregroundStyle(.secondary)
+                Text(L("Канал · %@", "\(Formatters.subscribers(info.membersCount))")).foregroundStyle(.secondary)
                 if !channel.description.isEmpty {
                     Text(channel.description)
                         .font(.subheadline)
@@ -193,7 +193,7 @@ struct ChannelInfoView: View {
             }
             Button("Скопировать ссылку", systemImage: "doc.on.doc") {
                 UIPasteboard.general.url = url
-                app.notice = "Ссылка скопирована"
+                app.notice = L("Ссылка скопирована")
             }
         } header: {
             Text("Ссылка на канал")
@@ -215,7 +215,7 @@ struct ChannelInfoView: View {
                 }
                 Button("Скопировать ссылку", systemImage: "doc.on.doc") {
                     UIPasteboard.general.url = url
-                    app.notice = "Ссылка скопирована"
+                    app.notice = L("Ссылка скопирована")
                 }
                 Button("Заменить ссылку", systemImage: "arrow.triangle.2.circlepath", role: .destructive) {
                     confirmResetInvite = true
@@ -247,7 +247,7 @@ struct ChannelInfoView: View {
                 HStack(spacing: 12) {
                     AvatarView(name: member.displayName, style: member.style, size: 40)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(isMe ? "\(member.displayName) (вы)" : member.displayName)
+                        Text(isMe ? L("%@ (вы)", "\(member.displayName)") : member.displayName)
                         Text((member.role ?? .admin).title).font(.caption).foregroundStyle(.tint)
                     }
                     Spacer()
@@ -321,7 +321,7 @@ struct ChannelInfoView: View {
         defer { loadingInvite = false }
         do {
             inviteCode = try await app.api.inviteLink(chatId, reset: reset)
-            if reset { app.notice = "Ссылка заменена" }
+            if reset { app.notice = L("Ссылка заменена") }
         } catch {
             app.notice = error.localizedDescription
         }
@@ -335,7 +335,7 @@ struct ChannelInfoView: View {
             await app.chatList.refresh()
             if let skipped = result.skipped, !skipped.isEmpty {
                 let list = skipped.map { "@\($0)" }.joined(separator: ", ")
-                app.notice = "\(list) не разрешает добавлять себя — отправьте ссылку на канал"
+                app.notice = L("%@ не разрешает добавлять себя — отправьте ссылку на канал", "\(list)")
             }
         } catch {
             app.notice = error.localizedDescription
@@ -406,8 +406,8 @@ struct ChannelSettingsView: View {
                     Toggle("Публичный канал", isOn: $isPublic.animation())
                 } footer: {
                     Text(isPublic
-                        ? "Канал находят через поиск и открывают по ссылке."
-                        : "Если сделать канал частным, поиск и ссылка по имени перестанут работать — останется ссылка-приглашение.")
+                        ? L("Канал находят через поиск и открывают по ссылке.")
+                        : L("Если сделать канал частным, поиск и ссылка по имени перестанут работать — останется ссылка-приглашение."))
                 }
 
                 if isPublic {
@@ -597,7 +597,7 @@ struct ChannelPeopleView: View {
     private enum Filter: String, CaseIterable, Identifiable {
         case subscribers, banned
         var id: String { rawValue }
-        var title: String { self == .subscribers ? "Подписчики" : "Удалённые" }
+        var title: String { self == .subscribers ? L("Подписчики") : L("Удалённые") }
     }
 
     private static let pageSize = 50
@@ -626,7 +626,7 @@ struct ChannelPeopleView: View {
                 if people.isEmpty && loading {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if people.isEmpty {
-                    Text(error ?? (filter == .banned ? "Никого не удаляли" : "Подписчиков пока нет"))
+                    Text(error ?? (filter == .banned ? L("Никого не удаляли") : L("Подписчиков пока нет")))
                         .foregroundStyle(.secondary)
                 }
                 ForEach(people) { person in
@@ -644,12 +644,12 @@ struct ChannelPeopleView: View {
         .task(id: filter) { await load(reset: true) }
         .refreshable { await load(reset: true) }
         .confirmationDialog(
-            "Передать канал?",
+            L("Передать канал?"),
             isPresented: Binding(get: { confirmTransfer != nil }, set: { if !$0 { confirmTransfer = nil } }),
             titleVisibility: .visible,
             presenting: confirmTransfer
         ) { person in
-            Button("Передать \(person.displayName)", role: .destructive) {
+            Button(L("Передать %@", "\(person.displayName)"), role: .destructive) {
                 Task { await run("transferOwner", ["memberId": person.id]) }
             }
         } message: { _ in

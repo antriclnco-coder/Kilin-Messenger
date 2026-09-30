@@ -29,8 +29,8 @@ struct UsernameStatusIcon: View {
     private var label: String {
         switch status {
         case .idle: ""
-        case .checking: "Проверяем логин"
-        case .available: "Логин свободен"
+        case .checking: L("Проверяем логин")
+        case .available: L("Логин свободен")
         case .taken(let reason): reason
         }
     }

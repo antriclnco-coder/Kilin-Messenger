@@ -51,11 +51,11 @@ extension WidgetSnapshot {
         totalUnread: 3,
         chats: [
             Chat(id: "1", name: "Анна", emoji: "🦊", color: nil, gradient: 1, unread: 2, muted: false, pinned: true,
-                 lastText: "Скинешь договор до пятницы?", lastAt: nil),
-            Chat(id: "2", name: "Команда", emoji: nil, color: "#7c3aed", gradient: nil, unread: 1, muted: false, pinned: false,
-                 lastText: "Созвон в 15:00", lastAt: nil),
+                 lastText: L("Скинешь договор до пятницы?"), lastAt: nil),
+            Chat(id: "2", name: L("Команда"), emoji: nil, color: "#7c3aed", gradient: nil, unread: 1, muted: false, pinned: false,
+                 lastText: L("Созвон в 15:00"), lastAt: nil),
             Chat(id: "3", name: "Избранное", emoji: "🔖", color: nil, gradient: 2, unread: 0, muted: false, pinned: false,
-                 lastText: "Список покупок", lastAt: nil),
+                 lastText: L("Список покупок"), lastAt: nil),
         ],
         updatedAt: 0
     )

@@ -116,7 +116,7 @@ final class AssistantStream {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             if status == 401 { api.onUnauthorized?() }
-            throw APIError(kind: .server, message: "Поток Kilin: \(status)", status: status)
+            throw APIError(kind: .server, message: L("Поток Kilin: %@", "\(status)"), status: status)
         }
 
         // Пустые строки AsyncLineSequence пропускает — событие применяем
@@ -180,7 +180,7 @@ final class AssistantStream {
             generationId = nil
             activity = nil
             if savedMessageId == nil { text = "" }
-            phase = .failed(payload.message ?? "Kilin не смог ответить")
+            phase = .failed(payload.message.map(Localization.server) ?? L("Kilin не смог ответить"))
         case "idle":
             dropBuffer()
             generationId = nil

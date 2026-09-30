@@ -13,7 +13,7 @@ struct APIError: LocalizedError, Equatable {
 
     var errorDescription: String? { message }
 
-    static let network = APIError(kind: .network, message: "Нет соединения с сервером")
+    static let network = APIError(kind: .network, message: L("Нет соединения с сервером"))
 
     /// Сетевая ошибка с понятной причиной: раньше любой сбой превращался
     /// в одно «Нет соединения», и нельзя было понять, что не так.
@@ -22,24 +22,24 @@ struct APIError: LocalizedError, Equatable {
         let reason: String
         switch urlError.code {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
-            reason = "на телефоне нет интернета"
+            reason = L("на телефоне нет интернета")
         case .cannotFindHost, .dnsLookupFailed:
-            reason = "адрес не найден — проверьте, как он написан"
+            reason = L("адрес не найден — проверьте, как он написан")
         case .cannotConnectToHost, .networkConnectionLost:
-            reason = "сервер не отвечает — возможно, адрес недоступен из вашей сети, попробуйте другую сеть или VPN"
+            reason = L("сервер не отвечает — возможно, адрес недоступен из вашей сети, попробуйте другую сеть или VPN")
         case .timedOut:
-            reason = "сервер не ответил вовремя — возможно, адрес недоступен из вашей сети, попробуйте другую сеть или VPN"
+            reason = L("сервер не ответил вовремя — возможно, адрес недоступен из вашей сети, попробуйте другую сеть или VPN")
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected:
-            reason = "не удалось установить защищённое соединение (HTTPS)"
+            reason = L("не удалось установить защищённое соединение (HTTPS)")
         case .appTransportSecurityRequiresSecureConnection:
-            reason = "адрес должен начинаться с https://"
+            reason = L("адрес должен начинаться с https://")
         case .badURL, .unsupportedURL:
-            reason = "неверный адрес сервера"
+            reason = L("неверный адрес сервера")
         default:
-            reason = "ошибка \(urlError.code.rawValue)"
+            reason = L("ошибка %@", "\(urlError.code.rawValue)")
         }
-        return APIError(kind: .network, message: "Нет соединения с сервером: \(reason)")
+        return APIError(kind: .network, message: L("Нет соединения с сервером: %@", "\(reason)"))
     }
 }
 
@@ -98,6 +98,8 @@ final class APIClient: @unchecked Sendable {
         request.setValue(DeviceInfo.app, forHTTPHeaderField: "X-Kilin-App")
         // Часовой пояс — чтобы Kilin знал, который у человека час (id пояса — ASCII).
         request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Kilin-TimeZone")
+        // Язык интерфейса: на нём сервер пишет системные сообщения, ошибки, BotFather и Kilin.
+        request.setValue(Localization.serverLanguage, forHTTPHeaderField: "Accept-Language")
         return request
     }
 
@@ -147,41 +149,41 @@ final class APIClient: @unchecked Sendable {
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
+            let message = (try? JSONDecoder().decode(ServerError.self, from: data)).map { Localization.server($0.error) }
             switch status {
             case 401:
                 // Запрос с явным токеном (проверка второго аккаунта, выход)
                 // не должен разлогинивать текущий аккаунт.
                 if headers["Authorization"] == nil { onUnauthorized?() }
-                throw APIError(kind: .unauthorized, message: message ?? "Требуется вход", status: status)
+                throw APIError(kind: .unauthorized, message: message ?? L("Требуется вход"), status: status)
             case 404:
-                throw APIError(kind: .notFound, message: message ?? "Не найдено", status: status)
+                throw APIError(kind: .notFound, message: message ?? L("Не найдено"), status: status)
             case 429:
                 let retry = (response as? HTTPURLResponse)?
                     .value(forHTTPHeaderField: "Retry-After")
                     .flatMap(TimeInterval.init)
-                throw APIError(kind: .rateLimited, message: message ?? "Слишком много попыток", status: status, retryAfter: retry)
+                throw APIError(kind: .rateLimited, message: message ?? L("Слишком много попыток"), status: status, retryAfter: retry)
             default:
-                throw APIError(kind: .server, message: message ?? "Ошибка сервера (\(status))", status: status)
+                throw APIError(kind: .server, message: message ?? L("Ошибка сервера (%@)", "\(status)"), status: status)
             }
         }
 
         do {
             return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
         } catch {
-            throw APIError(kind: .decoding, message: "Сервер ответил в неожиданном формате", status: status)
+            throw APIError(kind: .decoding, message: L("Сервер ответил в неожиданном формате"), status: status)
         }
     }
 
     /// Файл вложения с авторизацией.
     func download(_ relative: String) async throws -> (Data, String?) {
-        guard let url = absoluteURL(relative) else { throw APIError(kind: .notFound, message: "Файл не найден") }
+        guard let url = absoluteURL(relative) else { throw APIError(kind: .notFound, message: L("Файл не найден")) }
         do {
             let (data, response) = try await session.data(for: authorizedRequest(url))
             let http = response as? HTTPURLResponse
             guard let http, (200..<300).contains(http.statusCode) else {
                 if http?.statusCode == 401 { onUnauthorized?() }
-                throw APIError(kind: .notFound, message: "Файл не найден", status: http?.statusCode ?? 0)
+                throw APIError(kind: .notFound, message: L("Файл не найден"), status: http?.statusCode ?? 0)
             }
             return (data, http.value(forHTTPHeaderField: "Content-Type"))
         } catch let error as APIError {

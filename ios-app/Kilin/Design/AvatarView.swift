@@ -120,7 +120,7 @@ struct ChatAvatar: View {
     var body: some View {
         if chat.isSaved {
             AvatarView(
-                name: "Избранное",
+                name: L("Избранное"),
                 style: AvatarStyle(emoji: Palette.savedEmoji, gradient: Palette.savedGradient),
                 size: size
             )

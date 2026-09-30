@@ -80,7 +80,7 @@ struct RoundVideoView: View {
             .animation(.easeOut(duration: 0.2), value: poster == nil)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isCurrent && player.isPlaying ? "Пауза" : "Видеосообщение, воспроизвести")
+        .accessibilityLabel(isCurrent && player.isPlaying ? L("Пауза") : L("Видеосообщение, воспроизвести"))
         .task(id: message.id) { await prepare() }
     }
 

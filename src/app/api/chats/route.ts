@@ -1,6 +1,7 @@
 import { touchLastSeen, getUserFromRequest } from "@/lib/auth";
 import { createDm, createGroup, listChats, skippedReason } from "@/lib/chat-store";
 import { createChannel } from "@/lib/channels";
+import { langOf } from "@/lib/i18n";
 import { hitRateLimit, tooManyAttempts } from "@/lib/rate-limit";
 
 export async function GET(request: Request) {
@@ -16,7 +17,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const includeSystem = params.get("system") === "1";
   const includeChannels = params.get("channels") === "1";
-  const { chats, folders } = await listChats(user.id, { includeSystem, includeChannels });
+  const { chats, folders } = await listChats(user.id, { includeSystem, includeChannels, lang: langOf(request) });
   return Response.json({ chats, folders });
 }
 

@@ -35,13 +35,13 @@ struct AccountsSection: View {
             Text("Аккаунты")
         } footer: {
             if app.accounts.count >= SavedAccount.limit {
-                Text("На устройстве можно держать не больше \(SavedAccount.limit) аккаунтов. Уведомления приходят только активному.")
+                Text(L("На устройстве можно держать не больше %@ аккаунтов. Уведомления приходят только активному.", "\(SavedAccount.limit)"))
             } else {
                 Text("Войдите во второй аккаунт и переключайтесь между ними без повторного входа.")
             }
         }
         .confirmationDialog(
-            "Неотправленные сообщения будут удалены",
+            L("Неотправленные сообщения будут удалены"),
             isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
             titleVisibility: .visible,
             presenting: pendingSwitch
@@ -51,7 +51,7 @@ struct AccountsSection: View {
             }
         }
         .confirmationDialog(
-            "Неотправленные сообщения будут удалены",
+            L("Неотправленные сообщения будут удалены"),
             isPresented: $confirmAdd,
             titleVisibility: .visible
         ) {
@@ -98,6 +98,6 @@ struct AccountsSection: View {
         .buttonStyle(.plain)
         .disabled(app.switchingAccount)
         .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityHint(active ? "Активный аккаунт" : "Переключиться на этот аккаунт")
+        .accessibilityHint(active ? L("Активный аккаунт") : L("Переключиться на этот аккаунт"))
     }
 }

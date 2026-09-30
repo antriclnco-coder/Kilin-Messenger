@@ -1,0 +1,331 @@
+{
+  "sourceLanguage": "ru",
+  "strings": {
+    "NSMicrophoneUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Микрофон нужен для звонков и голосовых сообщений."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The microphone is needed for calls and voice messages."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мікрофон потрібен для дзвінків і голосових повідомлень."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Mikrofon wird für Anrufe und Sprachnachrichten benötigt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El micrófono se necesita para llamadas y mensajes de voz."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le micro est nécessaire pour les appels et les messages vocaux."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O microfone é necessário para chamadas e áudios."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il microfono serve per le chiamate e i messaggi vocali."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mikrofon, aramalar ve sesli mesajlar için gereklidir."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mikrofon jest potrzebny do rozmów i wiadomości głosowych."
+          }
+        }
+      }
+    },
+    "NSCameraUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Камера нужна, чтобы снять фото или видео и отправить его в чат."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera is needed to take a photo or video and send it to a chat."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Камера потрібна, щоб зняти фото чи відео та надіслати його в чат."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Kamera wird benötigt, um ein Foto oder Video aufzunehmen und in einem Chat zu senden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La cámara se necesita para hacer una foto o un vídeo y enviarlo a un chat."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’appareil photo est nécessaire pour prendre une photo ou une vidéo et l’envoyer dans une discussion."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A câmera é necessária para tirar uma foto ou gravar um vídeo e enviá-lo em uma conversa."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La fotocamera serve per scattare una foto o registrare un video e inviarlo in una chat."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kamera, fotoğraf veya video çekip sohbete göndermek için gereklidir."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aparat jest potrzebny, aby zrobić zdjęcie lub nagrać wideo i wysłać je na czat."
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Распознавание речи превращает голосовые сообщения в текст. Если iPhone умеет распознавать язык сам, запись никуда не отправляется."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speech recognition turns voice messages into text. If your iPhone can recognize the language on its own, the recording isn’t sent anywhere."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Розпізнавання мовлення перетворює голосові повідомлення на текст. Якщо iPhone вміє розпізнавати мову сам, запис нікуди не надсилається."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spracherkennung wandelt Sprachnachrichten in Text um. Kann das iPhone die Sprache selbst erkennen, wird die Aufnahme nirgendwohin gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El reconocimiento de voz convierte los mensajes de voz en texto. Si el iPhone puede reconocer el idioma por sí mismo, la grabación no se envía a ningún sitio."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La reconnaissance vocale transforme les messages vocaux en texte. Si l’iPhone sait reconnaître la langue lui-même, l’enregistrement n’est envoyé nulle part."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O reconhecimento de fala transforma áudios em texto. Se o iPhone conseguir reconhecer o idioma sozinho, a gravação não é enviada a lugar nenhum."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il riconoscimento vocale trasforma i messaggi vocali in testo. Se l’iPhone riconosce la lingua da solo, la registrazione non viene inviata da nessuna parte."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konuşma tanıma, sesli mesajları metne dönüştürür. iPhone dili kendisi tanıyabiliyorsa kayıt hiçbir yere gönderilmez."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rozpoznawanie mowy zamienia wiadomości głosowe na tekst. Jeśli iPhone potrafi rozpoznać język samodzielnie, nagranie nie jest nigdzie wysyłane."
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешите сохранять фото и видео из чатов в вашу медиатеку."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow saving photos and videos from chats to your photo library."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дозвольте зберігати фото та відео з чатів у вашу медіатеку."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erlaube das Sichern von Fotos und Videos aus Chats in deiner Fotomediathek."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite guardar las fotos y los vídeos de los chats en tu fototeca."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autorise l’enregistrement des photos et vidéos des discussions dans ta photothèque."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permita salvar fotos e vídeos das conversas na sua biblioteca de fotos."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consenti di salvare foto e video delle chat nella tua libreria foto."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sohbetlerdeki fotoğraf ve videoların fotoğraf arşivine kaydedilmesine izin ver."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zezwól na zapisywanie zdjęć i filmów z czatów w twojej bibliotece zdjęć."
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доступ к медиатеке нужен, чтобы показать ваши фото и видео при отправке в чат."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access to your photo library is needed to show your photos and videos when you send them to a chat."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доступ до медіатеки потрібен, щоб показати ваші фото та відео під час надсилання в чат."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Zugriff auf deine Fotomediathek wird benötigt, um deine Fotos und Videos beim Senden in einen Chat anzuzeigen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El acceso a tu fototeca se necesita para mostrar tus fotos y vídeos al enviarlos a un chat."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accès à ta photothèque est nécessaire pour afficher tes photos et vidéos lors de l’envoi dans une discussion."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O acesso à sua biblioteca de fotos é necessário para mostrar suas fotos e vídeos ao enviá-los em uma conversa."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accesso alla libreria foto serve per mostrare le tue foto e i tuoi video quando li invii in una chat."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotoğraf arşivine erişim, bir sohbete gönderirken fotoğraf ve videolarını göstermek için gereklidir."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dostęp do biblioteki zdjęć jest potrzebny, aby pokazać twoje zdjęcia i filmy przy wysyłaniu na czat."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

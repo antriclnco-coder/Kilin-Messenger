@@ -29,7 +29,7 @@ struct PhoneInput<Field: Hashable>: View {
                 }
                 .foregroundStyle(.primary)
             }
-            .accessibilityLabel("Страна: \(country.name), код +\(country.code)")
+            .accessibilityLabel(L("Страна: %@, код +%@", "\(country.name)", "\(country.code)"))
 
             TextField(country.example, text: $text)
                 .keyboardType(.phonePad)

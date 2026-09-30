@@ -119,5 +119,5 @@ struct SavedAccount: Codable, Hashable, Identifiable {
     var style: AvatarStyle
 
     var id: String { token }
-    var displayName: String { fullName ?? (username.isEmpty ? "Новый аккаунт" : username) }
+    var displayName: String { fullName ?? (username.isEmpty ? L("Новый аккаунт") : username) }
 }

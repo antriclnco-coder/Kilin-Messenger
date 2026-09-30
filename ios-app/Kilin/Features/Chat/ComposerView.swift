@@ -72,7 +72,7 @@ struct ComposerView: View {
                 GlassBanner {
                     contextLine(
                         icon: "arrowshape.turn.up.left",
-                        title: "Ответ \(reply.sender == KilinAssistant.username ? KilinAssistant.displayName : reply.sender)",
+                        title: L("Ответ %@", "\(reply.sender == KilinAssistant.username ? KilinAssistant.displayName : reply.sender)"),
                         text: reply.previewText
                     ) { store.replyTo = nil }
                 }
@@ -80,7 +80,7 @@ struct ComposerView: View {
             }
             if let editing = store.editing {
                 GlassBanner {
-                    contextLine(icon: "pencil", title: "Редактирование", text: editing.previewText) {
+                    contextLine(icon: "pencil", title: L("Редактирование"), text: editing.previewText) {
                         store.cancelEditing()
                     }
                 }
@@ -109,7 +109,7 @@ struct ComposerView: View {
             }
             if let notice = store.notice {
                 GlassBanner {
-                    contextLine(icon: "clock.badge.checkmark", title: "Отложено", text: notice) {
+                    contextLine(icon: "clock.badge.checkmark", title: L("Отложено"), text: notice) {
                         store.notice = nil
                     }
                 }
@@ -121,7 +121,7 @@ struct ComposerView: View {
             }
             if let recordHint {
                 GlassBanner {
-                    contextLine(icon: usesVideo ? "video" : "mic", title: usesVideo ? "Видеосообщение" : "Голосовое", text: recordHint) {
+                    contextLine(icon: usesVideo ? "video" : "mic", title: usesVideo ? L("Видеосообщение") : L("Голосовое"), text: recordHint) {
                         self.recordHint = nil
                     }
                 }
@@ -133,7 +133,7 @@ struct ComposerView: View {
             }
             if let mediaError {
                 GlassBanner {
-                    contextLine(icon: "exclamationmark.triangle", title: "Не удалось отправить", text: mediaError) {
+                    contextLine(icon: "exclamationmark.triangle", title: L("Не удалось отправить"), text: mediaError) {
                         self.mediaError = nil
                     }
                 }
@@ -307,7 +307,7 @@ struct ComposerView: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Упомянуть \(member.displayName)")
+                        .accessibilityLabel(L("Упомянуть %@", "\(member.displayName)"))
                     }
                 }
             }
@@ -366,7 +366,7 @@ struct ComposerView: View {
     }
 
     private var placeholder: String {
-        store.editing != nil ? "Новый текст" : (store.isAssistant ? "Спросите Kilin" : "Сообщение")
+        store.editing != nil ? L("Новый текст") : (store.isAssistant ? L("Спросите Kilin") : L("Сообщение"))
     }
 
     // MARK: Кнопка справа
@@ -396,7 +396,7 @@ struct ComposerView: View {
             // Во время вылета поле уже пустое, но кнопка не тускнеет.
             .disabled(!hasText && !launching)
             .opacity(hasText || launching ? 1 : 0.5)
-            .accessibilityLabel(store.editing == nil ? "Отправить" : "Сохранить")
+            .accessibilityLabel(store.editing == nil ? L("Отправить") : L("Сохранить"))
             .keyboardShortcut(.return, modifiers: .command)
         } else if !isRecording, store.assistant?.isBusy == true {
             // Kilin отвечает — вместо микрофона «Остановить», как в чат-ботах.
@@ -465,7 +465,7 @@ struct ComposerView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
         .glassEffectID("field", in: glass)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Идёт запись, \(Formatters.duration(recordingDuration))")
+        .accessibilityLabel(L("Идёт запись, %@", "\(Formatters.duration(recordingDuration))"))
     }
 
     private var recordingDuration: TimeInterval {
@@ -507,7 +507,7 @@ struct ComposerView: View {
             }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(isRecording ? "Отправить" : (usesVideo ? "Записать видеосообщение" : "Записать голосовое"))
+            .accessibilityLabel(isRecording ? L("Отправить") : (usesVideo ? L("Записать видеосообщение") : L("Записать голосовое")))
             .accessibilityAction {
                 if isRecording {
                     finishRecording()
@@ -515,7 +515,7 @@ struct ComposerView: View {
                     Task { await startRecording() }
                 }
             }
-            .accessibilityAction(named: usesVideo ? "Переключить на голосовое" : "Переключить на видеосообщение") {
+            .accessibilityAction(named: usesVideo ? L("Переключить на голосовое") : L("Переключить на видеосообщение")) {
                 toggleRecordMode()
             }
     }
@@ -560,8 +560,8 @@ struct ComposerView: View {
 
     private var scheduledSummary: String {
         guard let first = store.scheduled.first else { return "" }
-        if store.scheduled.count == 1 { return "Отложенное — \(Formatters.scheduleStamp(first.date))" }
-        return "Отложенных: \(store.scheduled.count), ближайшее \(Formatters.scheduleStamp(first.date))"
+        if store.scheduled.count == 1 { return L("Отложенное — %@", "\(Formatters.scheduleStamp(first.date))") }
+        return L("Отложенных: %@, ближайшее %@", "\(store.scheduled.count)", "\(Formatters.scheduleStamp(first.date))")
     }
 
     // MARK: Отправка
@@ -643,11 +643,11 @@ struct ComposerView: View {
         guard !recordHintShown else { return }
         recordHintShown = true
         if store.isAssistant {
-            recordHint = "Удерживайте, чтобы записать голосовое"
+            recordHint = L("Удерживайте, чтобы записать голосовое")
         } else {
             recordHint = videoMode
-                ? "Удерживайте, чтобы записать кружок. Нажмите — голосовое"
-                : "Удерживайте, чтобы записать голосовое. Нажмите — кружок"
+                ? L("Удерживайте, чтобы записать кружок. Нажмите — голосовое")
+                : L("Удерживайте, чтобы записать голосовое. Нажмите — кружок")
         }
     }
 
@@ -662,12 +662,12 @@ struct ComposerView: View {
             let denied = AVCaptureDevice.authorizationStatus(for: .video) != .authorized
                 || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
             mediaError = denied
-                ? "Нет доступа к камере или микрофону — разрешите их в Настройках"
-                : "Не удалось включить камеру — попробуйте ещё раз"
+                ? L("Нет доступа к камере или микрофону — разрешите их в Настройках")
+                : L("Не удалось включить камеру — попробуйте ещё раз")
             return false
         }
         if await recorder.start() { return true }
-        mediaError = "Нет доступа к микрофону — разрешите его в Настройках"
+        mediaError = L("Нет доступа к микрофону — разрешите его в Настройках")
         return false
     }
 
@@ -692,10 +692,10 @@ struct ComposerView: View {
                 case .file(let recorded):
                     url = recorded
                 case .tooShort:
-                    mediaError = "Кружок слишком короткий — удерживайте кнопку дольше"
+                    mediaError = L("Кружок слишком короткий — удерживайте кнопку дольше")
                     return
                 case .failed:
-                    mediaError = "Кружок не записался — попробуйте ещё раз"
+                    mediaError = L("Кружок не записался — попробуйте ещё раз")
                     return
                 }
                 processing = true
@@ -781,12 +781,12 @@ struct ComposerView: View {
     private static func encodePicked(_ item: PhotosPickerItem) async throws -> OutgoingAttachment {
         if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
             guard let movie = try await item.loadTransferable(type: PickedMovie.self) else {
-                throw MediaEncoder.EncodeError.cannotOpen("Не удалось открыть видео")
+                throw MediaEncoder.EncodeError.cannotOpen(L("Не удалось открыть видео"))
             }
             return try await MediaEncoder.video(at: movie.url)
         }
         guard let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
-            throw MediaEncoder.EncodeError.cannotOpen("Не удалось открыть фото")
+            throw MediaEncoder.EncodeError.cannotOpen(L("Не удалось открыть фото"))
         }
         return try await MediaEncoder.image(image)
     }
@@ -800,7 +800,7 @@ struct ComposerView: View {
         }
         let data = try Data(contentsOf: url)
         guard let image = UIImage(data: data) else {
-            throw MediaEncoder.EncodeError.cannotOpen("Не удалось открыть фото")
+            throw MediaEncoder.EncodeError.cannotOpen(L("Не удалось открыть фото"))
         }
         return try await MediaEncoder.image(image)
     }

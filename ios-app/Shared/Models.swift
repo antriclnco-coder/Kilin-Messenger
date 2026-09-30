@@ -19,9 +19,9 @@ enum AttachmentKind: String, Codable, Hashable {
 
     var label: String {
         switch self {
-        case .image: "Фото"
-        case .video: "Видео"
-        case .audio: "Голосовое сообщение"
+        case .image: L("Фото")
+        case .video: L("Видео")
+        case .audio: L("Голосовое сообщение")
         }
     }
 
@@ -120,7 +120,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         kind = try c.decodeIfPresent(ChatKind.self, forKey: .kind) ?? .dm
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Чат"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? L("Чат")
         fullName = try c.decodeIfPresent(String.self, forKey: .fullName)
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
         lastSeenAt = try c.decodeIfPresent(Double.self, forKey: .lastSeenAt)
@@ -152,7 +152,12 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var isSaved: Bool { kind == .saved }
     /// «Системные уведомления»: входы в аккаунт, завершённые сеансы. Писать туда нельзя.
     var isSystem: Bool { kind == .system }
-    var displayName: String { isAssistant ? KilinAssistant.displayName : fullName ?? name }
+    var displayName: String {
+        if isAssistant { return KilinAssistant.displayName }
+        if isSaved { return L("Избранное") }
+        if isSystem { return L("Системные уведомления") }
+        return fullName ?? name
+    }
     /// Личный чат с настоящим человеком: можно позвонить, открыть профиль.
     var isPersonal: Bool { kind == .dm && !isAssistant }
     /// Чат с ботом: описание и команды бота, кнопка «Запустить», звонить нельзя.
@@ -223,7 +228,7 @@ struct AttachmentInfo: Codable, Hashable {
     var isRound: Bool { kind == .video && round == true }
 
     /// Подпись там, где нужен текст: превью, цитата ответа, VoiceOver.
-    var label: String { isRound ? "Видеосообщение" : kind.label }
+    var label: String { isRound ? L("Видеосообщение") : kind.label }
 
     var aspectRatio: CGFloat? {
         guard let width, let height, width > 0, height > 0 else { return nil }
@@ -281,7 +286,7 @@ struct Message: Codable, Identifiable, Hashable {
         id = try c.decode(String.self, forKey: .id)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         timestamp = try c.decodeIfPresent(Double.self, forKey: .timestamp) ?? 0
-        sender = try c.decodeIfPresent(String.self, forKey: .sender) ?? "Пользователь"
+        sender = try c.decodeIfPresent(String.self, forKey: .sender) ?? L("Пользователь")
         senderAvatar = try c.decodeIfPresent(String.self, forKey: .senderAvatar)
         senderEmoji = try c.decodeIfPresent(String.self, forKey: .senderEmoji)
         senderColor = try c.decodeIfPresent(String.self, forKey: .senderColor)
@@ -314,7 +319,7 @@ struct Message: Codable, Identifiable, Hashable {
         reactions = []
         self.reply = reply
         attachment = attachmentKind.map {
-            AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? "файл", url: "", width: mediaWidth, height: mediaHeight, round: round ? true : nil)
+            AttachmentInfo(kind: $0, name: localURL?.lastPathComponent ?? L("файл"), url: "", width: mediaWidth, height: mediaHeight, round: round ? true : nil)
         }
         edited = false
         delivery = .sending
@@ -350,7 +355,7 @@ struct ChatMember: Codable, Identifiable, Hashable {
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
     var displayName: String {
-        guard let username else { return fullName ?? "Пользователь" }
+        guard let username else { return fullName ?? L("Пользователь") }
         return username == KilinAssistant.username ? KilinAssistant.displayName : fullName ?? username
     }
 }
@@ -443,9 +448,9 @@ enum ChannelRole: String, Codable, Hashable {
 
     var title: String {
         switch self {
-        case .owner: "Владелец"
-        case .admin: "Администратор"
-        case .subscriber: "Подписчик"
+        case .owner: L("Владелец")
+        case .admin: L("Администратор")
+        case .subscriber: L("Подписчик")
         }
     }
 }
@@ -558,7 +563,7 @@ struct ChannelCard: Codable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         chatId = try c.decode(String.self, forKey: .chatId)
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Канал"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? L("Канал")
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
         emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
@@ -590,7 +595,7 @@ struct ChannelPerson: Codable, Identifiable, Hashable {
     var rights: ChannelRights?
 
     var style: AvatarStyle { AvatarStyle(avatar: avatar, emoji: emoji, color: color, gradient: gradient) }
-    var displayName: String { fullName ?? username ?? "Пользователь" }
+    var displayName: String { fullName ?? username ?? L("Пользователь") }
 }
 
 struct ChannelPeopleResponse: Decodable {
@@ -606,9 +611,9 @@ enum GroupInvitePolicy: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .everyone: "Все"
-        case .contacts: "Мои контакты"
-        case .nobody: "Никто"
+        case .everyone: L("Все")
+        case .contacts: L("Мои контакты")
+        case .nobody: L("Никто")
         }
     }
 
@@ -1014,7 +1019,7 @@ struct DeviceSession: Codable, Identifiable, Hashable {
     var lastActiveAt: Double
     var current: Bool
 
-    var title: String { device ?? "Неизвестное устройство" }
+    var title: String { device ?? L("Неизвестное устройство") }
     var subtitle: String { [app, system].compactMap { $0 }.joined(separator: " · ") }
 }
 
@@ -1131,39 +1136,39 @@ extension PlanOverview {
         plans: [
             PlanInfo(
                 id: "free",
-                name: "Бесплатный",
-                tagline: "Всё для общения и ИИ-ассистент для повседневных вопросов",
+                name: L("Бесплатный"),
+                tagline: L("Всё для общения и ИИ-ассистент для повседневных вопросов"),
                 price: nil,
                 features: [
-                    PlanFeature(id: "chats", icon: "bubble.left.and.bubble.right", title: "Чаты, группы и звонки", text: "Сообщения, фото, видео, голосовые и кружки, звонки один на один."),
-                    PlanFeature(id: "assistant", icon: "sparkles", title: "Kilin — ИИ-ассистент", text: "Отвечает на вопросы, понимает фото и голосовые, ищет в интернете."),
-                    PlanFeature(id: "privacy", icon: "lock", title: "Приватность", text: "Скрытое время захода, контроль звонков и приглашений, самоудаление аккаунта."),
+                    PlanFeature(id: "chats", icon: "bubble.left.and.bubble.right", title: L("Чаты, группы и звонки"), text: L("Сообщения, фото, видео, голосовые и кружки, звонки один на один.")),
+                    PlanFeature(id: "assistant", icon: "sparkles", title: L("Kilin — ИИ-ассистент"), text: L("Отвечает на вопросы, понимает фото и голосовые, ищет в интернете.")),
+                    PlanFeature(id: "privacy", icon: "lock", title: L("Приватность"), text: L("Скрытое время захода, контроль звонков и приглашений, самоудаление аккаунта.")),
                 ]
             ),
             PlanInfo(
                 id: "plus",
                 name: "Kilin Plus",
-                tagline: "Умнее, глубже и приватнее",
+                tagline: L("Умнее, глубже и приватнее"),
                 price: PlanPrice(amount: 349, currency: "RUB", period: "month"),
                 features: [
-                    PlanFeature(id: "smart", icon: "brain.head.profile", title: "Умный режим", text: "Более точные и развёрнутые ответы, лучше справляется со сложными задачами и фото."),
-                    PlanFeature(id: "research", icon: "text.magnifyingglass", title: "Режим «Исследование»", text: "Kilin изучает вопрос по нескольким сайтам и собирает ответ со ссылками на источники."),
-                    PlanFeature(id: "volume", icon: "infinity", title: "Больше ответов", text: "Увеличенный ежемесячный объём для Kilin — хватит на общение каждый день."),
-                    PlanFeature(id: "relay", icon: "eye.slash", title: "Звонки со скрытым IP", text: "Звонок идёт через сервер Kilin: собеседник не узнает ваш IP-адрес."),
-                    PlanFeature(id: "themes", icon: "paintpalette", title: "Темы и иконки Plus", text: "Эксклюзивные темы чатов, обои и значки приложения."),
+                    PlanFeature(id: "smart", icon: "brain.head.profile", title: L("Умный режим"), text: L("Более точные и развёрнутые ответы, лучше справляется со сложными задачами и фото.")),
+                    PlanFeature(id: "research", icon: "text.magnifyingglass", title: L("Режим «Исследование»"), text: L("Kilin изучает вопрос по нескольким сайтам и собирает ответ со ссылками на источники.")),
+                    PlanFeature(id: "volume", icon: "infinity", title: L("Больше ответов"), text: L("Увеличенный ежемесячный объём для Kilin — хватит на общение каждый день.")),
+                    PlanFeature(id: "relay", icon: "eye.slash", title: L("Звонки со скрытым IP"), text: L("Звонок идёт через сервер Kilin: собеседник не узнает ваш IP-адрес.")),
+                    PlanFeature(id: "themes", icon: "paintpalette", title: L("Темы и иконки Plus"), text: L("Эксклюзивные темы чатов, обои и значки приложения.")),
                 ]
             ),
         ],
         compare: [
-            PlanCompareRow(title: "Чаты, группы и звонки", free: "yes", plus: "yes"),
-            PlanCompareRow(title: "ИИ-ассистент Kilin", free: "Базовый", plus: "Расширенный"),
-            PlanCompareRow(title: "Умный режим", free: "no", plus: "yes"),
-            PlanCompareRow(title: "Режим «Исследование»", free: "no", plus: "yes"),
-            PlanCompareRow(title: "Звонки со скрытым IP", free: "no", plus: "yes"),
-            PlanCompareRow(title: "Темы и иконки Plus", free: "no", plus: "yes"),
+            PlanCompareRow(title: L("Чаты, группы и звонки"), free: "yes", plus: "yes"),
+            PlanCompareRow(title: L("ИИ-ассистент Kilin"), free: L("Базовый"), plus: L("Расширенный")),
+            PlanCompareRow(title: L("Умный режим"), free: "no", plus: "yes"),
+            PlanCompareRow(title: L("Режим «Исследование»"), free: "no", plus: "yes"),
+            PlanCompareRow(title: L("Звонки со скрытым IP"), free: "no", plus: "yes"),
+            PlanCompareRow(title: L("Темы и иконки Plus"), free: "no", plus: "yes"),
         ],
-        purchase: PlanPurchase(available: false, note: "Покупка пока недоступна. Мы сообщим, когда откроется."),
-        footnote: "Состав и стоимость тарифов могут измениться до открытия покупки. Основные функции мессенджера останутся бесплатными.",
+        purchase: PlanPurchase(available: false, note: L("Покупка пока недоступна. Мы сообщим, когда откроется.")),
+        footnote: L("Состав и стоимость тарифов могут измениться до открытия покупки. Основные функции мессенджера останутся бесплатными."),
         notify: false,
         usage: PlanUsage(answersToday: 0, answersMonth: 0)
     )

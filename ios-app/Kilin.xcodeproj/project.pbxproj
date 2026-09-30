@@ -348,6 +348,14 @@
 			knownRegions = (
 				ru,
 				en,
+				uk,
+				de,
+				es,
+				fr,
+				"pt-BR",
+				it,
+				tr,
+				pl,
 				Base,
 			);
 			mainGroup = A1B2C3D4E5F6000000000002;

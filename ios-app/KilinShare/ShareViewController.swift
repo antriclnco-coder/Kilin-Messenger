@@ -96,7 +96,7 @@ final class ShareModel {
             let limit = chat.isAssistant ? KilinAssistant.maxPromptLength : Palette.maxMessageLength
             let caption = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
             guard !caption.isEmpty || attachment != nil else {
-                failure = "Нечего отправить"
+                failure = L("Нечего отправить")
                 return
             }
             _ = try await api.sendMessage(
@@ -128,7 +128,7 @@ final class ShareModel {
             }
             if quality > 0.55 { quality -= 0.12 } else { side *= 0.75 }
         }
-        throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSLocalizedDescriptionKey: "Картинка слишком большая"])
+        throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSLocalizedDescriptionKey: L("Картинка слишком большая")])
     }
 }
 
@@ -153,12 +153,12 @@ struct ShareView: View {
             Group {
                 if !model.signedIn {
                     ContentUnavailableView(
-                        "Войдите в Kilin",
+                        L("Войдите в Kilin"),
                         systemImage: "person.crop.circle.badge.exclamationmark",
                         description: Text("Откройте приложение Kilin и войдите — потом сюда можно будет делиться.")
                     )
                 } else if let name = model.sentTo {
-                    ContentUnavailableView("Отправлено", systemImage: "checkmark.circle.fill", description: Text("В чат «\(name)»"))
+                    ContentUnavailableView("Отправлено", systemImage: "checkmark.circle.fill", description: Text(L("В чат «%@»", "\(name)")))
                 } else {
                     List {
                         Section {
@@ -190,7 +190,7 @@ struct ShareView: View {
                             }
                         }
                     }
-                    .searchable(text: $query, prompt: "Найти чат")
+                    .searchable(text: $query, prompt: L("Найти чат"))
                     .overlay {
                         if model.sending { ProgressView().controlSize(.large) }
                     }

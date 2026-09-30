@@ -14,6 +14,7 @@ struct KilinApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .modifier(LanguageFallback())
                 .environment(app)
                 .environment(ThemeStore.shared)
                 .task { await app.bootstrap() }

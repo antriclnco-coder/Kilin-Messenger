@@ -105,7 +105,7 @@ private struct AlbumTile: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isVideo ? "Видео, открыть" : "Фото, открыть")
+        .accessibilityLabel(isVideo ? L("Видео, открыть") : L("Фото, открыть"))
         .task(id: message.id) { await load() }
     }
 

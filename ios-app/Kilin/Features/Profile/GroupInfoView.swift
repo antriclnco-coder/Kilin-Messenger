@@ -36,7 +36,7 @@ struct GroupInfoView: View {
                                 }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(info.isAdmin ? "Изменить аватар группы" : "Аватар группы")
+                        .accessibilityLabel(info.isAdmin ? L("Изменить аватар группы") : L("Аватар группы"))
 
                         Text(info.title).font(.title2.weight(.bold))
                         Text(Formatters.members(info.membersCount)).foregroundStyle(.secondary)
@@ -140,17 +140,17 @@ struct GroupInfoView: View {
         HStack(spacing: 12) {
             AvatarView(name: member.displayName, style: member.style, size: 40, online: member.online, assistant: KilinAssistant.isKilin(member.username))
             VStack(alignment: .leading, spacing: 2) {
-                Text(isMe ? "\(member.displayName) (вы)" : member.displayName)
+                Text(isMe ? L("%@ (вы)", "\(member.displayName)") : member.displayName)
                 if member.admin {
                     Text("администратор").font(.caption).foregroundStyle(.tint)
                 } else {
-                    Text(member.online ? "в сети" : "не в сети").font(.caption).foregroundStyle(.secondary)
+                    Text(member.online ? L("в сети") : L("не в сети")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
             if info.isAdmin && !isMe {
                 Menu {
-                    Button(member.admin ? "Снять админа" : "Сделать админом", systemImage: "star") {
+                    Button(member.admin ? L("Снять админа") : L("Сделать админом"), systemImage: "star") {
                         Task { await perform("setAdmin", ["memberId": member.id, "admin": !member.admin]) }
                     }
                     Button("Удалить из группы", systemImage: "person.badge.minus", role: .destructive) {
@@ -183,7 +183,7 @@ struct GroupInfoView: View {
                 }
                 Button("Скопировать ссылку", systemImage: "doc.on.doc") {
                     UIPasteboard.general.url = url
-                    app.notice = "Ссылка скопирована"
+                    app.notice = L("Ссылка скопирована")
                 }
                 Button("Заменить ссылку", systemImage: "arrow.triangle.2.circlepath", role: .destructive) {
                     confirmResetInvite = true
@@ -204,7 +204,7 @@ struct GroupInfoView: View {
             Text("Ссылка-приглашение")
         } footer: {
             if let url = inviteURL {
-                Text("\(url.absoluteString)\nПо ссылке вступит любой, у кого есть Kilin, — даже если он запретил добавлять себя в группы.")
+                Text(L("%@\nПо ссылке вступит любой, у кого есть Kilin, — даже если он запретил добавлять себя в группы.", "\(url.absoluteString)"))
             } else {
                 Text("Отправьте ссылку в любой мессенджер — по ней можно вступить в группу самому.")
             }
@@ -216,7 +216,7 @@ struct GroupInfoView: View {
         defer { loadingInvite = false }
         do {
             inviteCode = try await app.api.inviteLink(chatId, reset: reset)
-            if reset { app.notice = "Ссылка заменена" }
+            if reset { app.notice = L("Ссылка заменена") }
         } catch {
             app.notice = error.localizedDescription
         }
@@ -230,7 +230,7 @@ struct GroupInfoView: View {
             await app.chatList.refresh()
             if let skipped = result.skipped, !skipped.isEmpty {
                 let list = skipped.map { "@\($0)" }.joined(separator: ", ")
-                app.notice = "\(list) не разрешает добавлять себя в группы — отправьте ссылку-приглашение"
+                app.notice = L("%@ не разрешает добавлять себя в группы — отправьте ссылку-приглашение", "\(list)")
             }
         } catch {
             app.notice = error.localizedDescription

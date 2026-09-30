@@ -417,8 +417,8 @@ private struct InviteSheet: View {
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
                 Text(invite.isChannel
-                    ? "Канал · \(Formatters.subscribers(invite.membersCount))"
-                    : "Группа · \(Formatters.members(invite.membersCount))")
+                    ? L("Канал · %@", "\(Formatters.subscribers(invite.membersCount))")
+                    : L("Группа · %@", "\(Formatters.members(invite.membersCount))"))
                     .foregroundStyle(.secondary)
             }
             if let about = invite.description, !about.isEmpty {
@@ -426,7 +426,7 @@ private struct InviteSheet: View {
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
             }
-            Text(invite.isChannel ? "Вас пригласили в канал по ссылке." : "Вас пригласили в группу по ссылке.")
+            Text(invite.isChannel ? L("Вас пригласили в канал по ссылке.") : L("Вас пригласили в группу по ссылке."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
@@ -440,7 +440,7 @@ private struct InviteSheet: View {
                     if joining {
                         ProgressView()
                     } else {
-                        Text(invite.isChannel ? "Подписаться" : "Вступить в группу").fontWeight(.semibold)
+                        Text(invite.isChannel ? L("Подписаться") : L("Вступить в группу")).fontWeight(.semibold)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 30)

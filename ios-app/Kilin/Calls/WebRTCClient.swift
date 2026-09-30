@@ -266,9 +266,9 @@ enum CallError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .negotiation: "Не удалось установить соединение"
-        case .microphone: "Нет доступа к микрофону"
-        case .cancelled: "Звонок завершён"
+        case .negotiation: L("Не удалось установить соединение")
+        case .microphone: L("Нет доступа к микрофону")
+        case .cancelled: L("Звонок завершён")
         case .busy(let reason): reason
         }
     }

@@ -80,7 +80,7 @@ struct AppearanceView: View {
                 .environment(themes)
         }
         .confirmationDialog(
-            "Удалить тему «\(deleting?.name ?? "")»?",
+            L("Удалить тему «%@»?", deleting?.name ?? ""),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible,
             presenting: deleting
@@ -142,7 +142,7 @@ private struct ThemeCard: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Тема \(theme.name)")
+        .accessibilityLabel(L("Тема %@", "\(theme.name)"))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .sensoryFeedback(.selection, trigger: selected) { _, new in new }
     }
@@ -161,9 +161,9 @@ struct ChatPreview: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            PreviewBubble(theme: theme, own: false, first: true, last: true, text: "Привет! Как тебе новая тема? 🎨")
-            PreviewBubble(theme: theme, own: true, first: true, last: false, text: "Огонь 🔥")
-            PreviewBubble(theme: theme, own: true, first: false, last: true, text: "Сделал себе градиент как на закате")
+            PreviewBubble(theme: theme, own: false, first: true, last: true, text: L("Привет! Как тебе новая тема? 🎨"))
+            PreviewBubble(theme: theme, own: true, first: true, last: false, text: L("Огонь 🔥"))
+            PreviewBubble(theme: theme, own: true, first: false, last: true, text: L("Сделал себе градиент как на закате"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 18)
@@ -171,7 +171,7 @@ struct ChatPreview: View {
         .background { ChatWallpaper(theme: theme) }
         .clipped()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Пример переписки в теме \(theme.name)")
+        .accessibilityLabel(L("Пример переписки в теме %@", "\(theme.name)"))
     }
 }
 

@@ -6,6 +6,7 @@ import {
   sessionLabel,
   terminateOtherSessions,
 } from "@/lib/auth";
+import { langOf } from "@/lib/i18n";
 import { noticeSessionsTerminated } from "@/lib/system-notices";
 import { after } from "next/server";
 
@@ -30,6 +31,7 @@ export async function DELETE(request: Request) {
   const ended = await terminateOtherSessions(auth.user.id, auth.session.token);
   const userId = auth.user.id;
   const by = sessionInfoFromRequest(request);
-  after(() => noticeSessionsTerminated(userId, ended.map(sessionLabel), by));
+  const lang = langOf(request);
+  after(() => noticeSessionsTerminated(userId, ended.map((s) => sessionLabel(s, lang)), by, lang));
   return Response.json({ ok: true, count: ended.length });
 }

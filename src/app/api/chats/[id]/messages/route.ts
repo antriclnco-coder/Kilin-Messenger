@@ -4,6 +4,7 @@ import { getChatMessages, sendMessage } from "@/lib/chat-store";
 import {
   ASSISTANT_ALBUM_DELAY_MS,
   ASSISTANT_DELAY_MS,
+  rememberLanguage,
   rememberTimeZone,
   scheduleAssistantReply,
 } from "@/lib/assistant";
@@ -86,6 +87,7 @@ export async function POST(request: Request, ctx: Ctx) {
   // Написали Kilin — он ответит (фото альбома ждём все, ответ — один на всё).
   if (!result.duplicate && result.assistantChat) {
     rememberTimeZone(user.id, request.headers.get("x-kilin-timezone"));
+    rememberLanguage(user.id, request.headers.get("accept-language"));
     scheduleAssistantReply(id, user.id, body.albumId ? ASSISTANT_ALBUM_DELAY_MS : ASSISTANT_DELAY_MS);
   }
 

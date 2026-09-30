@@ -9,9 +9,9 @@ enum PhoneCountry: String, CaseIterable, Identifiable, Hashable {
 
     var name: String {
         switch self {
-        case .ru: "Россия"
-        case .ua: "Украина"
-        case .by: "Беларусь"
+        case .ru: L("Россия")
+        case .ua: L("Украина")
+        case .by: L("Беларусь")
         }
     }
 

@@ -29,12 +29,12 @@ final class PushManager: NSObject {
 
         let reply = UNTextInputNotificationAction(
             identifier: "REPLY",
-            title: "Ответить",
+            title: L("Ответить"),
             options: [],
-            textInputButtonTitle: "Отправить",
-            textInputPlaceholder: "Сообщение"
+            textInputButtonTitle: L("Отправить"),
+            textInputPlaceholder: L("Сообщение")
         )
-        let read = UNNotificationAction(identifier: "READ", title: "Прочитано", options: [])
+        let read = UNNotificationAction(identifier: "READ", title: L("Прочитано"), options: [])
         let message = UNNotificationCategory(
             identifier: "MESSAGE",
             actions: [reply, read],

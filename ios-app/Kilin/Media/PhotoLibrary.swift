@@ -25,7 +25,7 @@ final class PhotoLibrary {
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 
-    static let recents = Album(id: "recents", title: "Недавние", collection: nil)
+    static let recents = Album(id: "recents", title: L("Недавние"), collection: nil)
 
     private(set) var access: Access = PhotoLibrary.currentAccess()
     private(set) var assets: PHFetchResult<PHAsset> = PHFetchResult()
@@ -146,7 +146,7 @@ final class PhotoLibrary {
                 if let image {
                     continuation.resume(returning: image)
                 } else {
-                    continuation.resume(throwing: MediaEncoder.EncodeError.cannotOpen("Не удалось открыть фото"))
+                    continuation.resume(throwing: MediaEncoder.EncodeError.cannotOpen(L("Не удалось открыть фото")))
                 }
             }
         }
@@ -163,7 +163,7 @@ final class PhotoLibrary {
                 if let video {
                     continuation.resume(returning: video)
                 } else {
-                    continuation.resume(throwing: MediaEncoder.EncodeError.cannotOpen("Не удалось открыть видео"))
+                    continuation.resume(throwing: MediaEncoder.EncodeError.cannotOpen(L("Не удалось открыть видео")))
                 }
             }
         }
@@ -217,10 +217,10 @@ final class PhotoLibrary {
     private static func fetchAlbums() -> [Album] {
         var result = [recents]
         let smart: [(PHAssetCollectionSubtype, String)] = [
-            (.smartAlbumFavorites, "Избранное"),
-            (.smartAlbumVideos, "Видео"),
-            (.smartAlbumSelfPortraits, "Селфи"),
-            (.smartAlbumScreenshots, "Снимки экрана"),
+            (.smartAlbumFavorites, L("Избранные фото")),
+            (.smartAlbumVideos, L("Видео")),
+            (.smartAlbumSelfPortraits, L("Селфи")),
+            (.smartAlbumScreenshots, L("Снимки экрана")),
         ]
         for (subtype, title) in smart {
             let found = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
@@ -234,7 +234,7 @@ final class PhotoLibrary {
             guard hasMedia(collection) else { continue }
             result.append(Album(
                 id: collection.localIdentifier,
-                title: collection.localizedTitle ?? "Альбом",
+                title: collection.localizedTitle ?? L("Альбом"),
                 collection: collection
             ))
         }

@@ -93,7 +93,7 @@ struct SettingsView: View {
                     PlusView()
                 } label: {
                     LabeledContent {
-                        Text(app.plans.hasPlus ? "Активен" : app.plans.canPurchase ? "" : "Скоро")
+                        Text(app.plans.hasPlus ? L("Активен") : app.plans.canPurchase ? "" : L("Скоро"))
                     } label: {
                         SettingsLabel(title: "Kilin Plus", icon: "sparkles")
                     }
@@ -129,7 +129,7 @@ struct SettingsView: View {
                 LabeledContent {
                     if openingSaved { ProgressView() }
                 } label: {
-                    SettingsLabel(title: "Избранное", icon: "bookmark")
+                    SettingsLabel(title: L("Избранное"), icon: "bookmark")
                 }
             }
             .foregroundStyle(.primary)
@@ -139,7 +139,7 @@ struct SettingsView: View {
             NavigationLink {
                 ProfileView(username: app.myUsername)
             } label: {
-                SettingsLabel(title: "Как меня видят", icon: "profile")
+                SettingsLabel(title: L("Как меня видят"), icon: "profile")
             }
             .disabled(app.myUsername.isEmpty)
         }
@@ -151,7 +151,7 @@ struct SettingsView: View {
                 LabeledContent {
                     Text(notificationStatus)
                 } label: {
-                    SettingsLabel(title: "Уведомления", icon: "bell")
+                    SettingsLabel(title: L("Уведомления"), icon: "bell")
                 }
             }
             .foregroundStyle(.primary)
@@ -159,13 +159,13 @@ struct SettingsView: View {
             NavigationLink {
                 PrivacyView()
             } label: {
-                SettingsLabel(title: "Конфиденциальность", icon: "lock")
+                SettingsLabel(title: L("Конфиденциальность"), icon: "lock")
             }
 
             NavigationLink {
                 DevicesView()
             } label: {
-                SettingsLabel(title: "Устройства", icon: "devices")
+                SettingsLabel(title: L("Устройства"), icon: "devices")
             }
 
             NavigationLink {
@@ -174,13 +174,24 @@ struct SettingsView: View {
                 LabeledContent {
                     Text(themes.current.name)
                 } label: {
-                    SettingsLabel(title: "Оформление", icon: "appearance")
+                    SettingsLabel(title: L("Оформление"), icon: "appearance")
                 }
             }
 
+            // Язык приложения меняется в системных настройках (Настройки → Kilin → Язык):
+            // iOS сам перезапустит приложение на выбранном языке.
+            Button(action: openLanguageSettings) {
+                LabeledContent {
+                    Text(Localization.nativeName(Localization.languageCode))
+                } label: {
+                    SettingsLabel(title: L("Язык"), icon: "language")
+                }
+            }
+            .foregroundStyle(.primary)
+
             if SmartReplyModel.isSupported {
                 Toggle(isOn: $smartReplies) {
-                    SettingsLabel(title: "Быстрые ответы", icon: "sparkles")
+                    SettingsLabel(title: L("Быстрые ответы"), icon: "sparkles")
                 }
                 .onChange(of: smartReplies) { _, value in SmartReplyModel.isEnabled = value }
                 .accessibilityHint("Apple Intelligence предлагает ответы прямо на iPhone, переписка никуда не отправляется")
@@ -196,7 +207,7 @@ struct SettingsView: View {
                 LabeledContent {
                     Text("ИИ-ассистент")
                 } label: {
-                    SettingsLabel(title: "Спросить Kilin", icon: "kilin")
+                    SettingsLabel(title: L("Спросить Kilin"), icon: "kilin")
                 }
             }
             // Свои боты создаёт служебный BotFather — обычный чат.
@@ -206,7 +217,7 @@ struct SettingsView: View {
                 LabeledContent {
                     Text("BotFather")
                 } label: {
-                    SettingsLabel(title: "Создать бота", icon: "bot")
+                    SettingsLabel(title: L("Создать бота"), icon: "bot")
                 }
             }
             NavigationLink {
@@ -215,7 +226,7 @@ struct SettingsView: View {
                 LabeledContent {
                     Text(AppConfig.appVersion)
                 } label: {
-                    SettingsLabel(title: "О приложении", icon: "info")
+                    SettingsLabel(title: L("О приложении"), icon: "info")
                 }
             }
         }
@@ -224,12 +235,12 @@ struct SettingsView: View {
     private var accountSection: some View {
         Section {
             Button { confirmLogout = true } label: {
-                SettingsLabel(title: "Выйти", icon: "logout", destructive: true)
+                SettingsLabel(title: L("Выйти"), icon: "logout", destructive: true)
             }
             NavigationLink {
                 DeleteAccountView()
             } label: {
-                SettingsLabel(title: "Удалить аккаунт", icon: "trash", destructive: true)
+                SettingsLabel(title: L("Удалить аккаунт"), icon: "trash", destructive: true)
             }
         }
     }
@@ -265,14 +276,18 @@ struct SettingsView: View {
 
     private var notificationStatus: String {
         switch app.push.authorization {
-        case .authorized, .provisional, .ephemeral: "Вкл."
-        case .denied: "Выкл."
-        default: "Включить"
+        case .authorized, .provisional, .ephemeral: L("Вкл.")
+        case .denied: L("Выкл.")
+        default: L("Включить")
         }
     }
 
     /// Ещё не спрашивали — спрашиваем; иначе — в настройки iPhone,
     /// где уведомления включают и выключают.
+    private func openLanguageSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    }
+
     private func openNotificationSettings() {
         if app.push.authorization == .notDetermined {
             Task { await app.push.requestAuthorization() }
@@ -289,7 +304,7 @@ struct BlockedUsersView: View {
         List {
             if app.blocked.isEmpty {
                 ContentUnavailableView(
-                    "Никого нет",
+                    L("Никого нет"),
                     systemImage: "hand.raised",
                     description: Text("Заблокировать можно из профиля пользователя.")
                 )
@@ -446,9 +461,9 @@ struct PrivacyView: View {
                 if supported {
                     NavigationLink {
                         AudiencePickerView(
-                            title: "Время захода",
-                            header: "Кто видит, когда я был(а) в сети",
-                            footer: "Остальные увидят «был(а) недавно» вместо точного времени и не увидят «в сети».",
+                            title: L("Время захода"),
+                            header: L("Кто видит, когда я был(а) в сети"),
+                            footer: L("Остальные увидят «был(а) недавно» вместо точного времени и не увидят «в сети»."),
                             current: privacy.lastSeen,
                             save: { try await app.api.setPrivacy(lastSeen: $0) },
                             apply: { app.me?.privacy?.lastSeen = $0 }
@@ -458,9 +473,9 @@ struct PrivacyView: View {
                     }
                     NavigationLink {
                         AudiencePickerView(
-                            title: "Звонки",
-                            header: "Кто может мне звонить",
-                            footer: "Остальные при звонке увидят, что вы ограничили звонки. Писать вам они по-прежнему смогут.",
+                            title: L("Звонки"),
+                            header: L("Кто может мне звонить"),
+                            footer: L("Остальные при звонке увидят, что вы ограничили звонки. Писать вам они по-прежнему смогут."),
                             current: privacy.calls,
                             save: { try await app.api.setPrivacy(calls: $0) },
                             apply: { app.me?.privacy?.calls = $0 }
@@ -518,9 +533,9 @@ struct AccountTTLView: View {
 
     static func title(_ months: Int) -> String {
         switch months {
-        case 0: "Никогда"
-        case 12: "Через год"
-        default: "Через \(months) \(Formatters.plural(months, "месяц", "месяца", "месяцев"))"
+        case 0: L("Никогда")
+        case 12: L("Через год")
+        default: Lp("Через %lld месяцев", months)
         }
     }
 

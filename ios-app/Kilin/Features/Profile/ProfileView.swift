@@ -58,7 +58,7 @@ struct ProfileView: View {
         .navigationDestination(isPresented: $editing) { EditProfileView() }
         .task { await load() }
         .refreshable { await load() }
-        .confirmationDialog("Заблокировать @\(username)?", isPresented: $confirmBlock, titleVisibility: .visible) {
+        .confirmationDialog(L("Заблокировать @%@?", "\(username)"), isPresented: $confirmBlock, titleVisibility: .visible) {
             Button("Заблокировать", role: .destructive) {
                 Task { await app.setBlocked(username, true) }
             }
@@ -147,20 +147,20 @@ struct ProfileView: View {
     private var actions: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                actionButton("Написать", systemImage: "bubble.left.fill") {
+                actionButton(L("Написать"), systemImage: "bubble.left.fill") {
                     Task { await app.startChat(with: username) }
                 }
                 if !isAssistant && !isBlocked && profile?.isBot != true {
-                    actionButton("Позвонить", systemImage: "phone.fill") { call() }
+                    actionButton(L("Позвонить"), systemImage: "phone.fill") { call() }
                 }
                 if let dmChat {
-                    actionButton(dmChat.muted ? "Включить звук" : "Выключить звук", systemImage: dmChat.muted ? "bell.slash.fill" : "bell.fill") {
+                    actionButton(dmChat.muted ? L("Включить звук") : L("Выключить звук"), systemImage: dmChat.muted ? "bell.slash.fill" : "bell.fill") {
                         Task { await app.chatList.setMuted(dmChat.id, !dmChat.muted) }
                     }
                 }
                 if !isAssistant {
                     ShareLink(item: profileLink) {
-                        actionLabel("Поделиться профилем", systemImage: "square.and.arrow.up")
+                        actionLabel(L("Поделиться профилем"), systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
@@ -170,14 +170,14 @@ struct ProfileView: View {
                     Menu {
                         if let profile {
                             Button(
-                                profile.isContact ? "Удалить из контактов" : "Добавить в контакты",
+                                profile.isContact ? L("Удалить из контактов") : L("Добавить в контакты"),
                                 systemImage: profile.isContact ? "person.crop.circle.badge.minus" : "person.crop.circle.badge.plus"
                             ) {
                                 Task { await toggleContact() }
                             }
                             .disabled(contactBusy)
                         }
-                        Button(isBlocked ? "Разблокировать" : "Заблокировать", systemImage: "hand.raised.fill", role: isBlocked ? nil : .destructive) {
+                        Button(isBlocked ? L("Разблокировать") : L("Заблокировать"), systemImage: "hand.raised.fill", role: isBlocked ? nil : .destructive) {
                             if isBlocked {
                                 Task { await app.setBlocked(username, false) }
                             } else {
@@ -188,7 +188,7 @@ struct ProfileView: View {
                             reporting = true
                         }
                     } label: {
-                        actionLabel("Ещё", systemImage: "ellipsis")
+                        actionLabel(L("Ещё"), systemImage: "ellipsis")
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
@@ -257,7 +257,7 @@ struct ProfileView: View {
     private var infoCard: some View {
         VStack(spacing: 0) {
             if let phone = profile?.phone, let callURL = URL(string: "tel:\(phone)") {
-                infoRow("мобильный") {
+                infoRow(L("мобильный")) {
                     Link(PhoneCountry.display(phone), destination: callURL)
                         .foregroundStyle(.tint)
                         .monospacedDigit()
@@ -271,11 +271,11 @@ struct ProfileView: View {
             }
             if isAssistant {
                 // Логин у Kilin служебный (support) — показывать его незачем.
-                infoRow("что умеет") {
+                infoRow(L("что умеет")) {
                     Text("Отвечает на вопросы, помогает с текстами, учёбой и кодом, понимает фото и голосовые, подскажет, как пользоваться Kilin. Нейросеть может ошибаться — проверяйте важное.")
                 }
             } else {
-                infoRow("имя пользователя") {
+                infoRow(L("имя пользователя")) {
                     HStack {
                         Text("@\(username)").foregroundStyle(.tint)
                         Spacer()
@@ -295,11 +295,11 @@ struct ProfileView: View {
             if let bot = profile?.bot, profile?.isBot == true {
                 if !bot.description.isEmpty {
                     Divider().padding(.leading, 16)
-                    infoRow("что умеет") { Text(bot.description) }
+                    infoRow(L("что умеет")) { Text(bot.description) }
                 }
                 if !bot.commands.isEmpty {
                     Divider().padding(.leading, 16)
-                    infoRow("команды") {
+                    infoRow(L("команды")) {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(bot.commands) { command in
                                 Text("/\(command.command) — \(command.description)")
@@ -310,12 +310,12 @@ struct ProfileView: View {
                 }
             } else if let bio = profile?.bio, !bio.isEmpty, !isAssistant {
                 Divider().padding(.leading, 16)
-                infoRow("о себе") { Text(bio) }
+                infoRow(L("о себе")) { Text(bio) }
             }
             if let since = profile?.memberSince, !isAssistant {
                 Divider().padding(.leading, 16)
-                infoRow("в Kilin") {
-                    Text(Formatters.memberSince(since).replacingOccurrences(of: "в Kilin ", with: ""))
+                infoRow(L("в Kilin")) {
+                    Text(L("с %@", Formatters.memberSinceDate(since)))
                 }
             }
         }
@@ -386,7 +386,7 @@ struct ProfileView: View {
     @ViewBuilder
     private var mediaGrid: some View {
         if media.isEmpty {
-            emptyState("Здесь появятся фото и видео из вашего чата")
+            emptyState(L("Здесь появятся фото и видео из вашего чата"))
         } else {
             let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
             LazyVGrid(columns: columns, spacing: 2) {
@@ -403,7 +403,7 @@ struct ProfileView: View {
     @ViewBuilder
     private var voiceList: some View {
         if voices.isEmpty {
-            emptyState("Здесь появятся голосовые из вашего чата")
+            emptyState(L("Здесь появятся голосовые из вашего чата"))
         } else {
             SharedVoiceList(messages: voices.reversed())
                 .padding(.horizontal, 16)
@@ -442,8 +442,8 @@ private enum SharedTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .media: "Медиа"
-        case .voice: "Голосовые"
+        case .media: L("Медиа")
+        case .voice: L("Голосовые")
         }
     }
 }
@@ -474,7 +474,7 @@ private struct SharedMediaTile: View {
             }
             .clipped()
             .contentShape(.rect)
-            .accessibilityLabel(message.attachment?.label ?? "Медиа")
+            .accessibilityLabel(message.attachment?.label ?? L("Медиа"))
             .task(id: message.id) {
                 if message.attachment?.kind == .video {
                     image = await MediaStore.shared.videoPoster(for: message)
@@ -495,7 +495,7 @@ private struct SharedVoiceList: View {
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                 if index > 0 { Divider().padding(.leading, 16) }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(message.isOwn ? "Вы" : message.sender) · \(Formatters.dayTitle(Date(timeIntervalSince1970: message.timestamp / 1000)).lowercased())")
+                    Text("\(message.isOwn ? L("Вы") : message.sender) · \(Formatters.dayTitle(Date(timeIntervalSince1970: message.timestamp / 1000)).lowercased())")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     VoiceMessageView(message: message, own: false, theme: themes.current)
@@ -523,7 +523,7 @@ struct ProfileQRSheet: View {
                     .frame(width: 200, height: 200)
                     .padding(12)
                     .background(.white, in: .rect(cornerRadius: 20))
-                    .accessibilityLabel("QR-код профиля @\(username)")
+                    .accessibilityLabel(L("QR-код профиля @%@", "\(username)"))
             }
             Text("@\(username)")
                 .font(.headline)

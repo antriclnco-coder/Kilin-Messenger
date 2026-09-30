@@ -112,7 +112,7 @@ struct PlusView: View {
                         .background(Color.accentColor.opacity(0.10), in: .rect(cornerRadius: 8))
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(row.title): бесплатный — \(spoken(row.free)), Plus — \(spoken(row.plus))")
+                .accessibilityLabel(L("%@: бесплатный — %@, Plus — %@", "\(row.title)", "\(spoken(row.free))", "\(spoken(row.plus))"))
             }
         }
     }
@@ -132,9 +132,9 @@ struct PlusView: View {
                 }
             } else {
                 LabeledContent("Стоимость") {
-                    Text("\(overview.plus.price?.formatted ?? "—") в месяц")
+                    Text(L("%@ в месяц", overview.plus.price?.formatted ?? "—"))
                 }
-                Button(canBuy ? "Подключить Plus" : "Покупка пока недоступна") {
+                Button(canBuy ? L("Подключить Plus") : L("Покупка пока недоступна")) {
                     // Оплаты в приложении пока нет: кнопка оживёт вместе со StoreKit.
                 }
                 .disabled(!canBuy)
@@ -179,8 +179,8 @@ struct PlusView: View {
 
     private func spoken(_ value: String) -> String {
         switch value {
-        case "yes": "есть"
-        case "no": "нет"
+        case "yes": L("есть")
+        case "no": L("нет")
         default: value
         }
     }
