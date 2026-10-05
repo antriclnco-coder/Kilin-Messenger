@@ -105,6 +105,7 @@ async function pushToApns(userId: string, payload: PushPayload): Promise<void> {
         expiration: useVoip ? 0 : undefined,
       });
       if (isDeadToken(result)) dead.push(record.token);
+      else if (!result.ok && result.reason !== "NotConfigured") console.error(`apns: ${result.status} ${result.reason}`);
     }),
   );
   if (dead.length > 0) removeApnsTokens(dead);
@@ -121,5 +122,5 @@ export async function pushToUser(userId: string, payload: PushPayload): Promise<
   // Тело — не длиннее 240 символов: у APNs предел полезной нагрузки 4 КБ, а сообщения бывают длинными.
   const chars = [...hideSpoilers(payload.body)];
   const body = chars.length > 240 ? `${chars.slice(0, 239).join("")}…` : chars.join("");
-  await pushToApns(userId, { ...payload, body }).catch(() => undefined);
+  await pushToApns(userId, { ...payload, body }).catch((e) => console.error("push:", e instanceof Error ? e.message : e));
 }

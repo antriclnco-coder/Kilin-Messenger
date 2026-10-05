@@ -141,10 +141,6 @@ export function subscribeAssistant(chatId: string, listener: (event: AssistantEv
   return () => registry.emitter.off(chatId, listener);
 }
 
-export function isAssistantBusy(chatId: string): boolean {
-  return registry.live.has(chatId);
-}
-
 /* ----- Запуск, остановка ----- */
 
 export function scheduleAssistantReply(chatId: string, userId: string, delayMs = ASSISTANT_DELAY_MS): void {

@@ -62,10 +62,3 @@ export function isAvatarGradientIndex(index: number): boolean {
   return Number.isInteger(index) && index >= 0 && index < AVATAR_GRADIENTS.length;
 }
 
-// CSS-фон аватарки: градиент важнее цвета, иначе null (инициалы на дефолте).
-export function avatarBackground(color: string | null, gradient: number | null): string | null {
-  if (gradient !== null && isAvatarGradientIndex(gradient)) {
-    return AVATAR_GRADIENTS[gradient];
-  }
-  return color ?? null;
-}

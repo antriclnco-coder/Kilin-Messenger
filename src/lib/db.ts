@@ -256,13 +256,6 @@ export function idList(ids: Iterable<string>): string {
   return JSON.stringify([...new Set(ids)]);
 }
 
-// Для тестов и скриптов: закрыть соединение (следующий запрос откроет заново).
-export function closeDb(): void {
-  store.db?.close();
-  store.db = null;
-  store.statements.clear();
-}
-
 /* ----- Сигнал «что-то изменилось» для потока /api/events ----- */
 
 const bus: ChangeBus = (globalStore.__kilinBus ??= (() => {
@@ -327,11 +320,6 @@ export function markTyping(chatId: string, userId: string, until: number, kind: 
     if (users.size === 0) ephemeral.typing.delete(id);
   }
   signalChange();
-}
-
-// Кто сейчас печатает в чате (userId), без истёкших меток.
-export function typingIn(chatId: string): string[] {
-  return typingActivityIn(chatId).map((t) => t.userId);
 }
 
 // То же с видом действия: текст, голосовое, кружок.

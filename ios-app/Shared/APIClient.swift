@@ -317,10 +317,6 @@ extension APIClient {
         try await send("POST", "/api/chats", body: ["username": username], as: CreateChatResponse.self).chatId
     }
 
-    func createGroup(title: String, members: [String]) async throws -> String {
-        try await createGroupReporting(title: title, members: members).chatId
-    }
-
     /// То же с объяснением, кого не удалось добавить (`notice`).
     func createGroupReporting(title: String, members: [String]) async throws -> CreateChatResponse {
         try await send("POST", "/api/chats", body: ["title": title, "members": members], as: CreateChatResponse.self)

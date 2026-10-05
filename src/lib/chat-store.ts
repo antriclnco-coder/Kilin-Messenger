@@ -22,8 +22,7 @@ import {
   isAvatarGradientIndex,
   isScriptableImage,
 } from "./palette";
-import { SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, savedChatId } from "./saved";
-import { ASSISTANT_PROFILE, SUPPORT_USER_ID, SUPPORT_USERNAME } from "./support";
+import { ASSISTANT_PROFILE, SAVED_EMOJI, SAVED_GRADIENT, SAVED_TITLE, SUPPORT_USER_ID, SUPPORT_USERNAME, savedChatId } from "./support";
 import {
   ensureSystemChat,
   SYSTEM_EMOJI,

@@ -31,16 +31,11 @@ export function assistantChatId(userId: string): string {
   return `dm:${[userId, SUPPORT_USER_ID].sort().join(":")}`;
 }
 
-export function isAssistantChatId(chatId: string): boolean {
-  return chatId.startsWith("dm:") && chatId.split(":").slice(1).includes(SUPPORT_USER_ID);
-}
+// «Избранное» — личный чат с самим собой, создаётся каждому автоматически.
+export const SAVED_TITLE = "Избранное";
+export const SAVED_EMOJI = "🔖";
+export const SAVED_GRADIENT = 2; // голубой градиент из палитры
 
-// Как показывать человека в интерфейсе: «Имя Фамилия», если он их указал,
-// иначе логин.
-export function displayName(
-  username: string | null | undefined,
-  fullName?: string | null,
-): string {
-  if (isSupportUsername(username)) return SUPPORT_DISPLAY_NAME;
-  return fullName || username || "Пользователь";
+export function savedChatId(userId: string): string {
+  return `saved:${userId}`;
 }

@@ -4,7 +4,7 @@ import { quietly } from "./bot-updates";
 import { channelUsernameTaken } from "./channels";
 import { AVATAR_COLORS, isAvatarDataUrl, isAvatarEmoji } from "./palette";
 import { cleanName, MAX_NAME_LENGTH } from "./phone";
-import { userById, userByUsername } from "./rows";
+import { userById } from "./rows";
 
 /*
   Боты. Бот — запись users с is_bot = 1 (у неё нет пароля и сеансов, войти
@@ -107,11 +107,6 @@ function mapBot(row: BotRow): BotRecord {
 export function botByUserId(userId: string): BotRecord | null {
   const row = stmt("SELECT * FROM bots WHERE user_id = ?").get(userId) as BotRow | undefined;
   return row ? mapBot(row) : null;
-}
-
-export function botByUsername(username: string): BotRecord | null {
-  const user = userByUsername(username.trim().toLowerCase().replace(/^@/, ""));
-  return user ? botByUserId(user.id) : null;
 }
 
 export function botsOf(ownerId: string): { bot: BotRecord; user: User }[] {
@@ -326,7 +321,3 @@ export function recordWebhookError(botUserId: string, message: string | null): v
   });
 }
 
-// Как показывать команды человеку: массив для профиля и информации о чате.
-export function commandsOfBotUser(userId: string): BotCommand[] {
-  return botByUserId(userId)?.commands ?? [];
-}

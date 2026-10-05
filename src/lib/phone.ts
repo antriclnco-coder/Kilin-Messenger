@@ -31,28 +31,12 @@ export function fullName(firstName: string | null | undefined, lastName: string 
   return [firstName, lastName].map((part) => (part ?? "").trim()).filter(Boolean).join(" ");
 }
 
-export function countryById(id: string): PhoneCountry | undefined {
-  return PHONE_COUNTRIES.find((c) => c.id === id);
-}
-
 // Страна по полному номеру: самый длинный подходящий код.
 export function countryOfPhone(phone: string): PhoneCountry | undefined {
   const digits = phone.replace(/\D/g, "");
   return [...PHONE_COUNTRIES]
     .sort((a, b) => b.code.length - a.code.length)
     .find((c) => digits.startsWith(c.code) && digits.length === c.code.length + c.digits);
-}
-
-// Номер из формы (страна + цифры после кода) → E.164 или null, если не подходит.
-export function composePhone(country: PhoneCountry, local: string): string | null {
-  let digits = local.replace(/\D/g, "");
-  // Российский номер часто вводят с восьмёркой: 8 912 … — это тот же +7 912 …
-  if (country.id === "ru" && digits.length === 11 && digits.startsWith("8")) digits = digits.slice(1);
-  if (digits.length === country.code.length + country.digits && digits.startsWith(country.code)) {
-    digits = digits.slice(country.code.length);
-  }
-  if (digits.length !== country.digits) return null;
-  return `+${country.code}${digits}`;
 }
 
 // Произвольная запись номера (из поиска, из запроса API) → E.164 или null.
@@ -82,10 +66,3 @@ export function formatLocal(country: PhoneCountry, local: string): string {
   return parts.length <= 1 ? parts.join("") : `${parts[0]} ${parts.slice(1).join("-")}`;
 }
 
-// Полный номер для показа: +7 912 345-67-89.
-export function formatPhone(phone: string): string {
-  const country = countryOfPhone(phone);
-  if (!country) return phone;
-  const local = phone.replace(/\D/g, "").slice(country.code.length);
-  return `+${country.code} ${formatLocal(country, local)}`;
-}

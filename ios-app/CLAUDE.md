@@ -3,8 +3,6 @@
 Читается автоматически при работе в `ios-app/`. Инструкция по запуску —
 `README.md` рядом, контракт API — `../docs/api.md`, каталог скиллов —
 `../docs/ios-skills.md`, последний аудит — `../docs/audit-2026-09.md`.
-Исходное ТЗ (`../docs/ios-claude-code-prompt.md`) и план
-(`../docs/ios-migration-plan.md`) — исторические.
 
 ## Стек
 
