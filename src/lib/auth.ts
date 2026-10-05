@@ -234,13 +234,6 @@ function sessionByToken(token: string): Session | null {
   return row ? mapSession(row) : null;
 }
 
-export async function getUserBySessionToken(token: string | undefined): Promise<User | null> {
-  if (!token) return null;
-  const session = sessionByToken(token);
-  if (!session || Date.now() - session.createdAt >= SESSION_TTL_MS) return null;
-  return userById(session.userId);
-}
-
 function bearerToken(request: Request): string | null {
   const auth = request.headers.get("authorization");
   if (!auth?.toLowerCase().startsWith("bearer ")) return null;

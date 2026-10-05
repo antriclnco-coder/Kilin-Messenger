@@ -4,7 +4,6 @@ import { botByUserId, BOTFATHER_COMMANDS, type BotCommand } from "./bots";
 import { presenceFor } from "./privacy";
 import { fullName, normalizePhone } from "./phone";
 import { normalizeUsername, userByPhone, userByUsername, usersByIds } from "./rows";
-import { SUPPORT_USER_ID } from "./support";
 
 /*
   Контакты — личная записная книжка: я добавляю человека по логину или

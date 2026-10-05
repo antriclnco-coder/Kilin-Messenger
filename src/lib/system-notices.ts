@@ -149,15 +149,6 @@ export function systemChatId(userId: string): string {
   return `sys:${userId}`;
 }
 
-export function isSystemChatId(chatId: string): boolean {
-  return chatId.startsWith("sys:");
-}
-
-// Название чата на языке пользователя — для push.
-export function systemTitle(lang: Lang): string {
-  return TEXTS.title[lang];
-}
-
 function addNotice(userId: string, text: string): string {
   return insertMessage({ chatId: systemChatId(userId), senderId: SYSTEM_SENDER_ID, text }).id;
 }

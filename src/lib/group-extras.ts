@@ -3,8 +3,7 @@ import { channelMeta, hasRight, subscribeByInvite, subscribersCount } from "./ch
 import { idList, stmt, write, type Attachment, type ChatKind } from "./db";
 import { isBlockedBetween } from "./moderation";
 import { fullName } from "./phone";
-import { SAVED_TITLE } from "./saved";
-import { SUPPORT_USER_ID, SUPPORT_DISPLAY_NAME } from "./support";
+import { SAVED_TITLE, SUPPORT_USER_ID, SUPPORT_DISPLAY_NAME } from "./support";
 import { SYSTEM_TITLE } from "./system-notices";
 import {
   addMember,
